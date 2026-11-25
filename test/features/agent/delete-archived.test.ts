@@ -186,6 +186,7 @@ describe("tars chat --delete-archived", () => {
     const r = await tars(h, ["chat", "--delete-archived", "--yes"]);
     expect(r.code).toBe(0);
     expect(r.out).toContain("刪除了 2 個對話的內容");
+    expect(r.out).not.toContain("知識庫從未同步過");
     const after = dump(h);
 
     // Spend: tars cost (the caps' state too) and every usage and adjustment row are as before.
@@ -445,19 +446,22 @@ describe("tars chat --delete-archived", () => {
     const { rmSync } = await import("node:fs");
     const gone = (h: EngineHarness) =>
       ["", "-wal", "-shm"].forEach((x) => rmSync(`${h.paths.wikiDb}${x}`, { force: true }));
+    const NEVER = "知識庫從未同步過；這些對話日後同步時進不了知識庫。";
     const a = await world([40]);
     gone(a.h);
-    expect((await tars(a.h, ["chat", "--delete-archived", "--yes"])).out).toContain(
-      "刪除了 1 個對話的內容",
-    );
+    const noWiki = await tars(a.h, ["chat", "--delete-archived", "--yes"]);
+    expect(noWiki.out).toContain("刪除了 1 個對話的內容");
+    expect(noWiki.out).not.toContain(NEVER);
     expect(deleted(a.h)).toEqual(a.ids);
     // A wiki.db that sync made but never filled: no cursor, no source.
     const b = await world([40]);
     gone(b.h);
     (await openWikiDb(b.h.paths)).close();
-    expect((await tars(b.h, ["chat", "--delete-archived", "--yes"])).out).toContain(
-      "刪除了 1 個對話的內容",
-    );
+    // Said in the preview and on the question, only in this case.
+    expect((await tars(b.h, ["chat", "--delete-archived", "--dry-run"])).out).toContain(NEVER);
+    const never = await tars(b.h, ["chat", "--delete-archived"], ["yes"]);
+    expect(never.asked).toContain(NEVER);
+    expect(never.out).toContain("刪除了 1 個對話的內容");
     expect(deleted(b.h)).toEqual(b.ids);
   });
 
@@ -524,6 +528,27 @@ describe("tars chat --delete-archived", () => {
     expect(r.out).toContain("刪除了 1 個對話的內容");
     expect(r.out).toContain("確認之後有 1 個變成不能刪");
     expect(deleted(h)).toEqual([ids[0] as string]);
+  });
+
+  test("every confirmed one blocked when the answer comes: it says none went, not that 0 did", async () => {
+    const { h, ids } = await world([40]);
+    const r = await tars(
+      h,
+      ["chat", "--delete-archived"],
+      [
+        async () => {
+          write(h, (db) =>
+            db.run("UPDATE turns SET state = 'running' WHERE conv_id = ?", [ids[0] as string]),
+          );
+          return "yes";
+        },
+      ],
+    );
+    expect(r.code).toBe(0);
+    expect(r.out).toContain("這次沒有刪任何對話");
+    expect(r.out).not.toContain("刪除了 0 個");
+    expect(deleted(h)).toEqual([]);
+    expect(rows(h, "SELECT 1 FROM deletions")).toEqual([]);
   });
 
   test("asks on the terminal; no leaves everything; no terminal and no --yes stops", async () => {
@@ -605,7 +630,9 @@ test("another connection reading: the deletion commits, but it warns, exits 1, a
     // With the rewrite too, while the reader stays: nothing left to delete, and still not done.
     const busy = await tars(h, ["chat", "--delete-archived", "--yes"]);
     expect(busy.code).toBe(1);
-    expect(busy.err).toContain("被刪的內容還留在 WAL 與資料庫檔裡");
+    // Nothing was deleted this time: it does not say so.
+    expect(busy.err).toContain("清理沒有完成：以前刪除的內容可能還留在 WAL 與資料庫檔裡");
+    expect(busy.err).not.toContain("刪除已經提交");
     expect(fileText(h)).toContain("MARKER-ASK-0");
     reader.exec("COMMIT");
   } finally {
@@ -664,6 +691,30 @@ describe("VACUUM, the default", () => {
     );
     expect(d.io.stdout.join("\n")).toMatch(/需要 [\d.]+ MB，可用 1\.0 KB/);
     expect(dump(h)).toEqual(before);
+  });
+
+  test("the rewrite fails: the deletion stays, exit 1, and it says the old content can still be in the free space", async () => {
+    const { h } = await world([40]);
+    const { ctx: c } = ctx(h);
+    const err = await deleteCommand(
+      { yes: true },
+      c,
+      h.paths,
+      async () => 1e12,
+      () => {
+        throw new Error("disk I/O error");
+      },
+    ).then(
+      () => undefined,
+      (e: unknown) => e,
+    );
+    expect(err).toBeInstanceOf(TarsError);
+    // main prints it on stderr and exits with this code.
+    expect((err as TarsError).exitCode).toBe(1);
+    expect((err as TarsError).message).toMatch(
+      /VACUUM 失敗：disk I\/O error。刪除已經提交，但檔案沒有重寫：以前刪除的內容仍可能留在檔案的空閒空間裡/,
+    );
+    expect(deleted(h)).toHaveLength(1);
   });
 
   test("with room: the content goes and the file shrinks; --dry-run shows the room it needs", async () => {

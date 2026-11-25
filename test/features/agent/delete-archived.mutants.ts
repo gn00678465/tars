@@ -255,7 +255,7 @@ const MUTANTS: readonly Mutant[] = [
     file: COMMAND,
     patch: [
       [
-        "    if (!checkpoint(db)) {\n      ctx.io.err(READERS);\n      return EXIT.failure;\n    }\n    if (r === undefined) {",
+        "    if (!checkpoint(db)) {\n      ctx.io.err(readers(deletedNow));\n      return EXIT.failure;\n    }\n    if (r === undefined) {",
         "    if (r === undefined) {",
       ],
     ],
@@ -311,6 +311,26 @@ const MUTANTS: readonly Mutant[] = [
         '"UPDATE conversations SET content_deleted_at = ? WHERE id = ?"',
       ],
     ],
+  },
+
+  // The re-review's X12 (s5_rereview.md).
+  {
+    id: "X12",
+    name: "VACUUM 失敗當成功",
+    file: COMMAND,
+    patch: [
+      [
+        "      throw new TarsError(\n        `VACUUM 失敗",
+        "      if (false) throw new TarsError(\n        `VACUUM 失敗",
+      ],
+    ],
+  },
+
+  {
+    id: "X13",
+    name: "知識庫從未同步過時不提示",
+    file: COMMAND,
+    patch: [['      ...(neverSynced ? ["知識庫從未同步過', '      ...(false ? ["知識庫從未同步過']],
   },
 
   // One for each fix after the review (m5_s5_fix_brief.md, 1 to 6).

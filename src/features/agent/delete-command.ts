@@ -30,6 +30,10 @@ const LEFT_IN_FREE_SPACE =
 /** Free bytes for this user on the filesystem holding `dir`; a test gives its own. */
 export type DiskFree = (dir: string) => Promise<number>;
 
+/** Rewrites the database; a test gives one that fails. */
+export type Vacuum = (db: Database) => void;
+const vacuumDb: Vacuum = (db) => db.exec("VACUUM");
+
 const diskFree: DiskFree = async (dir) => {
   const s = await statfs(dir);
   return s.bavail * s.bsize;
@@ -78,9 +82,20 @@ function wikiHold(paths: TarsPaths, agent: Database) {
   };
 }
 
+/** A wiki.db sync has never filled: it holds nothing back, and what goes now it will never read. */
+function wikiNeverSynced(paths: TarsPaths): boolean {
+  const wiki = openWikiDb(paths, { readonly: true });
+  if (wiki === undefined || wiki === "newer") return false;
+  try {
+    return !everSynced(wiki);
+  } finally {
+    wiki.close();
+  }
+}
+
 const dateOf = (ms: number) => new Date(ms).toISOString().slice(0, 10);
 
-function previewLines(days: number, p: store.DeletePlan): string[] {
+function previewLines(days: number, p: store.DeletePlan, neverSynced: boolean): string[] {
   const lines: string[] = [];
   if (p.take.length > 0) {
     const bytes = p.take.reduce((n, t) => n + t.bytes, 0);
@@ -102,6 +117,7 @@ function previewLines(days: number, p: store.DeletePlan): string[] {
     lines.push(
       "刪除：訊息、工具的輸入、核准的指令與參數、標題。無法復原。",
       "保留：花費紀錄（tars cost 與花費上限不變）、回合、核准與工具呼叫的狀態、雜湊與時間；知識庫不動。",
+      ...(neverSynced ? ["知識庫從未同步過；這些對話日後同步時進不了知識庫。"] : []),
     );
   return lines;
 }
@@ -120,8 +136,10 @@ function checkpoint(db: Database): boolean {
   return r.busy === 0 && r.log === r.checkpointed;
 }
 
-const READERS =
-  "warning: 刪除已經提交，但另一個程式正在讀資料庫，被刪的內容還留在 WAL 與資料庫檔裡。" +
+const readers = (deletedNow: boolean) =>
+  (deletedNow
+    ? "warning: 刪除已經提交，但另一個程式正在讀資料庫，被刪的內容還留在 WAL 與資料庫檔裡。"
+    : "warning: 另一個程式正在讀資料庫，清理沒有完成：以前刪除的內容可能還留在 WAL 與資料庫檔裡。") +
   "結束其他 tars（tars wiki sync、tars cost、tars chat --list）後，再執行一次 tars chat --delete-archived：" +
   "沒有可刪的也會補做清理。";
 
@@ -216,6 +234,7 @@ export async function deleteCommand(
   ctx: ChatContext,
   paths: TarsPaths,
   free: DiskFree = diskFree,
+  vacuum: Vacuum = vacuumDb,
 ): Promise<number> {
   const { config } = await loadConfig(paths);
   const days = config.chat.delete_archived_after_days;
@@ -227,11 +246,12 @@ export async function deleteCommand(
   const plan = (db: Database) => () => store.planDeletion(db, cutoff, wikiHold(paths, db));
 
   const upgrade = willUpgrade(paths);
+  const neverSynced = wikiNeverSynced(paths);
   // A preview only reads: it works while tars serve runs.
   if (o.dryRun === true) {
     [
       ...withReadDb(paths, (db) =>
-        previewLines(days, db === undefined ? { take: [], skip: [] } : plan(db)()),
+        previewLines(days, db === undefined ? { take: [], skip: [] } : plan(db)(), neverSynced),
       ),
       ...(upgrade ? [UPGRADE_DRY] : []),
       ...backupLines(paths),
@@ -247,7 +267,12 @@ export async function deleteCommand(
   // The lock comes before the question, so a refusal does not wait for a yes.
   return withWriteDb(ctx, paths, "--delete-archived", async (db) => {
     const p = plan(db)();
-    const lines = [...previewLines(days, p), ...(upgrade ? [UPGRADED] : []), ...backupLines(paths)];
+    const lines = [
+      ...previewLines(days, p, neverSynced),
+      ...(upgrade ? [UPGRADED] : []),
+      ...backupLines(paths),
+    ];
+    let deletedNow = false;
     // Checked before anything is deleted, so a run that cannot vacuum deletes nothing either.
     const r = o.vacuum === false ? undefined : await room(ctx, paths, free);
     if (r?.short !== undefined) {
@@ -262,7 +287,8 @@ export async function deleteCommand(
       else if (!(await confirmArchive(ctx, lines))) throw new TarsError("沒有確認，什麼都沒有刪");
       const confirmed = new Set(p.take.map((t) => t.conv.id));
       const done = store.deleteArchivedContent(db, plan(db), ctx.now().getTime(), days, confirmed);
-      ctx.io.out(`刪除了 ${done.take.length} 個對話的內容`);
+      deletedNow = done.take.length > 0;
+      ctx.io.out(deletedNow ? `刪除了 ${done.take.length} 個對話的內容` : "這次沒有刪任何對話");
       const dropped = p.take.filter((t) => !done.take.some((d) => d.conv.id === t.conv.id));
       if (dropped.length > 0)
         [
@@ -276,9 +302,11 @@ export async function deleteCommand(
         ].forEach((l) => ctx.io.out(l));
     } else lines.forEach((l) => ctx.io.out(l));
     // The finish runs on every run, with or without anything to delete: a run after a busy one
-    // completes what it left.
+    // completes what it left. So a run with nothing to delete still rewrites the whole file, and
+    // asks nothing first. Before this runs on a schedule, decide how often and whether it must
+    // ask: each run holds the database alone for a rewrite in proportion to its size.
     if (!checkpoint(db)) {
-      ctx.io.err(READERS);
+      ctx.io.err(readers(deletedNow));
       return EXIT.failure;
     }
     if (r === undefined) {
@@ -291,16 +319,17 @@ export async function deleteCommand(
       // VACUUM may renumber the rowids of a table without an INTEGER PRIMARY KEY; turns is one,
       // and the knowledge base's scan cursor is a turns rowid. Renumbering gives the same values
       // only while no turns row is ever deleted (none is): a feature that deletes turns breaks it.
-      db.exec("VACUUM");
+      vacuum(db);
     } catch (err) {
       throw new TarsError(
         `VACUUM 失敗：${(err as Error).message}。` +
-          (p.take.length > 0 ? "內容已經刪除；" : "") +
-          "舊內容可能還在檔案裡；關掉其他讀資料庫的 tars（tars wiki sync、tars cost）後再執行 --delete-archived",
+          (deletedNow ? "刪除已經提交，但" : "") +
+          "檔案沒有重寫：以前刪除的內容仍可能留在檔案的空閒空間裡。" +
+          "排除原因後（關掉其他讀資料庫的 tars、確認暫存目錄可寫）再執行一次 tars chat --delete-archived，沒有可刪的也會重寫",
       );
     }
     if (!checkpoint(db)) {
-      ctx.io.err(READERS);
+      ctx.io.err(readers(deletedNow));
       return EXIT.failure;
     }
     const after = (await stat(paths.agentDb)).size;
