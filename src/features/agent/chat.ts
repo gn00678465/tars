@@ -227,7 +227,9 @@ in the database (when, which ids, how many rows; no text). Then it rewrites the 
 older copies of the deleted text left in the file's free space go too, and the file shrinks. It
 needs free disk space of about twice the file's size, checked before anything is deleted, and
 takes time in proportion to it. --no-vacuum skips the rewrite and leaves those copies until later
-writes cover them. --dry-run only reads.
+writes cover them. The upgrade backups beside the database (agent.db.bak-*) are full copies
+from before an upgrade and still hold the deleted text: it lists them and leaves them; delete
+them yourself once you do not need them. --dry-run only reads.
 
 Exit codes: 0 done; 1 config, key, lock or model problem, or a --message turn that did not
 complete; 2 usage error; 143 SIGTERM.

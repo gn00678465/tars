@@ -539,6 +539,35 @@ test("another connection reading: the deletion commits, but it warns, exits 1, a
   // The checkpoint waits the database's busy_timeout (5 s) for the reader before it gives up.
 }, 30_000);
 
+test("upgrade backups still hold the text: listed before and after, never deleted; an upgrade says it makes one", async () => {
+  const { h } = await world([40]);
+  // The database as version 6 left it: the next writer upgrades it and backs it up first.
+  write(h, (db) => {
+    db.exec("ALTER TABLE conversations DROP COLUMN content_deleted_at");
+    db.exec("DROP TABLE deletions");
+    db.run("UPDATE meta SET value = '6' WHERE key = 'schema_version'");
+  });
+  const dry = await tars(h, ["chat", "--delete-archived", "--dry-run"]);
+  expect(dry.code).toBe(0);
+  expect(dry.out).toContain("實際執行時會先升級資料庫");
+  expect(dry.out).not.toContain("份升級備份");
+  const r = await tars(h, ["chat", "--delete-archived", "--yes"]);
+  expect(r.code).toBe(0);
+  expect(r.out).toContain("這次開啟時升級了資料庫");
+  const { readdirSync } = await import("node:fs");
+  const dir = join(h.paths.agentDb, "..");
+  const backups = readdirSync(dir).filter((f) => f.startsWith("agent.db.bak-v6-"));
+  expect(backups).toHaveLength(1);
+  const backup = join(dir, backups[0] as string);
+  // Listed in the preview and again at the end, with what it holds and what to do.
+  expect(r.out.split(backup)).toHaveLength(3);
+  expect(r.out).toContain("仍含已刪的內容；這個指令不會刪它們，確認不需要後請自行刪除");
+  expect(readFileSync(backup).toString("latin1")).toContain("MARKER-ASK-0");
+  expect(fileText(h)).not.toContain("MARKER-ASK-0");
+  // A dry run lists them too.
+  expect((await tars(h, ["chat", "--delete-archived", "--dry-run"])).out).toContain(backup);
+});
+
 describe("VACUUM, the default", () => {
   const ctx = (h: EngineHarness, answers?: readonly string[]) => {
     const d = deps(h, answers);

@@ -1,7 +1,7 @@
 import type { Database } from "bun:sqlite";
-import { existsSync } from "node:fs";
+import { existsSync, readdirSync, statSync } from "node:fs";
 import { stat, statfs } from "node:fs/promises";
-import { dirname } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { EXIT, TarsError } from "../../core/exit.ts";
 import type { TarsPaths } from "../../core/paths.ts";
 import { openWikiDb } from "../wiki/db.ts";
@@ -10,6 +10,7 @@ import { confirmArchive, withWriteDb } from "./archive-command.ts";
 import type { ChatContext } from "./chat.ts";
 import { loadConfig } from "./config.ts";
 import { withReadDb } from "./cost-command.ts";
+import { MIGRATIONS } from "./db.ts";
 import * as store from "./store.ts";
 
 const DAY_MS = 86_400_000;
@@ -124,6 +125,43 @@ const READERS =
   "結束其他 tars（tars wiki sync、tars cost、tars chat --list）後，再執行一次 tars chat --delete-archived：" +
   "沒有可刪的也會補做清理。";
 
+/**
+ * The upgrade backups beside agent.db (db.ts backupBeforeUpgrade): each a full copy from before an
+ * upgrade, so they still hold what this command deletes. Deleting them is a separate choice, the
+ * owner's: they are also the way back from a failed upgrade.
+ */
+function backupLines(paths: TarsPaths): string[] {
+  const dir = dirname(paths.agentDb);
+  const prefix = `${basename(paths.agentDb)}.bak-`;
+  const files = existsSync(dir)
+    ? readdirSync(dir)
+        .filter((f) => f.startsWith(prefix))
+        .sort()
+    : [];
+  if (files.length === 0) return [];
+  return [
+    `資料目錄裡有 ${files.length} 份升級備份，仍含已刪的內容；這個指令不會刪它們，確認不需要後請自行刪除：`,
+    ...files.map((f) => {
+      const st = statSync(join(dir, f));
+      return `  ${join(dir, f)}  ${bytesText(st.size)}  ${dateOf(st.mtimeMs)}`;
+    }),
+  ];
+}
+
+/** Whether opening agent.db to write will upgrade it, and so first copy all of it to a backup. */
+const willUpgrade = (paths: TarsPaths) =>
+  withReadDb(paths, (db) => {
+    if (db === undefined) return false;
+    const row = db.query("SELECT value FROM meta WHERE key = 'schema_version'").get() as {
+      value: string;
+    } | null;
+    return Number(row?.value ?? 0) < MIGRATIONS.length;
+  });
+
+const UPGRADE_DRY =
+  "實際執行時會先升級資料庫，升級前產生一份新的備份（agent.db.bak-v…），內容含全部對話，包括這次要刪的。";
+const UPGRADED = "這次開啟時升級了資料庫，升級前產生了一份新的備份，內容含全部對話（見下方清單）。";
+
 /** Where SQLite puts VACUUM's temporary copy (os_unix.c: the first of these that exists). */
 const tempDir = (env: ChatContext["env"]) =>
   [env.SQLITE_TMPDIR, env.TMPDIR, "/var/tmp", "/usr/tmp", "/tmp"].find(
@@ -188,11 +226,16 @@ export async function deleteCommand(
   const cutoff = ctx.now().getTime() - days * DAY_MS;
   const plan = (db: Database) => () => store.planDeletion(db, cutoff, wikiHold(paths, db));
 
+  const upgrade = willUpgrade(paths);
   // A preview only reads: it works while tars serve runs.
   if (o.dryRun === true) {
-    withReadDb(paths, (db) =>
-      previewLines(days, db === undefined ? { take: [], skip: [] } : plan(db)()),
-    ).forEach((l) => ctx.io.out(l));
+    [
+      ...withReadDb(paths, (db) =>
+        previewLines(days, db === undefined ? { take: [], skip: [] } : plan(db)()),
+      ),
+      ...(upgrade ? [UPGRADE_DRY] : []),
+      ...backupLines(paths),
+    ].forEach((l) => ctx.io.out(l));
     if (o.vacuum !== false && existsSync(paths.agentDb)) {
       const r = await room(ctx, paths, free);
       r.lines.forEach((l) => ctx.io.out(l));
@@ -204,7 +247,7 @@ export async function deleteCommand(
   // The lock comes before the question, so a refusal does not wait for a yes.
   return withWriteDb(ctx, paths, "--delete-archived", async (db) => {
     const p = plan(db)();
-    const lines = previewLines(days, p);
+    const lines = [...previewLines(days, p), ...(upgrade ? [UPGRADED] : []), ...backupLines(paths)];
     // Checked before anything is deleted, so a run that cannot vacuum deletes nothing either.
     const r = o.vacuum === false ? undefined : await room(ctx, paths, free);
     if (r?.short !== undefined) {
@@ -240,6 +283,7 @@ export async function deleteCommand(
     }
     if (r === undefined) {
       ctx.io.out(LEFT_IN_FREE_SPACE);
+      backupLines(paths).forEach((l) => ctx.io.out(l));
       return EXIT.ok;
     }
     ctx.io.out("VACUUM：重寫資料庫…");
@@ -258,6 +302,7 @@ export async function deleteCommand(
     }
     const after = (await stat(paths.agentDb)).size;
     ctx.io.out(`資料庫 ${bytesText(r.size)} → ${bytesText(after)}`);
+    backupLines(paths).forEach((l) => ctx.io.out(l));
     return EXIT.ok;
   });
 }
