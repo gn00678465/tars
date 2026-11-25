@@ -1,0 +1,220 @@
+import type { Database } from "bun:sqlite";
+import { existsSync } from "node:fs";
+import { stat, statfs } from "node:fs/promises";
+import { dirname } from "node:path";
+import { EXIT, TarsError } from "../../core/exit.ts";
+import type { TarsPaths } from "../../core/paths.ts";
+import { openWikiDb } from "../wiki/db.ts";
+import { unsyncedConversations } from "../wiki/sync.ts";
+import { confirmArchive, withWriteDb } from "./archive-command.ts";
+import type { ChatContext } from "./chat.ts";
+import { loadConfig } from "./config.ts";
+import { withReadDb } from "./cost-command.ts";
+import * as store from "./store.ts";
+
+const DAY_MS = 86_400_000;
+const MIB = 1024 * 1024;
+
+export interface DeleteOptions {
+  readonly yes?: boolean;
+  readonly dryRun?: boolean;
+  readonly vacuum?: boolean;
+}
+
+/** Free bytes for this user on the filesystem holding `dir`; a test gives its own. */
+export type DiskFree = (dir: string) => Promise<number>;
+
+const diskFree: DiskFree = async (dir) => {
+  const s = await statfs(dir);
+  return s.bavail * s.bsize;
+};
+
+const BLOCKED: Record<store.DeleteBlock, string> = {
+  running: "有進行中的回合",
+  approval: "有待核准項目",
+  child: "有未封存的接續對話",
+  wiki: "知識庫還沒同步完；先執行 tars wiki sync",
+  wiki_unread:
+    "讀不到知識庫的同步進度（還沒同步過，或 wiki.db 比這個 tars 新）；先執行 tars wiki sync",
+};
+
+const OFF = [
+  "刪除封存對話沒有開啟，什麼都不刪。",
+  "要開啟：在 config.toml 的 [chat] 加一行 delete_archived_after_days = <天數>，",
+  "封存超過這麼多天的對話會刪掉內容（花費紀錄保留）。先用 --dry-run 預覽。",
+];
+
+export const bytesText = (n: number) =>
+  n < 1024
+    ? `${n} B`
+    : n < MIB
+      ? `${(n / 1024).toFixed(1)} KB`
+      : n < 1024 * MIB
+        ? `${(n / MIB).toFixed(1)} MB`
+        : `${(n / 1024 / MIB).toFixed(2)} GB`;
+
+/**
+ * Which archived conversations the knowledge base holds back. Read-only on wiki.db; with none, or
+ * one this tars cannot read, every one is held: sync has to read a conversation before it goes.
+ */
+function wikiHold(paths: TarsPaths, agent: Database) {
+  return (ids: readonly string[]): ReadonlyMap<string, "wiki" | "wiki_unread"> => {
+    const wiki = openWikiDb(paths, { readonly: true });
+    if (wiki === undefined || wiki === "newer")
+      return new Map(ids.map((id) => [id, "wiki_unread"] as const));
+    try {
+      return new Map([...unsyncedConversations(wiki, agent, ids)].map((id) => [id, "wiki"]));
+    } finally {
+      wiki.close();
+    }
+  };
+}
+
+const dateOf = (ms: number) => new Date(ms).toISOString().slice(0, 10);
+
+function previewLines(days: number, p: store.DeletePlan): string[] {
+  const lines: string[] = [];
+  if (p.take.length > 0) {
+    const bytes = p.take.reduce((n, t) => n + t.bytes, 0);
+    lines.push(
+      `將刪除 ${p.take.length} 個對話的內容（封存早於 ${days} 天前），約 ${bytesText(bytes)}：`,
+      ...p.take.map(
+        (t) =>
+          `  ${store.shortId(t.conv.id)}  ${t.conv.title}  封存於 ${dateOf(t.conv.archivedAt as number)}` +
+          `  訊息 ${t.items}、工具呼叫 ${t.toolCalls}、核准 ${t.approvals}，約 ${bytesText(t.bytes)}`,
+      ),
+    );
+  } else lines.push(`沒有可以刪除的對話（封存早於 ${days} 天前）`);
+  if (p.skip.length > 0)
+    lines.push(
+      `略過 ${p.skip.length} 個：`,
+      ...p.skip.map((s) => `  ${store.shortId(s.conv.id)}  ${s.conv.title}（${BLOCKED[s.why]}）`),
+    );
+  if (p.take.length > 0)
+    lines.push(
+      "刪除：訊息、工具的輸入、核准的指令與參數、標題。無法復原。",
+      "保留：花費紀錄（tars cost 與花費上限不變）、回合、核准與工具呼叫的狀態、雜湊與時間；知識庫不動。",
+    );
+  return lines;
+}
+
+/** Where SQLite puts VACUUM's temporary copy (os_unix.c: the first of these that exists). */
+const tempDir = (env: ChatContext["env"]) =>
+  [env.SQLITE_TMPDIR, env.TMPDIR, "/var/tmp", "/usr/tmp", "/tmp"].find(
+    (d): d is string => d !== undefined && d !== "" && existsSync(d),
+  ) ?? ".";
+
+interface Room {
+  readonly size: number;
+  readonly lines: readonly string[];
+  /** Why there is not room, or undefined. */
+  readonly short?: string;
+}
+
+/**
+ * Whether VACUUM fits: it writes a copy of the database to the temp directory and the same again
+ * to the WAL beside it, so each filesystem needs the database's size, twice when they are one,
+ * plus a margin of a tenth (at least 16 MiB).
+ */
+async function room(ctx: ChatContext, paths: TarsPaths, free: DiskFree): Promise<Room> {
+  const size = (await stat(paths.agentDb)).size;
+  const margin = Math.max(16 * MIB, Math.ceil(size / 10));
+  const db = dirname(paths.agentDb);
+  const tmp = tempDir(ctx.env);
+  const same = (await stat(db)).dev === (await stat(tmp)).dev;
+  const needs = same
+    ? [{ dir: db, need: 2 * size + margin }]
+    : [
+        { dir: db, need: size + margin },
+        { dir: tmp, need: size + margin },
+      ];
+  const lines = [
+    `資料庫目前 ${bytesText(size)}。--vacuum 會重寫整個檔，期間獨占資料庫，耗時和檔案大小成正比。`,
+  ];
+  let short: string | undefined;
+  for (const { dir, need } of needs) {
+    const have = await free(dir);
+    lines.push(
+      `  ${dir === db ? "資料庫所在" : "暫存目錄"}：需要 ${bytesText(need)}，可用 ${bytesText(have)}`,
+    );
+    if (have < need && short === undefined)
+      short = `--vacuum 空間不夠：${dir === db ? "資料庫所在的磁碟" : `暫存目錄 ${tmp}`} 需要 ${bytesText(need)}，只有 ${bytesText(have)}`;
+  }
+  return { size, lines, ...(short === undefined ? {} : { short }) };
+}
+
+/**
+ * tars chat --delete-archived: the content of conversations archived longer than the config's
+ * delete_archived_after_days goes; their spend stays. Off without that setting.
+ */
+export async function deleteCommand(
+  o: DeleteOptions,
+  ctx: ChatContext,
+  paths: TarsPaths,
+  free: DiskFree = diskFree,
+): Promise<number> {
+  const { config } = await loadConfig(paths);
+  const days = config.chat.delete_archived_after_days;
+  if (days === undefined) {
+    OFF.forEach((l) => ctx.io.out(l));
+    return EXIT.ok;
+  }
+  const cutoff = ctx.now().getTime() - days * DAY_MS;
+  const plan = (db: Database) => () => store.planDeletion(db, cutoff, wikiHold(paths, db));
+
+  // A preview only reads: it works while tars serve runs.
+  if (o.dryRun === true) {
+    withReadDb(paths, (db) =>
+      previewLines(days, db === undefined ? { take: [], skip: [] } : plan(db)()),
+    ).forEach((l) => ctx.io.out(l));
+    if (o.vacuum === true && existsSync(paths.agentDb)) {
+      const r = await room(ctx, paths, free);
+      r.lines.forEach((l) => ctx.io.out(l));
+      if (r.short !== undefined) ctx.io.out(r.short);
+    } else if (existsSync(paths.agentDb)) ctx.io.out("刪除後檔案不會變小；要還空間，加 --vacuum。");
+    return EXIT.ok;
+  }
+
+  // The lock comes before the question, so a refusal does not wait for a yes.
+  return withWriteDb(ctx, paths, "--delete-archived", async (db) => {
+    const p = plan(db)();
+    const lines = previewLines(days, p);
+    // Checked before anything is deleted, so a run that cannot vacuum deletes nothing either.
+    const r = o.vacuum === true ? await room(ctx, paths, free) : undefined;
+    if (r?.short !== undefined) {
+      lines.forEach((l) => ctx.io.out(l));
+      r.lines.forEach((l) => ctx.io.out(l));
+      throw new TarsError(`${r.short}。什麼都沒有刪；騰出空間，或不加 --vacuum 再執行`);
+    }
+    if (p.take.length > 0) {
+      if (o.yes === true) lines.forEach((l) => ctx.io.out(l));
+      else if (!(await confirmArchive(ctx, lines))) throw new TarsError("沒有確認，什麼都沒有刪");
+      const done = store.deleteArchivedContent(db, plan(db), ctx.now().getTime(), days);
+      ctx.io.out(`刪除了 ${done.take.length} 個對話的內容`);
+      try {
+        db.exec("PRAGMA wal_checkpoint(TRUNCATE)");
+      } catch (err) {
+        // The deletion is committed; the old pages leave the WAL at the next checkpoint.
+        ctx.io.err(`warning: WAL 沒有清空：${(err as Error).message}`);
+      }
+    } else lines.forEach((l) => ctx.io.out(l));
+    if (r === undefined) {
+      if (p.take.length > 0) ctx.io.out("檔案大小沒變；要還空間，再執行一次並加 --vacuum。");
+      return EXIT.ok;
+    }
+    ctx.io.out("VACUUM：重寫資料庫…");
+    try {
+      db.exec("VACUUM");
+      db.exec("PRAGMA wal_checkpoint(TRUNCATE)");
+    } catch (err) {
+      throw new TarsError(
+        `VACUUM 失敗：${(err as Error).message}。` +
+          (p.take.length > 0 ? "內容已經刪除；" : "") +
+          "關掉其他讀資料庫的 tars（tars wiki sync、tars cost）後再執行 --delete-archived --vacuum",
+      );
+    }
+    const after = (await stat(paths.agentDb)).size;
+    ctx.io.out(`資料庫 ${bytesText(r.size)} → ${bytesText(after)}`);
+    return EXIT.ok;
+  });
+}

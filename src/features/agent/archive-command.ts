@@ -16,26 +16,41 @@ export interface ArchiveOptions {
   readonly archiveOlderThan?: number;
   readonly yes?: boolean;
   readonly dryRun?: boolean;
+  readonly deleteArchived?: boolean;
+  readonly vacuum?: boolean;
 }
 
 /** Whether the options ask for archive work, which takes no conversation of its own. */
 export const isArchiveCommand = (o: ArchiveOptions) =>
+  o.deleteArchived === true ||
   o.archive !== undefined ||
   o.unarchive !== undefined ||
   o.archiveOlderThan !== undefined ||
   o.archived === true;
 
-const FLAGS = ["archive", "unarchive", "archiveOlderThan"] as const;
+const FLAGS = ["archive", "unarchive", "archiveOlderThan", "deleteArchived"] as const;
 
 /** Refuses combinations the work cannot mean; the caller adds the chat options it conflicts with. */
 export function assertArchiveUsage(o: ArchiveOptions): void {
   const asked = FLAGS.filter((f) => o[f] !== undefined);
   if (asked.length > 1)
-    throw new TarsError("--archive、--unarchive、--archive-older-than 一次只能用一個", EXIT.usage);
+    throw new TarsError(
+      "--archive、--unarchive、--archive-older-than、--delete-archived 一次只能用一個",
+      EXIT.usage,
+    );
   if (o.archived === true && (o.list !== true || asked.length > 0))
     throw new TarsError("--archived 只能和 --list 一起用", EXIT.usage);
-  if ((o.yes === true || o.dryRun === true) && o.archiveOlderThan === undefined)
-    throw new TarsError("--yes 與 --dry-run 只能和 --archive-older-than 一起用", EXIT.usage);
+  if (
+    (o.yes === true || o.dryRun === true) &&
+    o.archiveOlderThan === undefined &&
+    o.deleteArchived !== true
+  )
+    throw new TarsError(
+      "--yes 與 --dry-run 只能和 --archive-older-than 或 --delete-archived 一起用",
+      EXIT.usage,
+    );
+  if (o.vacuum === true && o.deleteArchived !== true)
+    throw new TarsError("--vacuum 只能和 --delete-archived 一起用", EXIT.usage);
   if (o.yes === true && o.dryRun === true)
     throw new TarsError("--yes 與 --dry-run 不能一起用：一個執行，一個只預覽", EXIT.usage);
 }
@@ -78,7 +93,7 @@ const BLOCKED_TEXT: Record<store.ArchiveBlock, string> = {
   approval: "有待核准項目",
 };
 
-async function withWriteDb<T>(
+export async function withWriteDb<T>(
   ctx: ChatContext,
   paths: Parameters<typeof acquireLock>[0],
   flag: string,
@@ -208,7 +223,7 @@ async function archiveOlder(
   });
 }
 
-async function confirmArchive(ctx: ChatContext, lines: readonly string[]): Promise<boolean> {
+export async function confirmArchive(ctx: ChatContext, lines: readonly string[]): Promise<boolean> {
   try {
     return await confirmOnTty(ctx.openTerminal, lines);
   } catch (err) {

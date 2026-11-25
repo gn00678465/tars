@@ -14,6 +14,7 @@ import { loadConfig, type Limits, type TarsConfig } from "./config.ts";
 import { budgetStatuses, statusLine, wikiLine, withReadDb } from "./cost-command.ts";
 import { archiveCommand, assertArchiveUsage, isArchiveCommand } from "./archive-command.ts";
 import { acquireLock, openDb } from "./db.ts";
+import { deleteCommand } from "./delete-command.ts";
 import { assertSelectable, EFFORTS, effectiveEffort, parseEffort } from "./effort.ts";
 import {
   CARRY_TEXT,
@@ -58,6 +59,8 @@ interface ChatOptions {
   archive?: string;
   unarchive?: string;
   archiveOlderThan?: number;
+  deleteArchived?: boolean;
+  vacuum?: boolean;
   yes?: boolean;
   dryRun?: boolean;
   message?: string;
@@ -181,8 +184,16 @@ export function registerChat(
         "archive the conversations not updated for this many days; shows them first",
       ).argParser(parseDays),
     )
-    .option("--yes", "with --archive-older-than: archive without asking")
-    .option("--dry-run", "with --archive-older-than: only show what would be archived")
+    .option(
+      "--delete-archived",
+      "delete the content of conversations archived longer than [chat] delete_archived_after_days; their spend stays",
+    )
+    .option("--vacuum", "with --delete-archived: then rewrite the database so the file shrinks")
+    .option("--yes", "with --archive-older-than or --delete-archived: go ahead without asking")
+    .option(
+      "--dry-run",
+      "with --archive-older-than or --delete-archived: only show what would be done",
+    )
     .option("--message <text>", "send this one message, print the reply on stdout, and exit")
     .addHelpText(
       "after",
@@ -197,6 +208,20 @@ or sent to until --unarchive; its data, spend and the knowledge base's reading s
 holds while it runs: stop tars serve first (Ctrl-C), or use the web page's Undo within 60 seconds.
 --list, --list --archived and --archive-older-than --dry-run only read and work while it runs.
 
+--delete-archived is off until config.toml's [chat] has delete_archived_after_days = <days>, and
+cannot be undone. For each conversation archived longer than that:
+  table           kept                                           cleared
+  conversations   the row: id, model, times, continued-from      title
+  turns           every row                                      -
+  items           -                                              every row: the messages
+  tool_calls      the row: name, state, times                    input
+  approvals       the row: hash, state, times, how decided       fields: the command and args
+  usage           every row: tars cost and the caps do not move  -
+It skips a conversation with an unarchived continuation, a running turn or a pending approval,
+and one tars wiki sync has still to read; the knowledge base is not touched. Each run is recorded
+in the database (when, which ids, how many rows; no text). The file shrinks only with --vacuum,
+which rewrites it and needs free disk space of about twice its size. --dry-run only reads.
+
 Exit codes: 0 done; 1 config, key, lock or model problem, or a --message turn that did not
 complete; 2 usage error; 143 SIGTERM.
 
@@ -210,6 +235,8 @@ Examples:
   tars chat --archive 3f2a9c1d
   tars chat --unarchive 3f2a9c1d
   tars chat --archive-older-than 30 --dry-run
+  tars chat --delete-archived --dry-run
+  tars chat --delete-archived --vacuum
   tars chat --message "今天有什麼行程？" > reply.txt`,
     )
     .action(async (opts: ChatOptions) => exitWith(await chat(opts, ctx)));
@@ -235,7 +262,9 @@ async function chat(opts: ChatOptions, ctx: ChatContext): Promise<number> {
     ];
     if (others.some((o) => o !== undefined))
       throw new TarsError("--list 與封存的選項不能和對話用的選項一起用", EXIT.usage);
-    return archiveCommand(opts, ctx, paths);
+    return opts.deleteArchived === true
+      ? deleteCommand(opts, ctx, paths)
+      : archiveCommand(opts, ctx, paths);
   }
   const { config, warnings } = await loadConfig(paths);
   warnings.forEach((w) => ctx.io.err(`warning: ${w}`));

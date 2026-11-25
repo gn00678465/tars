@@ -152,6 +152,7 @@ cache_ttl = "5m"         # 或 "1h"
 [chat]
 effort = "medium"        # low | medium | high | xhigh | max
 provider = "anthropic"   # 不帶 --model 時用哪一家
+# delete_archived_after_days = 90   # 封存超過這麼多天的對話，tars chat --delete-archived 會刪掉內容（保留花費）；不設是關閉
 
 [wiki]
 daily_cap_usd = 1        # 同步的每日上限（UTC 日）
@@ -227,6 +228,15 @@ export function parseConfig(toml: unknown): {
   const chat: ChatConfig = {
     effort: fields.oneOf("effort", EFFORTS, DEFAULT_CHAT.effort),
     provider: fields.oneOf("provider", PROVIDERS, DEFAULT_CHAT.provider),
+    ...(chatTable.delete_archived_after_days === undefined
+      ? {}
+      : {
+          delete_archived_after_days: fields.int(
+            "delete_archived_after_days",
+            1,
+            Number.MAX_SAFE_INTEGER,
+          ),
+        }),
   };
   fields.rejectUnknown();
   const wiki = parseWiki(section(top, "wiki", problems), problems);

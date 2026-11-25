@@ -1,0 +1,461 @@
+import { Database } from "bun:sqlite";
+import { afterEach, describe, expect, test } from "bun:test";
+import { EventEmitter } from "node:events";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { TarsError } from "../../../src/core/exit.ts";
+import type { Terminal } from "../../../src/core/terminal.ts";
+import { CONFIG_TEMPLATE } from "../../../src/features/agent/config.ts";
+import { acquireLock } from "../../../src/features/agent/db.ts";
+import { deleteCommand } from "../../../src/features/agent/delete-command.ts";
+import { adapterFor } from "../../../src/features/agent/provider.ts";
+import { openWikiDb } from "../../../src/features/wiki/db.ts";
+import { run } from "../../../src/main.ts";
+import { text } from "../../fakes/anthropic.ts";
+import { fakeSecrets, scriptedTerminal, testDeps, TEST_NOW } from "../../helpers.ts";
+import { engineHarness, REPO, type EngineHarness } from "./engine-fixture.ts";
+
+const DAY = 86_400_000;
+const ON = CONFIG_TEMPLATE.replace(
+  /^# delete_archived_after_days = 90 .*$/m,
+  "delete_archived_after_days = 30",
+);
+
+const harnesses: EngineHarness[] = [];
+afterEach(async () => {
+  for (const h of harnesses.splice(0)) await h.fake.stop();
+});
+
+function deps(h: EngineHarness, answers?: readonly (string | undefined)[]) {
+  const terminal = answers === undefined ? undefined : scriptedTerminal(answers);
+  return testDeps({
+    env: h.env,
+    secrets: fakeSecrets({ "llm:anthropic": "sk-test" }),
+    adapterFor,
+    selfCommand: [process.execPath, join(REPO, "src/main.ts")],
+    signals: new EventEmitter(),
+    ...(terminal === undefined ? {} : { openTerminal: (): Terminal => terminal }),
+  });
+}
+
+async function tars(h: EngineHarness, args: readonly string[], answers?: readonly string[]) {
+  const d = deps(h, answers);
+  const code = await run([...args], d);
+  return { code, out: d.io.stdout.join("\n"), err: d.io.stderr.join("\n") };
+}
+
+const write = <T>(h: EngineHarness, work: (db: Database) => T): T => {
+  const db = new Database(h.paths.agentDb);
+  try {
+    return work(db);
+  } finally {
+    db.close();
+  }
+};
+
+const TABLES = [
+  "conversations",
+  "turns",
+  "items",
+  "tool_calls",
+  "approvals",
+  "usage",
+  "adjustments",
+  "deletions",
+];
+/** Every row of every table: what "changes nothing" compares. */
+const dump = (h: EngineHarness) =>
+  write(h, (db) =>
+    Object.fromEntries(TABLES.map((t) => [t, db.query(`SELECT * FROM ${t} ORDER BY rowid`).all()])),
+  );
+const rows = <T>(h: EngineHarness, sql: string, ...p: string[]) =>
+  write(h, (db) => db.query(sql).all(...p) as T[]);
+
+const cost = async (h: EngineHarness) => (await tars(h, ["cost", "--json"])).out;
+
+/**
+ * Conversations made by tars chat against the fake model, so each has real items and usage.
+ * Each `archived` is days ago (undefined: in use). The first one also gets a tool call and its
+ * approval; every message carries a marker to look for in the file after.
+ */
+async function world(archived: readonly (number | undefined)[], config = ON) {
+  const h = await engineHarness({ config });
+  h.db.close();
+  harnesses.push(h);
+  for (const [i] of archived.entries()) {
+    h.fake.reply(text(`reply MARKER-REPLY-${i} ${"r".repeat(2000)}`));
+    const r = await tars(h, ["chat", "--message", `MARKER-ASK-${i} ${"q".repeat(2000)}`]);
+    expect(r.code).toBe(0);
+  }
+  const ids = rows<{ id: string }>(h, "SELECT id FROM conversations ORDER BY rowid").map(
+    (r) => r.id,
+  );
+  write(h, (db) => {
+    ids.forEach((id, i) => {
+      const days = archived[i];
+      if (days !== undefined)
+        db.run("UPDATE conversations SET archived_at = ? WHERE id = ?", [
+          TEST_NOW - days * DAY,
+          id,
+        ]);
+    });
+    const id = ids[0] as string;
+    const turn = (db.query("SELECT id FROM turns WHERE conv_id = ?").get(id) as { id: string }).id;
+    db.run(
+      `INSERT INTO tool_calls (id, turn_id, conv_id, step, provider_call_id, name, input, state, started_at, ended_at)
+       VALUES ('tc-1', ?, ?, 1, 'toolu_1', 'tars', '{"argv":["script","run","MARKER-TOOL"]}', 'completed', 5, 6)`,
+      [turn, id],
+    );
+    db.run(
+      `INSERT INTO approvals (id, tool_call_id, conv_id, hash, fields, state, created_at, expires_at, decided_at, decided_via)
+       VALUES ('ap-1', 'tc-1', ?, 'hash-1', '{"script":"MARKER-FIELDS"}', 'approved', 5, 600, 6, 'tty')`,
+      [id],
+    );
+  });
+  await synced(h);
+  return { h, ids };
+}
+
+/** The knowledge base has read every turn there is. */
+function synced(h: EngineHarness, upto?: number) {
+  const max =
+    upto ?? rows<{ n: number }>(h, "SELECT COALESCE(MAX(rowid), 0) AS n FROM turns")[0]?.n ?? 0;
+  return openWikiDb(h.paths).then((wiki) => {
+    wiki.run(
+      "INSERT INTO cursors (name, value) VALUES ('scan', ?) ON CONFLICT (name) DO UPDATE SET value = excluded.value",
+      [max],
+    );
+    wiki.close();
+  });
+}
+
+const fileText = (h: EngineHarness) =>
+  [h.paths.agentDb, `${h.paths.agentDb}-wal`]
+    .filter((f) => existsSync(f))
+    .map((f) => readFileSync(f).toString("latin1"))
+    .join("");
+
+describe("tars chat --delete-archived", () => {
+  test("without the setting it is off: says how to turn it on and changes nothing", async () => {
+    const { h } = await world([40], CONFIG_TEMPLATE);
+    const before = dump(h);
+    const r = await tars(h, ["chat", "--delete-archived", "--yes"]);
+    expect(r.code).toBe(0);
+    expect(r.out).toContain("刪除封存對話沒有開啟");
+    expect(r.out).toContain("delete_archived_after_days");
+    expect(dump(h)).toEqual(before);
+  });
+
+  test("--dry-run lists what would go, with rows and bytes, changes nothing, and works while tars serve runs", async () => {
+    const { h, ids } = await world([40, 31, 10, undefined]);
+    await synced(h);
+    const before = dump(h);
+    const lock = await acquireLock(h.paths, new Date(TEST_NOW), "serve");
+    try {
+      const r = await tars(h, ["chat", "--delete-archived", "--dry-run"]);
+      expect(r.code).toBe(0);
+      expect(r.out).toContain("將刪除 2 個對話的內容（封存早於 30 天前）");
+      expect(r.out).toContain(`${(ids[0] as string).slice(-8)}`);
+      expect(r.out).toMatch(/訊息 \d+、工具呼叫 1、核准 1，約 [\d.]+ KB/);
+      expect(r.out).not.toContain((ids[2] as string).slice(-8));
+      expect(r.out).toContain("要還空間，加 --vacuum");
+    } finally {
+      lock.release();
+    }
+    expect(dump(h)).toEqual(before);
+  });
+
+  test("it clears the content and keeps the spend, the turns and the audit of each approval", async () => {
+    const { h, ids } = await world([40, 31, 10]);
+    const [a, b, c] = ids as [string, string, string];
+    const spendBefore = await cost(h);
+    const before = dump(h);
+    const r = await tars(h, ["chat", "--delete-archived", "--yes"]);
+    expect(r.code).toBe(0);
+    expect(r.out).toContain("刪除了 2 個對話的內容");
+    const after = dump(h);
+
+    // Spend: tars cost (the caps' state too) and every usage and adjustment row are as before.
+    expect(await cost(h)).toBe(spendBefore);
+    expect(after.usage).toEqual(before.usage);
+    expect(after.adjustments).toEqual(before.adjustments);
+    expect(after.turns).toEqual(before.turns);
+    // Content: gone for the two archived over 30 days, kept for the third.
+    expect(rows(h, "SELECT conv_id FROM items WHERE conv_id IN (?, ?)", a, b)).toEqual([]);
+    expect(rows(h, "SELECT 1 FROM items WHERE conv_id = ?", c).length).toBeGreaterThan(0);
+    expect(
+      rows(h, "SELECT id, title, content_deleted_at AS d FROM conversations ORDER BY rowid"),
+    ).toEqual([
+      { id: a, title: "", d: TEST_NOW },
+      { id: b, title: "", d: TEST_NOW },
+      { id: c, title: expect.stringContaining("MARKER-ASK-2") as unknown as string, d: null },
+    ]);
+    // The approval and the tool call keep their row, hash, state and times; only the text goes.
+    expect(rows(h, "SELECT * FROM approvals")).toEqual([
+      {
+        ...((before.approvals ?? [])[0] as object),
+        fields: "{}",
+      },
+    ]);
+    expect(rows(h, "SELECT * FROM tool_calls")).toEqual([
+      { ...((before.tool_calls ?? [])[0] as object), input: "{}" },
+    ]);
+    // The record: when, the days, which, how much; no title or text.
+    const [log] = rows<Record<string, unknown>>(h, "SELECT * FROM deletions");
+    expect(log).toMatchObject({
+      at: TEST_NOW,
+      days: 30,
+      conv_ids: JSON.stringify([a, b]),
+      tool_calls: 1,
+      approvals: 1,
+    });
+    expect(log?.items).toBe(
+      (before.items as { conv_id: string }[]).filter((i) => i.conv_id !== c).length,
+    );
+    // Not left in the file's free pages or the WAL.
+    const file = fileText(h);
+    for (const m of ["MARKER-ASK-0", "MARKER-REPLY-1", "MARKER-TOOL", "MARKER-FIELDS"])
+      expect(file).not.toContain(m);
+    expect(file).toContain("MARKER-ASK-2");
+  });
+
+  test("a cleared conversation leaves the lists and cannot be opened, unarchived or resumed", async () => {
+    const { h, ids } = await world([40]);
+    expect((await tars(h, ["chat", "--delete-archived", "--yes"])).code).toBe(0);
+    expect((await tars(h, ["chat", "--list", "--archived"])).out).toBe("");
+    const short = (ids[0] as string).slice(-8);
+    for (const args of [
+      ["--unarchive", short],
+      ["--resume", short],
+    ]) {
+      const r = await tars(h, ["chat", ...args]);
+      expect(r.code).toBe(1);
+      expect(r.err).toContain("的內容已在 2026-11-19 刪除");
+    }
+  });
+
+  test("a parent with an unarchived continuation stays; with an archived one it goes", async () => {
+    const { h, ids } = await world([40, 40, undefined, 35]);
+    const [parent, other, child, archivedChild] = ids as [string, string, string, string];
+    write(h, (db) => {
+      db.run("UPDATE conversations SET parent_id = ? WHERE id = ?", [parent, child]);
+      db.run("UPDATE conversations SET parent_id = ? WHERE id = ?", [other, archivedChild]);
+    });
+    const r = await tars(h, ["chat", "--delete-archived", "--yes"]);
+    expect(r.code).toBe(0);
+    expect(r.out).toContain("略過 1 個");
+    expect(r.out).toContain("有未封存的接續對話");
+    const cleared = rows<{ id: string }>(
+      h,
+      "SELECT id FROM conversations WHERE content_deleted_at IS NOT NULL ORDER BY rowid",
+    ).map((x) => x.id);
+    expect(cleared).toEqual([other, archivedChild]);
+  });
+
+  test("a second run changes nothing: no row, no record", async () => {
+    const { h } = await world([40, 31]);
+    expect((await tars(h, ["chat", "--delete-archived", "--yes"])).code).toBe(0);
+    const once = dump(h);
+    const r = await tars(h, ["chat", "--delete-archived", "--yes"]);
+    expect(r.code).toBe(0);
+    expect(r.out).toContain("沒有可以刪除的對話");
+    expect(dump(h)).toEqual(once);
+  });
+
+  test("a failure part way leaves every conversation whole; the next run does all of it", async () => {
+    const { h, ids } = await world([40, 39, 38]);
+    // The second conversation's items refuse to go: the error comes after the first is cleared.
+    write(h, (db) =>
+      db.run(
+        `CREATE TRIGGER boom BEFORE DELETE ON items WHEN old.conv_id = '${ids[1]}'
+         BEGIN SELECT RAISE(ABORT, 'injected'); END`,
+      ),
+    );
+    const before = dump(h);
+    // The error leaves run() as it leaves the process: uncaught, exit code non-zero.
+    await expect(tars(h, ["chat", "--delete-archived", "--yes"])).rejects.toThrow("injected");
+    expect(dump(h)).toEqual(before);
+    write(h, (db) => db.run("DROP TRIGGER boom"));
+    expect((await tars(h, ["chat", "--delete-archived", "--yes"])).code).toBe(0);
+    expect(rows(h, "SELECT 1 FROM conversations WHERE content_deleted_at IS NULL")).toEqual([]);
+    expect(rows(h, "SELECT 1 FROM deletions")).toHaveLength(1);
+  });
+
+  test("another writer holds the lock: refused before the question, nothing deleted", async () => {
+    const { h } = await world([40]);
+    const before = dump(h);
+    for (const holder of ["serve", "chat"] as const) {
+      const lock = await acquireLock(h.paths, new Date(TEST_NOW), holder);
+      try {
+        const r = await tars(h, ["chat", "--delete-archived", "--yes"]);
+        expect(r.code).toBe(1);
+        expect(r.err).toContain(`對話資料庫正由 tars ${holder} 使用`);
+      } finally {
+        lock.release();
+      }
+    }
+    expect(dump(h)).toEqual(before);
+  });
+
+  test("two processes at once: never both delete; each other one is refused or finds nothing; a later run finishes", async () => {
+    const { h } = await world([40, 31]);
+    const spawn = () =>
+      Bun.spawn(
+        [process.execPath, join(REPO, "src/main.ts"), "chat", "--delete-archived", "--yes"],
+        {
+          env: h.env,
+          stdout: "pipe",
+          stderr: "pipe",
+        },
+      );
+    const [p, q] = [spawn(), spawn()];
+    const done = await Promise.all(
+      [p, q].map(async (x) => ({
+        code: await x.exited,
+        out: await new Response(x.stdout).text(),
+        err: await new Response(x.stderr).text(),
+      })),
+    );
+    // Started at the same instant, both can lose the lock (it does not wait): that is safe too.
+    const deleted = done.filter((d) => d.code === 0 && d.out.includes("刪除了 2 個對話的內容"));
+    expect(deleted.length).toBeLessThanOrEqual(1);
+    for (const d of done.filter((x) => !deleted.includes(x)))
+      expect(
+        (d.code === 1 && d.err.includes("對話資料庫正由 tars")) ||
+          (d.code === 0 && d.out.includes("沒有可以刪除的對話")),
+      ).toBe(true);
+    expect(rows(h, "SELECT 1 FROM deletions")).toHaveLength(deleted.length);
+    expect((await tars(h, ["chat", "--delete-archived", "--yes"])).code).toBe(0);
+    expect(rows(h, "SELECT 1 FROM deletions")).toHaveLength(1);
+    expect(rows(h, "SELECT 1 FROM conversations WHERE content_deleted_at IS NULL")).toEqual([]);
+  });
+
+  test("the knowledge base holds back what it has still to read, and says so", async () => {
+    const { h, ids } = await world([40, 39, 38]);
+    const turns = rows<{ rowid: number; conv: string }>(
+      h,
+      "SELECT rowid, conv_id AS conv FROM turns ORDER BY rowid",
+    );
+    // Scanned up to the second conversation; the second's turn has a source not yet extracted.
+    await synced(h, turns[1]?.rowid);
+    const wiki = await openWikiDb(h.paths);
+    wiki.run(
+      "INSERT INTO sources (turn_id, conv_id, turn_rowid, day, state) SELECT ?, ?, ?, '2026-10-01', 'pending'",
+      ["t-x", ids[1] as string, 999],
+    );
+    wiki.close();
+    const r = await tars(h, ["chat", "--delete-archived", "--yes"]);
+    expect(r.code).toBe(0);
+    expect(r.out).toContain("略過 2 個");
+    expect(r.out).toContain("知識庫還沒同步完；先執行 tars wiki sync");
+    expect(
+      rows<{ id: string }>(
+        h,
+        "SELECT id FROM conversations WHERE content_deleted_at IS NOT NULL",
+      ).map((x) => x.id),
+    ).toEqual([ids[0] as string]);
+  });
+
+  test("without a wiki.db every one is held back: sync has not read any", async () => {
+    const { h } = await world([40]);
+    const { rmSync } = await import("node:fs");
+    rmSync(h.paths.wikiDb, { force: true });
+    rmSync(`${h.paths.wikiDb}-wal`, { force: true });
+    rmSync(`${h.paths.wikiDb}-shm`, { force: true });
+    const before = dump(h);
+    const r = await tars(h, ["chat", "--delete-archived", "--yes"]);
+    expect(r.code).toBe(0);
+    expect(r.out).toContain("讀不到知識庫的同步進度");
+    expect(dump(h)).toEqual(before);
+  });
+
+  test("asks on the terminal; no leaves everything; no terminal and no --yes stops", async () => {
+    const { h } = await world([40]);
+    const before = dump(h);
+    const no = await tars(h, ["chat", "--delete-archived"], ["no"]);
+    expect(no.code).toBe(1);
+    expect(no.err).toContain("沒有確認，什麼都沒有刪");
+    const d = deps(h);
+    const code = await run(["chat", "--delete-archived"], {
+      ...d,
+      openTerminal: () => {
+        throw new TarsError("沒有控制終端");
+      },
+    });
+    expect(code).toBe(1);
+    expect(d.io.stderr.join("\n")).toContain("--yes");
+    expect(dump(h)).toEqual(before);
+    const yes = await tars(h, ["chat", "--delete-archived"], ["yes"]);
+    expect(yes.code).toBe(0);
+    expect(rows(h, "SELECT 1 FROM deletions")).toHaveLength(1);
+  });
+
+  test.each([
+    [["--delete-archived", "--archive-older-than", "30"]],
+    [["--vacuum"]],
+    [["--delete-archived", "--yes", "--dry-run"]],
+    [["--delete-archived", "--resume", "abcd"]],
+  ])("chat %p is a usage error", async (args) => {
+    const { h } = await world([40]);
+    expect((await tars(h, ["chat", ...args])).code).toBe(2);
+  });
+});
+
+describe("--vacuum", () => {
+  const ctx = (h: EngineHarness, answers?: readonly string[]) => {
+    const d = deps(h, answers);
+    return { d, ctx: { ...d, approveCommand: () => "", selfCommand: d.selfCommand } };
+  };
+
+  test("not enough free space: refused before anything is deleted, and says how much it needs", async () => {
+    const { h } = await world([40]);
+    const before = dump(h);
+    const { d, ctx: c } = ctx(h);
+    await expect(
+      deleteCommand({ yes: true, vacuum: true }, c, h.paths, async () => 1024),
+    ).rejects.toThrow(/--vacuum 空間不夠.*什麼都沒有刪/);
+    expect(d.io.stdout.join("\n")).toMatch(/需要 [\d.]+ MB，可用 1\.0 KB/);
+    expect(dump(h)).toEqual(before);
+  });
+
+  test("with room: the content goes and the file shrinks; --dry-run shows the room it needs", async () => {
+    const { h } = await world([40, 40, 40, 40]);
+    const dry = ctx(h);
+    expect(
+      await deleteCommand({ dryRun: true, vacuum: true }, dry.ctx, h.paths, async () => 1e12),
+    ).toBe(0);
+    expect(dry.d.io.stdout.join("\n")).toContain("--vacuum 會重寫整個檔");
+    // Measured with the WAL folded in, so the content counts where it is.
+    const size = () => {
+      write(h, (db) => db.exec("PRAGMA wal_checkpoint(TRUNCATE)"));
+      return readFileSync(h.paths.agentDb).length;
+    };
+    const before = size();
+    const { d, ctx: c } = ctx(h);
+    expect(await deleteCommand({ yes: true, vacuum: true }, c, h.paths, async () => 1e12)).toBe(0);
+    expect(d.io.stdout.join("\n")).toMatch(/資料庫 [\d.]+ KB → [\d.]+ KB/);
+    expect(size()).toBeLessThan(before);
+    // Nothing left to delete: --vacuum alone still rewrites, and changes no row.
+    const once = dump(h);
+    expect(
+      await deleteCommand({ yes: true, vacuum: true }, ctx(h).ctx, h.paths, async () => 1e12),
+    ).toBe(0);
+    expect(dump(h)).toEqual(once);
+  });
+});
+
+test("the config rejects a delete_archived_after_days that is not a whole number of 1 or more", async () => {
+  const h = await engineHarness({
+    config: CONFIG_TEMPLATE.replace(
+      /^# delete_archived_after_days = 90 .*$/m,
+      "delete_archived_after_days = 0",
+    ),
+  });
+  h.db.close();
+  harnesses.push(h);
+  const r = await tars(h, ["chat", "--delete-archived", "--dry-run"]);
+  expect(r.code).toBe(1);
+  expect(r.err).toContain("delete_archived_after_days must be a whole number, 1 or more");
+  writeFileSync(h.paths.configFile, ON);
+  expect((await tars(h, ["chat", "--delete-archived", "--dry-run"])).code).toBe(0);
+});

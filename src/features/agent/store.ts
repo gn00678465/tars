@@ -66,6 +66,8 @@ interface ConversationRow {
   parent_id: string | null;
   /** Absent from a database not yet migrated to version 6 (a read-only reader of an older one). */
   archived_at?: number | null;
+  /** Absent before version 7. */
+  content_deleted_at?: number | null;
 }
 
 const toConversation = (r: ConversationRow): Conversation => ({
@@ -83,17 +85,29 @@ const toConversation = (r: ConversationRow): Conversation => ({
   ...(r.archived_at == null ? {} : { archivedAt: r.archived_at }),
 });
 
+/** A conversation whose content --delete-archived cleared is nobody's to open: only its spend is left. */
+function usable(r: ConversationRow): Conversation {
+  if (r.content_deleted_at != null)
+    throw new TarsError(
+      `對話 ${shortId(r.id)} 的內容已在 ${new Date(r.content_deleted_at).toISOString().slice(0, 10)} 刪除，只留花費紀錄`,
+    );
+  return toConversation(r);
+}
+
 export function getConversation(db: Database, id: string): Conversation {
   const row = db
     .query("SELECT * FROM conversations WHERE id = ?")
     .get(id) as ConversationRow | null;
   if (row === null) throw new TarsError(`沒有對話 ${id}`);
-  return toConversation(row);
+  return usable(row);
 }
 
-const hasArchivedAt = (db: Database) =>
-  db.query("SELECT 1 FROM pragma_table_info('conversations') WHERE name = 'archived_at'").get() !==
-  null;
+const hasColumn = (db: Database, name: string) =>
+  db.query("SELECT 1 FROM pragma_table_info('conversations') WHERE name = ?").get(name) !== null;
+const hasArchivedAt = (db: Database) => hasColumn(db, "archived_at");
+/** The conversations left to list: those with content; before version 7, all of them. */
+const withContent = (db: Database) =>
+  hasColumn(db, "content_deleted_at") ? " AND content_deleted_at IS NULL" : "";
 
 /**
  * The conversations in use, newest first; `archived` lists the archived ones instead, most
@@ -109,12 +123,13 @@ export function listConversations(db: Database, opts: { archived?: boolean } = {
             .query("SELECT * FROM conversations ORDER BY updated_at DESC")
             .all() as ConversationRow[]
         ).map(toConversation);
+  const left = withContent(db);
   return (
     db
       .query(
         archived
-          ? "SELECT * FROM conversations WHERE archived_at IS NOT NULL ORDER BY archived_at DESC"
-          : "SELECT * FROM conversations WHERE archived_at IS NULL ORDER BY updated_at DESC",
+          ? `SELECT * FROM conversations WHERE archived_at IS NOT NULL${left} ORDER BY archived_at DESC`
+          : `SELECT * FROM conversations WHERE archived_at IS NULL${left} ORDER BY updated_at DESC`,
       )
       .all() as ConversationRow[]
   ).map(toConversation);
@@ -160,6 +175,133 @@ export const unarchiveConversation = (db: Database, id: string): boolean =>
     id,
   ]).changes > 0;
 
+/**
+ * Why --delete-archived leaves an archived conversation: a turn or an approval waits; a
+ * conversation in use continues it; the knowledge base has still to read it, or its progress
+ * cannot be read.
+ */
+export type DeleteBlock = ArchiveBlock | "child" | "wiki" | "wiki_unread";
+
+/** One conversation whose content goes, and how much: rows and bytes of text. */
+export interface DeleteTarget {
+  readonly conv: Conversation;
+  readonly items: number;
+  readonly toolCalls: number;
+  readonly approvals: number;
+  readonly bytes: number;
+}
+
+export interface DeletePlan {
+  readonly take: readonly DeleteTarget[];
+  readonly skip: readonly { readonly conv: Conversation; readonly why: DeleteBlock }[];
+}
+
+/** The text a deletion clears: the JSON columns become `{}`, so a reader still parses them. */
+const CLEARED = "'{}'";
+const blob = (column: string) => `COALESCE(SUM(length(CAST(${column} AS BLOB))), 0)`;
+
+function measure(db: Database, conv: Conversation): DeleteTarget {
+  const items = db
+    .query(`SELECT COUNT(*) AS n, ${blob("body")} AS b FROM items WHERE conv_id = ?`)
+    .get(conv.id) as { n: number; b: number };
+  const calls = db
+    .query(`SELECT COUNT(*) AS n, ${blob("input")} AS b FROM tool_calls WHERE conv_id = ?`)
+    .get(conv.id) as { n: number; b: number };
+  const approvals = db
+    .query(`SELECT COUNT(*) AS n, ${blob("fields")} AS b FROM approvals WHERE conv_id = ?`)
+    .get(conv.id) as { n: number; b: number };
+  return {
+    conv,
+    items: items.n,
+    toolCalls: calls.n,
+    approvals: approvals.n,
+    bytes: items.b + calls.b + approvals.b + Buffer.byteLength(conv.title),
+  };
+}
+
+/**
+ * The archived conversations whose content --delete-archived takes now: archived before `cutoff`,
+ * not yet cleared, oldest archive first. `wiki` names those the knowledge base still holds back.
+ * A database without the version 7 column has none cleared; a database without archiving, none.
+ */
+export function planDeletion(
+  db: Database,
+  cutoff: number,
+  wiki: (ids: readonly string[]) => ReadonlyMap<string, "wiki" | "wiki_unread">,
+): DeletePlan {
+  if (!hasArchivedAt(db)) return { take: [], skip: [] };
+  const old = (
+    db
+      .query(
+        `SELECT * FROM conversations WHERE archived_at IS NOT NULL AND archived_at < ?${withContent(db)}
+         ORDER BY archived_at, id`,
+      )
+      .all(cutoff) as ConversationRow[]
+  ).map(toConversation);
+  const held = wiki(old.map((c) => c.id));
+  const child = db.query(
+    "SELECT 1 FROM conversations WHERE parent_id = ? AND archived_at IS NULL LIMIT 1",
+  );
+  const take: DeleteTarget[] = [];
+  const skip: { conv: Conversation; why: DeleteBlock }[] = [];
+  for (const conv of old) {
+    const why =
+      archiveBlocker(db, conv.id) ??
+      (child.get(conv.id) !== null ? "child" : undefined) ??
+      held.get(conv.id);
+    if (why === undefined) take.push(measure(db, conv));
+    else skip.push({ conv, why });
+  }
+  return { take, skip };
+}
+
+/**
+ * Clears what the plan takes, in one transaction with the record of it: a run killed or failing
+ * part way leaves every conversation as it was, and the next run plans the same. Kept for the
+ * spend and the audit: the conversation, turn and usage rows, and each tool call's and approval's
+ * row with its hash, state and times; gone: the messages (items), the tool input, the approved
+ * fields and the title. secure_delete writes zeros over what is freed, so the text does not stay
+ * in the file's free pages.
+ */
+export function deleteArchivedContent(
+  db: Database,
+  plan: () => DeletePlan,
+  at: number,
+  days: number,
+): DeletePlan {
+  db.exec("PRAGMA secure_delete=ON");
+  return db
+    .transaction((): DeletePlan => {
+      const p = plan();
+      if (p.take.length === 0) return p;
+      for (const { conv } of p.take) {
+        db.run("DELETE FROM items WHERE conv_id = ?", [conv.id]);
+        db.run(`UPDATE tool_calls SET input = ${CLEARED} WHERE conv_id = ?`, [conv.id]);
+        db.run(`UPDATE approvals SET fields = ${CLEARED} WHERE conv_id = ?`, [conv.id]);
+        db.run("UPDATE conversations SET title = '', content_deleted_at = ? WHERE id = ?", [
+          at,
+          conv.id,
+        ]);
+      }
+      const sum = (f: (t: DeleteTarget) => number) => p.take.reduce((n, t) => n + f(t), 0);
+      db.run(
+        `INSERT INTO deletions (at, days, conv_ids, items, tool_calls, approvals, bytes)
+         VALUES (?, ?, ?, ?, ?, ?, ?)`,
+        [
+          at,
+          days,
+          JSON.stringify(p.take.map((t) => t.conv.id)),
+          sum((t) => t.items),
+          sum((t) => t.toolCalls),
+          sum((t) => t.approvals),
+          sum((t) => t.bytes),
+        ],
+      );
+      return p;
+    })
+    .immediate();
+}
+
 /** A full id, or a tail of at least 4 characters that names exactly one conversation. */
 export function findConversation(db: Database, idOrSuffix: string): Conversation {
   if (idOrSuffix.length < 4) throw new TarsError("對話編號至少要 4 碼");
@@ -171,7 +313,7 @@ export function findConversation(db: Database, idOrSuffix: string): Conversation
     throw new TarsError(
       `${idOrSuffix} 對到 ${rows.length} 個對話，請給更長的編號：\n${rows.map((r) => `  ${r.id}  ${r.title}`).join("\n")}`,
     );
-  return toConversation(rows[0] as ConversationRow);
+  return usable(rows[0] as ConversationRow);
 }
 
 export interface TurnRow {

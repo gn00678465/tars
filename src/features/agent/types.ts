@@ -355,4 +355,6 @@ export interface ChatConfig {
   readonly effort: Effort;
   /** The provider tars chat uses without --model. */
   readonly provider: Provider;
+  /** Archived this many days ago, tars chat --delete-archived deletes it; absent, it is off. */
+  readonly delete_archived_after_days?: number;
 }

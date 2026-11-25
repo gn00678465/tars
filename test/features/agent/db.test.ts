@@ -122,11 +122,11 @@ describe("openSqlite", () => {
 });
 
 describe("openDb", () => {
-  test("an empty database migrates to version 6 with every table", async () => {
+  test("an empty database migrates to version 7 with every table", async () => {
     const { db } = await agentDb();
-    expect(MIGRATIONS.length).toBe(6);
+    expect(MIGRATIONS.length).toBe(7);
     expect(db.query("SELECT value FROM meta WHERE key = 'schema_version'").get()).toEqual({
-      value: "6",
+      value: "7",
     });
     const tables = (
       db.query("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name").all() as {
@@ -139,6 +139,7 @@ describe("openDb", () => {
       "adjustments",
       "approvals",
       "conversations",
+      "deletions",
       "items",
       "meta",
       "tool_calls",
@@ -214,7 +215,7 @@ describe("openDb", () => {
     },
   );
 
-  test("version 2 to 6 adds parent_id, request_id and its index, and the epoch", async () => {
+  test("version 2 to 7 adds parent_id, request_id and its index, the epoch, and the deletion columns", async () => {
     const paths = isolatedPaths();
     mkdirSync(paths.agent, { recursive: true });
     const v2 = new Database(paths.agentDb, { create: true });
@@ -228,15 +229,14 @@ describe("openDb", () => {
       ["conversations", "turns"].map((t) => db.query(`SELECT * FROM ${t} ORDER BY 1, 2`).all());
     const changed = (m: Master) =>
       m.type === "table" && (m.name === "conversations" || m.name === "turns");
+    const added = new Set(["turns_request_id", "conversations_active", "deletions"]);
     const before = { master: master(v2), rows: dump(v2) };
     v2.close();
     const db = await openDb(paths);
     const after = master(db);
-    expect(
-      after.filter(
-        (m) => !changed(m) && m.name !== "turns_request_id" && m.name !== "conversations_active",
-      ),
-    ).toEqual(before.master.filter((m) => !changed(m)));
+    expect(after.filter((m) => !changed(m) && !added.has(m.name))).toEqual(
+      before.master.filter((m) => !changed(m)),
+    );
     const sqlOf = (ms: Master[], name: string) =>
       ms.find((m) => m.type === "table" && m.name === name)?.sql as string;
     const plus = (sql: string, column: string) =>
@@ -245,7 +245,7 @@ describe("openDb", () => {
       plus(
         plus(sqlOf(before.master, "conversations"), "parent_id TEXT REFERENCES conversations(id)"),
         "archived_at INTEGER",
-      ),
+      ).replace(/\)$/, ", content_deleted_at INTEGER)"),
     );
     expect(sqlOf(after, "turns")).toBe(plus(sqlOf(before.master, "turns"), "request_id TEXT"));
     expect(after.find((m) => m.name === "turns_request_id")?.type).toBe("index");
@@ -253,12 +253,14 @@ describe("openDb", () => {
       before.rows.map((rows, i) =>
         rows.map((r) => ({
           ...(r as object),
-          ...(i === 0 ? { parent_id: null, archived_at: null } : { request_id: null }),
+          ...(i === 0
+            ? { parent_id: null, archived_at: null, content_deleted_at: null }
+            : { request_id: null }),
         })),
       ),
     );
     expect(db.query("SELECT value FROM meta WHERE key = 'schema_version'").get()).toEqual({
-      value: "6",
+      value: "7",
     });
     expect(readEpoch(db)).toMatch(/^[0-9a-f]{32}$/);
     db.close();
