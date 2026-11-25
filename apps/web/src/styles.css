@@ -1086,6 +1086,23 @@ button:disabled:not(:where([data-slot])) {
   white-space: nowrap;
 }
 
+.approval-purpose {
+  margin: 0;
+  padding: 12px 14px;
+  border-bottom: 1px solid var(--glass-edge);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.approval-purpose-text {
+  margin: 0;
+  font-size: 14px;
+  line-height: 1.55;
+  color: var(--foreground);
+  overflow-wrap: anywhere;
+}
+
 .approval-section {
   padding: 12px 14px;
   display: flex;

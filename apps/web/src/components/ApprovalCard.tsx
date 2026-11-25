@@ -59,17 +59,20 @@ function unseen(c: string, n: number): boolean {
   return UNSEEN_CLASS.test(c) || UNSEEN_RANGES.some(([lo, hi]) => n >= lo && n <= hi);
 }
 
-/**
- * One argument as the script receives it: quoted, so its ends, an empty one and inner spaces
- * show, and anything unseen written as its \u code (A13: the card is what runs).
- */
-function argText(arg: string): string {
-  return Array.from(JSON.stringify(arg), (c) => {
+/** Anything unseen written as its \u code (A13: the card shows what it is). */
+function seen(text: string): string {
+  return Array.from(text, (c) => {
     const n = c.codePointAt(0) as number;
     if (!unseen(c, n)) return c;
     return n > 0xffff ? `\\u{${n.toString(16)}}` : `\\u${n.toString(16).padStart(4, "0")}`;
   }).join("");
 }
+
+/**
+ * One argument as the script receives it: quoted, so its ends, an empty one and inner spaces
+ * show (A13: the card is what runs).
+ */
+const argText = (arg: string) => seen(JSON.stringify(arg));
 
 const STATUS: Record<string, [string, string]> = {
   approved: ["ok", "已核准"],
@@ -229,6 +232,14 @@ export function ApprovalCard(props: {
           <span className="approval-countdown">{leftText(left)}</span>
         ) : null}
       </div>
+      {/* M5 story 4: what the action is for, before what it runs. The script's own summary,
+          fixed when it went in, never the model's words; none, no line. */}
+      {a.summary.trim() === "" ? null : (
+        <dl className="approval-purpose">
+          <dt className="approval-field-key">目的（入庫時的腳本說明）</dt>
+          <dd className="approval-purpose-text">{seen(a.summary)}</dd>
+        </dl>
+      )}
       <div className="approval-section">
         <div className="approval-section-label">入庫時你核可過的腳本屬性</div>
         <dl className="approval-grid">
@@ -241,7 +252,6 @@ export function ApprovalCard(props: {
               {external ? "（高風險）" : ""}
             </span>
           </Field>
-          <Field k="腳本說明">{a.summary}</Field>
           <Field k="連線對象">
             {a.domains.length === 0
               ? "無"

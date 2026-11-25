@@ -29,16 +29,16 @@ const card = (over: Partial<Card> = {}): Card => ({ approval, ...over });
 const args = (root: HTMLElement) =>
   [...root.querySelectorAll("ol.argv li")].map((li) => li.textContent);
 
-test("the nine fields, as text, in the prototype's two parts", async () => {
+test("the nine fields, as text, in the prototype's two parts, the purpose above them", async () => {
   const { root } = await render(
     <ApprovalCard card={card()} localNow={1_800_000_000_000} onDecide={() => undefined} />,
   );
   expect(root.querySelector(".approval-head-title")?.textContent).toContain("執行腳本");
   const labels = [...root.querySelectorAll("dt")].map((d) => d.textContent);
   expect(labels).toEqual([
+    "目的（入庫時的腳本說明）",
     "對象與版本",
     "影響範圍",
-    "腳本說明",
     "連線對象",
     "用到的金鑰",
     "內容",
@@ -46,12 +46,12 @@ test("the nine fields, as text, in the prototype's two parts", async () => {
     "鍵盤",
   ]);
   const values = [...root.querySelectorAll("dd")].map((d) => d.textContent);
-  expect(values[0]).toBe("push @ v1");
-  expect(values[1]).toBe("寫外部（高風險）");
+  expect(values[0]).toBe("推播一則通知");
+  expect(values[1]).toBe("push @ v1");
+  expect(values[2]).toBe("寫外部（高風險）");
   expect(root.querySelector(".approval-field-val .sg-tag")?.className).toBe("sg-tag warn");
-  expect(values[2]).toBe("推播一則通知");
   expect(values[3]).toBe("api.example.com、任意主機（*）");
-  const hosts = root.querySelectorAll(".approval-field")[3]?.querySelectorAll("dd > span > span");
+  const hosts = root.querySelectorAll(".approval-field")[2]?.querySelectorAll("dd > span > span");
   expect([...(hosts ?? [])].map((e) => e.className)).toEqual(["mono", "sg-tag warn"]);
   expect(values[4]).toBe("bark");
   expect(args(root)).toEqual(['"--text"', '"<script>alert(1)</script>"']);
@@ -60,6 +60,49 @@ test("the nine fields, as text, in the prototype's two parts", async () => {
   expect(values[6]).toBe("核准 #e56800aa · sha256: 01234567");
   // The argv's markup stays text: no element was made from it.
   expect(root.querySelector("script")).toBeNull();
+});
+
+test("M5 story 4: the purpose comes right after the head, before what runs, the argv kept whole", async () => {
+  const { root } = await render(
+    <ApprovalCard card={card()} localNow={1_800_000_000_000} onDecide={() => undefined} />,
+  );
+  const article = root.querySelector("article") as HTMLElement;
+  const order = [...article.children].map((e) => e.className);
+  expect(order.slice(0, 3)).toEqual(["approval-head", "approval-purpose", "approval-section"]);
+  const purpose = root.querySelector(".approval-purpose") as HTMLElement;
+  const argv = root.querySelector("ol.argv") as HTMLElement;
+  // Before in reading order, which is what a screen reader follows.
+  expect(purpose.compareDocumentPosition(argv) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  expect(args(root)).toEqual(['"--text"', '"<script>alert(1)</script>"']);
+});
+
+test("M5 story 4: a script's summary is untrusted text: markup stays text, the unseen shows", async () => {
+  const { root } = await render(
+    <ApprovalCard
+      card={card({
+        approval: { ...approval, summary: "<b>推播</b>\u202e一則\u200b通知<img src=x>" },
+      })}
+      localNow={undefined}
+      onDecide={() => undefined}
+    />,
+  );
+  expect(root.querySelector(".approval-purpose-text")?.textContent).toBe(
+    "<b>推播</b>\\u202e一則\\u200b通知<img src=x>",
+  );
+  expect(root.querySelector(".approval-purpose b, .approval-purpose img")).toBeNull();
+});
+
+test("M5 story 4: no summary, no purpose line; nothing is made up", async () => {
+  const { root } = await render(
+    <ApprovalCard
+      card={card({ approval: { ...approval, summary: " " } })}
+      localNow={undefined}
+      onDecide={() => undefined}
+    />,
+  );
+  expect(root.querySelector(".approval-purpose")).toBeNull();
+  expect(root.textContent).not.toContain("目的");
+  expect(args(root)).toEqual(['"--text"', '"<script>alert(1)</script>"']);
 });
 
 test("no secret and no domains read 無", async () => {
