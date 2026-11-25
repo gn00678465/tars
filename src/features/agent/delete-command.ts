@@ -288,6 +288,9 @@ export async function deleteCommand(
     }
     ctx.io.out("VACUUM：重寫資料庫…");
     try {
+      // VACUUM may renumber the rowids of a table without an INTEGER PRIMARY KEY; turns is one,
+      // and the knowledge base's scan cursor is a turns rowid. Renumbering gives the same values
+      // only while no turns row is ever deleted (none is): a feature that deletes turns breaks it.
       db.exec("VACUUM");
     } catch (err) {
       throw new TarsError(

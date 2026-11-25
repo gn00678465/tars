@@ -8,6 +8,7 @@ import type { Terminal } from "../../../src/core/terminal.ts";
 import { CONFIG_TEMPLATE } from "../../../src/features/agent/config.ts";
 import { acquireLock } from "../../../src/features/agent/db.ts";
 import { deleteCommand } from "../../../src/features/agent/delete-command.ts";
+import * as store from "../../../src/features/agent/store.ts";
 import { adapterFor } from "../../../src/features/agent/provider.ts";
 import { openWikiDb } from "../../../src/features/wiki/db.ts";
 import { run } from "../../../src/main.ts";
@@ -244,6 +245,78 @@ describe("tars chat --delete-archived", () => {
       expect(r.code).toBe(1);
       expect(r.err).toContain("的內容已在 2026-11-19 刪除");
     }
+  });
+
+  test("a conversation kept keeps its tool input and approved fields: the clearing is per conversation", async () => {
+    const { h, ids } = await world([40, 10, undefined]);
+    write(h, (db) =>
+      ids.slice(1).forEach((id, i) => {
+        const turn = (db.query("SELECT id FROM turns WHERE conv_id = ?").get(id) as { id: string })
+          .id;
+        db.run(
+          `INSERT INTO tool_calls (id, turn_id, conv_id, step, provider_call_id, name, input, state, started_at, ended_at)
+           VALUES (?, ?, ?, 1, ?, 'tars', '{"argv":["KEPT-TOOL"]}', 'completed', 5, 6)`,
+          [`tc-k${i}`, turn, id, `toolu_k${i}`],
+        );
+        db.run(
+          `INSERT INTO approvals (id, tool_call_id, conv_id, hash, fields, state, created_at, expires_at, decided_at, decided_via)
+           VALUES (?, ?, ?, 'hash-k', '{"script":"KEPT-FIELDS"}', 'approved', 5, 600, 6, 'tty')`,
+          [`ap-k${i}`, `tc-k${i}`, id],
+        );
+      }),
+    );
+    expect((await tars(h, ["chat", "--delete-archived", "--yes"])).code).toBe(0);
+    expect(deleted(h)).toEqual([ids[0] as string]);
+    expect(rows(h, "SELECT conv_id, input FROM tool_calls ORDER BY rowid")).toEqual([
+      { conv_id: ids[0], input: "{}" },
+      { conv_id: ids[1], input: '{"argv":["KEPT-TOOL"]}' },
+      { conv_id: ids[2], input: '{"argv":["KEPT-TOOL"]}' },
+    ]);
+    expect(rows(h, "SELECT conv_id, fields FROM approvals ORDER BY rowid")).toEqual([
+      { conv_id: ids[0], fields: "{}" },
+      { conv_id: ids[1], fields: '{"script":"KEPT-FIELDS"}' },
+      { conv_id: ids[2], fields: '{"script":"KEPT-FIELDS"}' },
+    ]);
+  });
+
+  test("a running turn or a pending approval holds a conversation back, and says which", async () => {
+    const { h, ids } = await world([40, 40, 40]);
+    write(h, (db) => {
+      db.run(
+        "UPDATE turns SET state = 'running' WHERE rowid = (SELECT MAX(rowid) FROM turns WHERE conv_id = ?)",
+        [ids[1] as string],
+      );
+      db.run("UPDATE approvals SET state = 'pending', decided_at = NULL, decided_via = NULL");
+    });
+    const r = await tars(h, ["chat", "--delete-archived", "--yes"]);
+    expect(r.code).toBe(0);
+    expect(r.out).toContain("略過 2 個");
+    expect(r.out).toContain("有進行中的回合");
+    expect(r.out).toContain("有待核准項目");
+    expect(deleted(h)).toEqual([ids[2] as string]);
+  });
+
+  test("a turn the knowledge base set aside to read later holds its conversation back", async () => {
+    const { h, ids } = await world([40, 39]);
+    const [turn] = rows<{ rowid: number }>(
+      h,
+      "SELECT rowid FROM turns WHERE conv_id = ?",
+      ids[1] as string,
+    );
+    const wiki = await openWikiDb(h.paths);
+    wiki.run("INSERT INTO waiting_turns (turn_rowid) VALUES (?)", [turn?.rowid as number]);
+    wiki.close();
+    const r = await tars(h, ["chat", "--delete-archived", "--yes"]);
+    expect(r.out).toContain("知識庫還沒同步完");
+    expect(deleted(h)).toEqual([ids[0] as string]);
+  });
+
+  test("a cleared conversation cannot be got by id either (the local end opens it this way)", async () => {
+    const { h, ids } = await world([40]);
+    expect((await tars(h, ["chat", "--delete-archived", "--yes"])).code).toBe(0);
+    write(h, (db) =>
+      expect(() => store.getConversation(db, ids[0] as string)).toThrow("的內容已在"),
+    );
   });
 
   test("a parent with an unarchived continuation stays; with an archived one it goes", async () => {
@@ -506,6 +579,9 @@ test("by default the rewrite takes older copies out of the free space; --no-vacu
   expect(r.out).toContain("以前留下的舊副本仍可能在檔案的空閒空間裡");
   expect(r.out).toContain("請不加 --no-vacuum 再執行一次");
   expect(fileText(kept.h)).toContain("MARKER-OLD-COPY");
+  // What this run freed is zeroed even without the rewrite (secure_delete).
+  for (const m of ["MARKER-ASK-0", "MARKER-REPLY-0", "MARKER-TOOL", "MARKER-FIELDS"])
+    expect(fileText(kept.h)).not.toContain(m);
 
   const gone = await world([40]);
   oldCopy(gone.h);
@@ -521,10 +597,15 @@ test("another connection reading: the deletion commits, but it warns, exits 1, a
   try {
     reader.exec("BEGIN");
     reader.query("SELECT COUNT(*) FROM items").get();
-    const r = await tars(h, ["chat", "--delete-archived", "--yes"]);
+    const r = await tars(h, ["chat", "--delete-archived", "--yes", "--no-vacuum"]);
     expect(r.code).toBe(1);
     expect(r.out).toContain("刪除了 1 個對話的內容");
     expect(r.err).toContain("被刪的內容還留在 WAL 與資料庫檔裡");
+    expect(fileText(h)).toContain("MARKER-ASK-0");
+    // With the rewrite too, while the reader stays: nothing left to delete, and still not done.
+    const busy = await tars(h, ["chat", "--delete-archived", "--yes"]);
+    expect(busy.code).toBe(1);
+    expect(busy.err).toContain("被刪的內容還留在 WAL 與資料庫檔裡");
     expect(fileText(h)).toContain("MARKER-ASK-0");
     reader.exec("COMMIT");
   } finally {
