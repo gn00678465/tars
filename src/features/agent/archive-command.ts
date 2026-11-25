@@ -49,8 +49,9 @@ export function assertArchiveUsage(o: ArchiveOptions): void {
       "--yes 與 --dry-run 只能和 --archive-older-than 或 --delete-archived 一起用",
       EXIT.usage,
     );
-  if (o.vacuum === true && o.deleteArchived !== true)
-    throw new TarsError("--vacuum 只能和 --delete-archived 一起用", EXIT.usage);
+  // Commander makes --no-vacuum's vacuum true unless it is given.
+  if (o.vacuum === false && o.deleteArchived !== true)
+    throw new TarsError("--no-vacuum 只能和 --delete-archived 一起用", EXIT.usage);
   if (o.yes === true && o.dryRun === true)
     throw new TarsError("--yes 與 --dry-run 不能一起用：一個執行，一個只預覽", EXIT.usage);
 }

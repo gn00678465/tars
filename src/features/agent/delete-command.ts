@@ -18,8 +18,13 @@ const MIB = 1024 * 1024;
 export interface DeleteOptions {
   readonly yes?: boolean;
   readonly dryRun?: boolean;
+  /** false is --no-vacuum; anything else rewrites the file after the deletion. */
   readonly vacuum?: boolean;
 }
+
+/** What --no-vacuum leaves: secure_delete zeroes only what this run frees. */
+const LEFT_IN_FREE_SPACE =
+  "沒有重寫檔案（--no-vacuum）：以前留下的舊副本仍可能在檔案的空閒空間裡，之後的寫入會逐漸覆寫；要立刻清除，請不加 --no-vacuum 再執行一次。";
 
 /** Free bytes for this user on the filesystem holding `dir`; a test gives its own. */
 export type DiskFree = (dir: string) => Promise<number>;
@@ -131,7 +136,7 @@ async function room(ctx: ChatContext, paths: TarsPaths, free: DiskFree): Promise
         { dir: tmp, need: size + margin },
       ];
   const lines = [
-    `資料庫目前 ${bytesText(size)}。--vacuum 會重寫整個檔，期間獨占資料庫，耗時和檔案大小成正比。`,
+    `資料庫目前 ${bytesText(size)}。刪除後會重寫整個檔（VACUUM），清掉空閒空間裡的舊副本；期間獨占資料庫，耗時和檔案大小成正比。`,
   ];
   let short: string | undefined;
   for (const { dir, need } of needs) {
@@ -140,7 +145,7 @@ async function room(ctx: ChatContext, paths: TarsPaths, free: DiskFree): Promise
       `  ${dir === db ? "資料庫所在" : "暫存目錄"}：需要 ${bytesText(need)}，可用 ${bytesText(have)}`,
     );
     if (have < need && short === undefined)
-      short = `--vacuum 空間不夠：${dir === db ? "資料庫所在的磁碟" : `暫存目錄 ${tmp}`} 需要 ${bytesText(need)}，只有 ${bytesText(have)}`;
+      short = `重寫資料庫（VACUUM）的空間不夠：${dir === db ? "資料庫所在的磁碟" : `暫存目錄 ${tmp}`} 需要 ${bytesText(need)}，只有 ${bytesText(have)}`;
   }
   return { size, lines, ...(short === undefined ? {} : { short }) };
 }
@@ -169,11 +174,11 @@ export async function deleteCommand(
     withReadDb(paths, (db) =>
       previewLines(days, db === undefined ? { take: [], skip: [] } : plan(db)()),
     ).forEach((l) => ctx.io.out(l));
-    if (o.vacuum === true && existsSync(paths.agentDb)) {
+    if (o.vacuum !== false && existsSync(paths.agentDb)) {
       const r = await room(ctx, paths, free);
       r.lines.forEach((l) => ctx.io.out(l));
       if (r.short !== undefined) ctx.io.out(r.short);
-    } else if (existsSync(paths.agentDb)) ctx.io.out("刪除後檔案不會變小；要還空間，加 --vacuum。");
+    } else if (existsSync(paths.agentDb)) ctx.io.out(LEFT_IN_FREE_SPACE);
     return EXIT.ok;
   }
 
@@ -182,11 +187,13 @@ export async function deleteCommand(
     const p = plan(db)();
     const lines = previewLines(days, p);
     // Checked before anything is deleted, so a run that cannot vacuum deletes nothing either.
-    const r = o.vacuum === true ? await room(ctx, paths, free) : undefined;
+    const r = o.vacuum === false ? undefined : await room(ctx, paths, free);
     if (r?.short !== undefined) {
       lines.forEach((l) => ctx.io.out(l));
       r.lines.forEach((l) => ctx.io.out(l));
-      throw new TarsError(`${r.short}。什麼都沒有刪；騰出空間，或不加 --vacuum 再執行`);
+      throw new TarsError(
+        `${r.short}。什麼都沒有刪；騰出空間再執行（加 --no-vacuum 可以不重寫，但舊內容會留在檔案的空閒空間）`,
+      );
     }
     if (p.take.length > 0) {
       if (o.yes === true) lines.forEach((l) => ctx.io.out(l));
@@ -213,7 +220,7 @@ export async function deleteCommand(
       }
     } else lines.forEach((l) => ctx.io.out(l));
     if (r === undefined) {
-      if (p.take.length > 0) ctx.io.out("檔案大小沒變；要還空間，再執行一次並加 --vacuum。");
+      ctx.io.out(LEFT_IN_FREE_SPACE);
       return EXIT.ok;
     }
     ctx.io.out("VACUUM：重寫資料庫…");
@@ -224,7 +231,7 @@ export async function deleteCommand(
       throw new TarsError(
         `VACUUM 失敗：${(err as Error).message}。` +
           (p.take.length > 0 ? "內容已經刪除；" : "") +
-          "關掉其他讀資料庫的 tars（tars wiki sync、tars cost）後再執行 --delete-archived --vacuum",
+          "舊內容可能還在檔案裡；關掉其他讀資料庫的 tars（tars wiki sync、tars cost）後再執行 --delete-archived",
       );
     }
     const after = (await stat(paths.agentDb)).size;

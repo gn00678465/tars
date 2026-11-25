@@ -188,7 +188,10 @@ export function registerChat(
       "--delete-archived",
       "delete the content of conversations archived longer than [chat] delete_archived_after_days; their spend stays",
     )
-    .option("--vacuum", "with --delete-archived: then rewrite the database so the file shrinks")
+    .option(
+      "--no-vacuum",
+      "with --delete-archived: do not rewrite the database after (older copies of the deleted text can stay in its free space)",
+    )
     .option("--yes", "with --archive-older-than or --delete-archived: go ahead without asking")
     .option(
       "--dry-run",
@@ -220,8 +223,11 @@ cannot be undone. For each conversation archived longer than that:
 It skips a conversation with an unarchived continuation, a running turn or a pending approval,
 and one tars wiki sync has still to read (without a wiki.db, or one never synced, nothing waits
 for it); the knowledge base is not touched. Each run is recorded
-in the database (when, which ids, how many rows; no text). The file shrinks only with --vacuum,
-which rewrites it and needs free disk space of about twice its size. --dry-run only reads.
+in the database (when, which ids, how many rows; no text). Then it rewrites the file (VACUUM):
+older copies of the deleted text left in the file's free space go too, and the file shrinks. It
+needs free disk space of about twice the file's size, checked before anything is deleted, and
+takes time in proportion to it. --no-vacuum skips the rewrite and leaves those copies until later
+writes cover them. --dry-run only reads.
 
 Exit codes: 0 done; 1 config, key, lock or model problem, or a --message turn that did not
 complete; 2 usage error; 143 SIGTERM.
@@ -237,7 +243,7 @@ Examples:
   tars chat --unarchive 3f2a9c1d
   tars chat --archive-older-than 30 --dry-run
   tars chat --delete-archived --dry-run
-  tars chat --delete-archived --vacuum
+  tars chat --delete-archived --no-vacuum
   tars chat --message "今天有什麼行程？" > reply.txt`,
     )
     .action(async (opts: ChatOptions) => exitWith(await chat(opts, ctx)));

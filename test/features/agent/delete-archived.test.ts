@@ -170,7 +170,7 @@ describe("tars chat --delete-archived", () => {
       expect(r.out).toContain(`${(ids[0] as string).slice(-8)}`);
       expect(r.out).toMatch(/訊息 \d+、工具呼叫 1、核准 1，約 [\d.]+ KB/);
       expect(r.out).not.toContain((ids[2] as string).slice(-8));
-      expect(r.out).toContain("要還空間，加 --vacuum");
+      expect(r.out).toContain("刪除後會重寫整個檔（VACUUM）");
     } finally {
       lock.release();
     }
@@ -476,6 +476,7 @@ describe("tars chat --delete-archived", () => {
 
   test.each([
     [["--delete-archived", "--archive-older-than", "30"]],
+    [["--no-vacuum"]],
     [["--vacuum"]],
     [["--delete-archived", "--yes", "--dry-run"]],
     [["--delete-archived", "--resume", "abcd"]],
@@ -485,7 +486,36 @@ describe("tars chat --delete-archived", () => {
   });
 });
 
-describe("--vacuum", () => {
+/** An older copy of a deleted text left in the file's free pages, as edits and page moves leave. */
+function oldCopy(h: EngineHarness) {
+  write(h, (db) => {
+    db.exec("PRAGMA secure_delete=OFF");
+    db.exec("CREATE TABLE scratch (x TEXT)");
+    db.run("INSERT INTO scratch VALUES (?)", [`MARKER-OLD-COPY ${"o".repeat(20_000)}`]);
+    db.exec("DROP TABLE scratch");
+    db.exec("PRAGMA wal_checkpoint(TRUNCATE)");
+  });
+  expect(fileText(h)).toContain("MARKER-OLD-COPY");
+}
+
+test("by default the rewrite takes older copies out of the free space; --no-vacuum leaves them and says so", async () => {
+  const kept = await world([40]);
+  oldCopy(kept.h);
+  const r = await tars(kept.h, ["chat", "--delete-archived", "--yes", "--no-vacuum"]);
+  expect(r.code).toBe(0);
+  expect(r.out).toContain("以前留下的舊副本仍可能在檔案的空閒空間裡");
+  expect(r.out).toContain("請不加 --no-vacuum 再執行一次");
+  expect(fileText(kept.h)).toContain("MARKER-OLD-COPY");
+
+  const gone = await world([40]);
+  oldCopy(gone.h);
+  const d = await tars(gone.h, ["chat", "--delete-archived", "--yes"]);
+  expect(d.code).toBe(0);
+  expect(d.out).toContain("VACUUM：重寫資料庫");
+  expect(fileText(gone.h)).not.toContain("MARKER-OLD-COPY");
+});
+
+describe("VACUUM, the default", () => {
   const ctx = (h: EngineHarness, answers?: readonly string[]) => {
     const d = deps(h, answers);
     return { d, ctx: { ...d, approveCommand: () => "", selfCommand: d.selfCommand } };
@@ -495,9 +525,9 @@ describe("--vacuum", () => {
     const { h } = await world([40]);
     const before = dump(h);
     const { d, ctx: c } = ctx(h);
-    await expect(
-      deleteCommand({ yes: true, vacuum: true }, c, h.paths, async () => 1024),
-    ).rejects.toThrow(/--vacuum 空間不夠.*什麼都沒有刪/);
+    await expect(deleteCommand({ yes: true }, c, h.paths, async () => 1024)).rejects.toThrow(
+      /VACUUM）的空間不夠.*什麼都沒有刪/,
+    );
     expect(d.io.stdout.join("\n")).toMatch(/需要 [\d.]+ MB，可用 1\.0 KB/);
     expect(dump(h)).toEqual(before);
   });
@@ -505,10 +535,8 @@ describe("--vacuum", () => {
   test("with room: the content goes and the file shrinks; --dry-run shows the room it needs", async () => {
     const { h } = await world([40, 40, 40, 40]);
     const dry = ctx(h);
-    expect(
-      await deleteCommand({ dryRun: true, vacuum: true }, dry.ctx, h.paths, async () => 1e12),
-    ).toBe(0);
-    expect(dry.d.io.stdout.join("\n")).toContain("--vacuum 會重寫整個檔");
+    expect(await deleteCommand({ dryRun: true }, dry.ctx, h.paths, async () => 1e12)).toBe(0);
+    expect(dry.d.io.stdout.join("\n")).toContain("刪除後會重寫整個檔（VACUUM）");
     // Measured with the WAL folded in, so the content counts where it is.
     const size = () => {
       write(h, (db) => db.exec("PRAGMA wal_checkpoint(TRUNCATE)"));
@@ -516,14 +544,12 @@ describe("--vacuum", () => {
     };
     const before = size();
     const { d, ctx: c } = ctx(h);
-    expect(await deleteCommand({ yes: true, vacuum: true }, c, h.paths, async () => 1e12)).toBe(0);
+    expect(await deleteCommand({ yes: true }, c, h.paths, async () => 1e12)).toBe(0);
     expect(d.io.stdout.join("\n")).toMatch(/資料庫 [\d.]+ KB → [\d.]+ KB/);
     expect(size()).toBeLessThan(before);
-    // Nothing left to delete: --vacuum alone still rewrites, and changes no row.
+    // Nothing left to delete: it still rewrites, and changes no row.
     const once = dump(h);
-    expect(
-      await deleteCommand({ yes: true, vacuum: true }, ctx(h).ctx, h.paths, async () => 1e12),
-    ).toBe(0);
+    expect(await deleteCommand({ yes: true }, ctx(h).ctx, h.paths, async () => 1e12)).toBe(0);
     expect(dump(h)).toEqual(once);
   });
 });
