@@ -218,7 +218,8 @@ cannot be undone. For each conversation archived longer than that:
   approvals       the row: hash, state, times, how decided       fields: the command and args
   usage           every row: tars cost and the caps do not move  -
 It skips a conversation with an unarchived continuation, a running turn or a pending approval,
-and one tars wiki sync has still to read; the knowledge base is not touched. Each run is recorded
+and one tars wiki sync has still to read (without a wiki.db, or one never synced, nothing waits
+for it); the knowledge base is not touched. Each run is recorded
 in the database (when, which ids, how many rows; no text). The file shrinks only with --vacuum,
 which rewrites it and needs free disk space of about twice its size. --dry-run only reads.
 

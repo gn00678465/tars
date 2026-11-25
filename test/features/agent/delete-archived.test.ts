@@ -368,16 +368,35 @@ describe("tars chat --delete-archived", () => {
     ).toEqual([ids[0] as string]);
   });
 
-  test("without a wiki.db every one is held back: sync has not read any", async () => {
-    const { h } = await world([40]);
+  test("without a wiki.db, or one never synced, nothing waits for the knowledge base", async () => {
     const { rmSync } = await import("node:fs");
-    rmSync(h.paths.wikiDb, { force: true });
-    rmSync(`${h.paths.wikiDb}-wal`, { force: true });
-    rmSync(`${h.paths.wikiDb}-shm`, { force: true });
+    const gone = (h: EngineHarness) =>
+      ["", "-wal", "-shm"].forEach((x) => rmSync(`${h.paths.wikiDb}${x}`, { force: true }));
+    const a = await world([40]);
+    gone(a.h);
+    expect((await tars(a.h, ["chat", "--delete-archived", "--yes"])).out).toContain(
+      "刪除了 1 個對話的內容",
+    );
+    expect(deleted(a.h)).toEqual(a.ids);
+    // A wiki.db that sync made but never filled: no cursor, no source.
+    const b = await world([40]);
+    gone(b.h);
+    (await openWikiDb(b.h.paths)).close();
+    expect((await tars(b.h, ["chat", "--delete-archived", "--yes"])).out).toContain(
+      "刪除了 1 個對話的內容",
+    );
+    expect(deleted(b.h)).toEqual(b.ids);
+  });
+
+  test("a wiki.db a later tars made holds every one back, and says to update", async () => {
+    const { h } = await world([40]);
+    const wiki = new Database(h.paths.wikiDb);
+    wiki.run("UPDATE meta SET value = '999' WHERE key = 'schema_version'");
+    wiki.close();
     const before = dump(h);
     const r = await tars(h, ["chat", "--delete-archived", "--yes"]);
     expect(r.code).toBe(0);
-    expect(r.out).toContain("讀不到知識庫的同步進度");
+    expect(r.out).toContain("wiki.db 比這個 tars 新");
     expect(dump(h)).toEqual(before);
   });
 

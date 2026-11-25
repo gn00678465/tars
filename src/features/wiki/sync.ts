@@ -514,6 +514,10 @@ const scanCursor = (wiki: Database) =>
   (wiki.query("SELECT value FROM cursors WHERE name = 'scan'").get() as { value: number } | null)
     ?.value ?? 0;
 
+/** Whether sync has ever read anything: a scan cursor past 0, or any source. */
+export const everSynced = (wiki: Database) =>
+  scanCursor(wiki) > 0 || wiki.query("SELECT 1 FROM sources LIMIT 1").get() !== null;
+
 /**
  * The conversations among `convIds` sync has still to read: a turn past the scan cursor, one that
  * waited while it ran, or a source not yet extracted (and not given up on). Only reads; for

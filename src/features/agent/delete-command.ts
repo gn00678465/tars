@@ -5,7 +5,7 @@ import { dirname } from "node:path";
 import { EXIT, TarsError } from "../../core/exit.ts";
 import type { TarsPaths } from "../../core/paths.ts";
 import { openWikiDb } from "../wiki/db.ts";
-import { unsyncedConversations } from "../wiki/sync.ts";
+import { everSynced, unsyncedConversations } from "../wiki/sync.ts";
 import { confirmArchive, withWriteDb } from "./archive-command.ts";
 import type { ChatContext } from "./chat.ts";
 import { loadConfig } from "./config.ts";
@@ -34,8 +34,7 @@ const BLOCKED: Record<store.DeleteBlock, string> = {
   approval: "有待核准項目",
   child: "有未封存的接續對話",
   wiki: "知識庫還沒同步完；先執行 tars wiki sync",
-  wiki_unread:
-    "讀不到知識庫的同步進度（還沒同步過，或 wiki.db 比這個 tars 新）；先執行 tars wiki sync",
+  wiki_unread: "wiki.db 比這個 tars 新，讀不到知識庫的同步進度；先更新 tars",
 };
 
 const OFF = [
@@ -54,15 +53,18 @@ export const bytesText = (n: number) =>
         : `${(n / 1024 / MIB).toFixed(2)} GB`;
 
 /**
- * Which archived conversations the knowledge base holds back. Read-only on wiki.db; with none, or
- * one this tars cannot read, every one is held: sync has to read a conversation before it goes.
+ * Which archived conversations the knowledge base holds back: those sync has still to read.
+ * Read-only on wiki.db. Without one, or one sync has never filled, there is no knowledge base to
+ * wait for (one who never uses it could otherwise delete nothing); one a later tars made cannot
+ * be read, so every conversation is held.
  */
 function wikiHold(paths: TarsPaths, agent: Database) {
   return (ids: readonly string[]): ReadonlyMap<string, "wiki" | "wiki_unread"> => {
     const wiki = openWikiDb(paths, { readonly: true });
-    if (wiki === undefined || wiki === "newer")
-      return new Map(ids.map((id) => [id, "wiki_unread"] as const));
+    if (wiki === undefined) return new Map();
+    if (wiki === "newer") return new Map(ids.map((id) => [id, "wiki_unread"] as const));
     try {
+      if (!everSynced(wiki)) return new Map();
       return new Map([...unsyncedConversations(wiki, agent, ids)].map((id) => [id, "wiki"]));
     } finally {
       wiki.close();
