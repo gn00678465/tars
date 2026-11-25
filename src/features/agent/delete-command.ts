@@ -105,6 +105,25 @@ function previewLines(days: number, p: store.DeletePlan): string[] {
   return lines;
 }
 
+/**
+ * Moves the WAL into the file and empties it. With another connection reading, SQLite does not
+ * throw: it reports busy and leaves the frames, so the old pages, deleted text and all, stay in
+ * the file and the WAL. False then.
+ */
+function checkpoint(db: Database): boolean {
+  const r = db.query("PRAGMA wal_checkpoint(TRUNCATE)").get() as {
+    busy: number;
+    log: number;
+    checkpointed: number;
+  };
+  return r.busy === 0 && r.log === r.checkpointed;
+}
+
+const READERS =
+  "warning: 刪除已經提交，但另一個程式正在讀資料庫，被刪的內容還留在 WAL 與資料庫檔裡。" +
+  "結束其他 tars（tars wiki sync、tars cost、tars chat --list）後，再執行一次 tars chat --delete-archived：" +
+  "沒有可刪的也會補做清理。";
+
 /** Where SQLite puts VACUUM's temporary copy (os_unix.c: the first of these that exists). */
 const tempDir = (env: ChatContext["env"]) =>
   [env.SQLITE_TMPDIR, env.TMPDIR, "/var/tmp", "/usr/tmp", "/tmp"].find(
@@ -212,13 +231,13 @@ export async function deleteCommand(
           `確認之後有 ${done.late.length} 個變成可以刪，這次沒有刪（沒有確認過）；下次執行會列出：`,
           ...done.late.map((t) => `  ${store.shortId(t.conv.id)}  ${t.conv.title}`),
         ].forEach((l) => ctx.io.out(l));
-      try {
-        db.exec("PRAGMA wal_checkpoint(TRUNCATE)");
-      } catch (err) {
-        // The deletion is committed; the old pages leave the WAL at the next checkpoint.
-        ctx.io.err(`warning: WAL 沒有清空：${(err as Error).message}`);
-      }
     } else lines.forEach((l) => ctx.io.out(l));
+    // The finish runs on every run, with or without anything to delete: a run after a busy one
+    // completes what it left.
+    if (!checkpoint(db)) {
+      ctx.io.err(READERS);
+      return EXIT.failure;
+    }
     if (r === undefined) {
       ctx.io.out(LEFT_IN_FREE_SPACE);
       return EXIT.ok;
@@ -226,13 +245,16 @@ export async function deleteCommand(
     ctx.io.out("VACUUM：重寫資料庫…");
     try {
       db.exec("VACUUM");
-      db.exec("PRAGMA wal_checkpoint(TRUNCATE)");
     } catch (err) {
       throw new TarsError(
         `VACUUM 失敗：${(err as Error).message}。` +
           (p.take.length > 0 ? "內容已經刪除；" : "") +
           "舊內容可能還在檔案裡；關掉其他讀資料庫的 tars（tars wiki sync、tars cost）後再執行 --delete-archived",
       );
+    }
+    if (!checkpoint(db)) {
+      ctx.io.err(READERS);
+      return EXIT.failure;
     }
     const after = (await stat(paths.agentDb)).size;
     ctx.io.out(`資料庫 ${bytesText(r.size)} → ${bytesText(after)}`);

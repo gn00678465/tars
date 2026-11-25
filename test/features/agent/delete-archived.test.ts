@@ -515,6 +515,30 @@ test("by default the rewrite takes older copies out of the free space; --no-vacu
   expect(fileText(gone.h)).not.toContain("MARKER-OLD-COPY");
 });
 
+test("another connection reading: the deletion commits, but it warns, exits 1, and a later run cleans up", async () => {
+  const { h } = await world([40]);
+  const reader = new Database(h.paths.agentDb, { readonly: true });
+  try {
+    reader.exec("BEGIN");
+    reader.query("SELECT COUNT(*) FROM items").get();
+    const r = await tars(h, ["chat", "--delete-archived", "--yes"]);
+    expect(r.code).toBe(1);
+    expect(r.out).toContain("刪除了 1 個對話的內容");
+    expect(r.err).toContain("被刪的內容還留在 WAL 與資料庫檔裡");
+    expect(fileText(h)).toContain("MARKER-ASK-0");
+    reader.exec("COMMIT");
+  } finally {
+    reader.close();
+  }
+  const again = await tars(h, ["chat", "--delete-archived", "--yes"]);
+  expect(again.code).toBe(0);
+  expect(again.out).toContain("沒有可以刪除的對話");
+  expect(again.out).toContain("VACUUM：重寫資料庫");
+  expect(fileText(h)).not.toContain("MARKER-ASK-0");
+  expect(rows(h, "SELECT 1 FROM deletions")).toHaveLength(1);
+  // The checkpoint waits the database's busy_timeout (5 s) for the reader before it gives up.
+}, 30_000);
+
 describe("VACUUM, the default", () => {
   const ctx = (h: EngineHarness, answers?: readonly string[]) => {
     const d = deps(h, answers);
