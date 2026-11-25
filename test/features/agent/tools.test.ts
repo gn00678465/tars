@@ -198,6 +198,33 @@ describe("skill_load", () => {
       expect((await runTool("skill_load", { name }, ctx)).status).toBe("failed");
   });
 
+  test("a local-only skill is refused; one with a version here reads that version", async () => {
+    const { paths } = world();
+    put(join(paths.skills, "memory", "SKILL.md"), "writes memory\n");
+    put(join(paths.skills, "beancount-ledger", "SKILL.md"), "curl upstream\n");
+    const variant = put(join(paths.skills, "tars-mode", "reference", "ledger-chat.md"), "fava\n");
+    const ctx: ReadToolContext = {
+      paths,
+      skills: [
+        { name: "beancount-ledger", description: "l", localOnly: false, variant },
+        { name: "memory", description: "m", localOnly: true },
+      ],
+      toolResultBytes: 16384,
+    };
+    const memory = await runTool("skill_load", { name: "memory" }, ctx);
+    expect(memory).toEqual({
+      status: "failed",
+      text: "memory 只能在 tars claude 裡用，這裡不載入",
+      truncated: false,
+    });
+    const ledger = await runTool("skill_load", { name: "beancount-ledger" }, ctx);
+    expect(ledger).toEqual({
+      status: "done",
+      text: `${variant} 第 1–1 行，共 1 行\nfava`,
+      truncated: false,
+    });
+  });
+
   test("pages like file_read", async () => {
     const { paths, ctx } = world();
     put(join(paths.skills, "other", "SKILL.md"), lines(10));

@@ -1,10 +1,11 @@
 import type { Database } from "bun:sqlite";
 import { afterEach, describe, expect, spyOn, test } from "bun:test";
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { cpSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import {
   parseServer,
   PROTOCOL_VERSION,
+  skillInvocationText,
   SKILL_TEXT,
   SNAPSHOT_BYTES,
   type FrameToRelay,
@@ -1731,5 +1732,120 @@ describe("ui.submit: a form shown by ui_show, sent from a page", () => {
     await s.msg(CONN_B, "ui.submit", { requestId: "r-4", callId, context: values }, { conv });
     expect(s.frames.at(-1)).toEqual({ t: "drop", conn: CONN_B, code: DROP.auth });
     expect(store.findTurnByRequest(s.db, "r-4")).toBeUndefined();
+  });
+});
+
+describe("/beancount-ledger from the web page: the fava-ledger version, no shell, no credentials", () => {
+  const TOKEN = "fake-agent-token-0123";
+  const REPO_SKILLS = join(import.meta.dir, "../../../tars-skills");
+  /** Where skill_load must read, under the local end's skills directory. */
+  const variant = (s: Setup) => join(s.h.paths.skills, "tars-mode/reference/ledger-chat.md");
+
+  /** The skills tars install leaves, a fava-ledger script, and a credential in the env. */
+  async function ledgerSetup() {
+    const s = await setup({
+      extraEnv: { BEANCOUNT_AGENT_TOKEN: TOKEN, BEANCOUNT_FAVA_URL: TOKEN },
+    });
+    cpSync(REPO_SKILLS, s.h.paths.skills, { recursive: true });
+    installSample(
+      s.h.paths.scripts,
+      "fava-ledger",
+      sampleScript({
+        name: "fava-ledger",
+        tarsLines: [
+          'name = "fava-ledger"',
+          'summary = "讀寫帳本"',
+          'domains = ["fava.example.com"]',
+          'effects = "external-write"',
+          'args = "add … | query --bql <BQL> | spending --date YYYY-MM-DD"',
+          'outputs = "一行 JSON"',
+          'exit = { 0 = "成功" }',
+        ],
+      }),
+      VERSION,
+    );
+    await s.ready(CONN_A);
+    return s;
+  }
+
+  /** What the page sends for `/beancount-ledger <content>`, as its slash menu words it. */
+  const submit = (s: Setup, requestId: string, content: string) =>
+    s.msg(CONN_A, "turn.submit", {
+      requestId,
+      text: skillInvocationText("beancount-ledger", content),
+    });
+
+  const toolResults = (s: Setup, requestId: string) =>
+    store
+      .readItems(s.db, store.findTurnByRequest(s.db, requestId)!.convId)
+      .flatMap((i) => (i.kind === "tool_result" ? [i.body] : []));
+
+  function noShellNorCredential(s: Setup) {
+    for (const r of s.h.fake.messages()) {
+      const tools = (r.body.tools as { name: string }[]).map((t) => t.name).toSorted();
+      expect(tools).toEqual(["file_read", "skill_load", "tars", "ui_show"]);
+      expect(JSON.stringify(r.body)).not.toContain(TOKEN);
+    }
+  }
+
+  test("the menu offers it as a skill, and memory stays local-only", async () => {
+    const s = await ledgerSetup();
+    const st = await s.msg(CONN_A, "status.get", {});
+    const skills = (reply(s, CONN_A, st)!.p as WireStatus).skills!;
+    const local = Object.fromEntries(skills.map((k) => [k.name, k.localOnly]));
+    expect(local["beancount-ledger"]).toBe(false);
+    expect(local.memory).toBe(true);
+    const ledger = skills.find((k) => k.name === "beancount-ledger")!;
+    expect(ledger.description).toContain("fava-ledger");
+  });
+
+  test("記帳: skill_load gives the fava-ledger version, then the form is shown", async () => {
+    const s = await ledgerSetup();
+    s.h.fake.reply(
+      toolUse("tu1", "skill_load", { name: "beancount-ledger" }),
+      toolUse("tu2", "ui_show", sample),
+      text("請填表"),
+    );
+    await submit(s, "r-1", "晚餐 190");
+    await until(() => ended(s, CONN_A));
+    await s.d.running;
+    const [load, form] = toolResults(s, "r-1");
+    expect(load?.status).toBe("done");
+    expect(load?.text.startsWith(`${variant(s)} `)).toBe(true);
+    expect(load?.text).toContain("script show fava-ledger");
+    expect(load?.text).not.toMatch(/curl|BEANCOUNT_/);
+    expect(form?.status).toBe("done");
+    expect(s.db.query("SELECT * FROM approvals").all()).toEqual([]);
+    noShellNorCredential(s);
+    allValid(s);
+  });
+
+  test("查帳: the fava-ledger run waits on an approval card; memory cannot be loaded", async () => {
+    const s = await ledgerSetup();
+    s.h.fake.reply(
+      toolUse("tu0", "skill_load", { name: "memory" }),
+      toolUse("tu1", "skill_load", { name: "beancount-ledger" }),
+      tarsCall("tu2", ["script", "run", "fava-ledger", "--", "spending", "--date", "2026-11-26"]),
+      text("今天的花費"),
+    );
+    await submit(s, "r-1", "今天花了多少");
+    await until(() => s.hub.to(CONN_A, "approval.request").length === 1);
+    const req = s.hub.to(CONN_A, "approval.request")[0]!.p as {
+      approval: { approvalId: string; hash: string; script: string };
+    };
+    expect(req.approval.script).toBe("fava-ledger");
+    await s.msg(CONN_A, "approval.decide", {
+      approvalId: req.approval.approvalId,
+      decision: "denied",
+      hash: req.approval.hash,
+    });
+    await until(() => ended(s, CONN_A));
+    await s.d.running;
+    const [memory, load] = toolResults(s, "r-1");
+    expect(memory?.status).toBe("failed");
+    expect(memory?.text).toContain("tars claude");
+    expect(load?.text.startsWith(`${variant(s)} `)).toBe(true);
+    noShellNorCredential(s);
+    allValid(s);
   });
 });
