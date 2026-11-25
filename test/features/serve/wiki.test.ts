@@ -134,6 +134,18 @@ describe("before any sync", () => {
     expect(s.records.results).toEqual([]);
     const src = await ask(h, "wiki.source", { ref: sourceRef(t.convId, t.turnId) });
     expect(src).toMatchObject({ found: true, owner: "說了一件事", quotes: [], turnNo: 1 });
+    expect(src).not.toHaveProperty("deleted");
+  });
+
+  test("a turn whose conversation's content was deleted says so, with empty text", async () => {
+    const h = await setup();
+    const t = chatTurn(h.db, { owner: "說了一件事", now: h.clock.now() });
+    h.db.run("DELETE FROM items WHERE conv_id = ?", [t.convId]);
+    h.db.run("UPDATE conversations SET title = '', content_deleted_at = 1 WHERE id = ?", [
+      t.convId,
+    ]);
+    const src = await ask(h, "wiki.source", { ref: sourceRef(t.convId, t.turnId) });
+    expect(src).toMatchObject({ found: true, deleted: true, owner: "", assistant: "" });
   });
 });
 

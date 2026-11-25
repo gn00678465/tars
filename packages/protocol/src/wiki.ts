@@ -192,6 +192,8 @@ export const wikiSource = z.discriminatedUnion("found", [
     owner: z.string().max(WIKI_TURN_TEXT_BYTES),
     assistant: z.string().max(WIKI_TURN_TEXT_BYTES),
     quotes: z.array(text(WIKI_QUOTE)).max(WIKI_QUOTES),
+    /** The conversation's content was deleted (tars chat --delete-archived): owner and assistant are empty. */
+    deleted: z.boolean().optional(),
   }),
 ]);
 

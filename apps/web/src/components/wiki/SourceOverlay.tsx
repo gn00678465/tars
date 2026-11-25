@@ -29,7 +29,7 @@ export function SourceOverlay(props: {
             <button className="sg-btn" type="button" onClick={props.onClose}>
               關閉
             </button>
-            {found === undefined ? null : (
+            {found === undefined || found.deleted === true ? null : (
               <button
                 className="sg-btn sg-btn-primary"
                 type="button"
@@ -89,18 +89,26 @@ export function SourceOverlay(props: {
               </div>
             </div>
           )}
-          <div className="wiki-turn-text">
-            <div className="wiki-turn-side">
-              <span className="approval-field-key">擁有者</span>
-              <p>{found.owner}</p>
-            </div>
-            {found.assistant === "" ? null : (
-              <div className="wiki-turn-side">
-                <span className="approval-field-key">tars</span>
-                <p>{found.assistant}</p>
+          {found.deleted === true ? (
+            <div className="task-notice">
+              <div className="task-notice-body">
+                <div className="task-notice-desc">內容已刪除，只留花費紀錄</div>
               </div>
-            )}
-          </div>
+            </div>
+          ) : (
+            <div className="wiki-turn-text">
+              <div className="wiki-turn-side">
+                <span className="approval-field-key">擁有者</span>
+                <p>{found.owner}</p>
+              </div>
+              {found.assistant === "" ? null : (
+                <div className="wiki-turn-side">
+                  <span className="approval-field-key">tars</span>
+                  <p>{found.assistant}</p>
+                </div>
+              )}
+            </div>
+          )}
         </>
       )}
     </Panel>
