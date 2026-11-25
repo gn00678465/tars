@@ -70,15 +70,14 @@ export function Composer(props: {
   const menu =
     closed || off ? undefined : menuFor(text, props.skills, props.builtins, props.effort);
   const levels = menu?.some((o) => o.group.startsWith("選擇推理強度")) === true;
-  // A press outside the menu, the text box and the / button closes the menu (14-14), as Esc.
+  // A press outside the menu and the text box closes the menu (14-14), as Esc.
   const menuBox = useRef<HTMLDivElement>(null);
-  const slashButton = useRef<HTMLButtonElement>(null);
   const shown = menu !== undefined;
   useEffect(() => {
     if (!shown) return;
     const press = (e: PointerEvent) => {
       const at = e.target as Node;
-      if ([menuBox, input, slashButton].some((r) => r.current?.contains(at) === true)) return;
+      if ([menuBox, input].some((r) => r.current?.contains(at) === true)) return;
       setClosed(true);
     };
     document.addEventListener("pointerdown", press);
@@ -260,20 +259,6 @@ export function Composer(props: {
         />
         <InputGroupAddon align="block-end" className="composer-toolbar">
           <div className="composer-toolbar-left">
-            <button
-              ref={slashButton}
-              className="sg-btn sg-btn-ghost"
-              type="button"
-              title="插入 / 指令（以 // 開頭可送出純斜線）"
-              disabled={off}
-              onClick={() => {
-                change("/");
-                input.current?.focus();
-              }}
-            >
-              <span className="mono">/</span>
-              <span>指令</span>
-            </button>
             <InputGroupText className="composer-hint desktop-only">
               Enter 送出 · Shift+Enter 換行 · // 跳脫斜線
             </InputGroupText>

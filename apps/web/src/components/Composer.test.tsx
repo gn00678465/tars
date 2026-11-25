@@ -105,33 +105,6 @@ test("a turn running: typing goes on; our own turn's button is 停止, another's
   expect(theirs.root.querySelector(".composer .reason")?.textContent).toBe("回合進行中");
 });
 
-test("the / button starts a command in the box; the hint says how to send a plain slash", async () => {
-  const { root } = await render(
-    <Composer
-      blocked={undefined}
-      busy={undefined}
-      canAbort={false}
-      error={undefined}
-      skills={undefined}
-      onSend={() => undefined}
-      onAbort={() => undefined}
-      onCommand={() => undefined}
-    />,
-  );
-  const slash = root.querySelector(".composer-toolbar-left button") as HTMLButtonElement;
-  expect([slash.textContent, slash.title]).toEqual([
-    "/指令",
-    "插入 / 指令（以 // 開頭可送出純斜線）",
-  ]);
-  await act(async () => slash.click());
-  const area = root.querySelector("textarea") as HTMLTextAreaElement;
-  expect([area.value, document.activeElement]).toEqual(["/", area]);
-  expect(root.querySelector("#slash-menu")).not.toBeNull();
-  expect(root.querySelector(".composer-hint")?.textContent).toBe(
-    "Enter 送出 · Shift+Enter 換行 · // 跳脫斜線",
-  );
-});
-
 const SKILLS: Skill[] = [
   { name: "tars-mode", description: "依路由表執行入庫腳本", localOnly: false },
   { name: "socratic-tutor", description: "蘇格拉底提問", localOnly: false },
@@ -201,6 +174,24 @@ test("/ opens the menu: built-ins, the skills, local-only ones marked and not ch
   // No fake items: the terminal's /effort, /compact have nothing to run here yet; /wiki only
   // once the local end answered for its knowledge base.
   expect(c.root.textContent).not.toMatch(/\/(effort|compact|wiki)/);
+});
+
+test("no / button (M5 story 1): typing / opens the menu, a tap on an option fills it in, Enter sends", async () => {
+  const c = await composer(SKILLS);
+  expect(c.root.querySelector(".composer-toolbar-left button")).toBeNull();
+  expect(c.root.querySelector(".composer-hint")?.textContent).toBe(
+    "Enter 送出 · Shift+Enter 換行 · // 跳脫斜線",
+  );
+  await c.type("/");
+  expect(c.root.querySelector("#slash-menu")).not.toBeNull();
+  const option = [...c.root.querySelectorAll<HTMLElement>("[role=option]")].find(
+    (o) => o.querySelector(".slash-cmd")?.textContent === "/tars-mode",
+  ) as HTMLElement;
+  await act(async () => option.click());
+  expect(c.area.value).toBe("/tars-mode ");
+  await c.type("/tars-mode 記一筆午餐 120");
+  await c.key("Enter");
+  expect(c.sent).toEqual([skillInvocationText("tars-mode", "記一筆午餐 120")]);
 });
 
 test("14-04, 14-05: all six built-ins once offered, each that takes words with what goes after it", async () => {

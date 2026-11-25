@@ -2251,7 +2251,7 @@ button:disabled:not(:where([data-slot])) {
 
   .run-seg {
     min-height: 42px;
-    /* 2px each side: "/ 指令", the model, the effort and 送出 fit 375px. */
+    /* 2px each side: the model, the effort and 送出 fit 375px. */
     padding: 0 8px;
   }
   .model-anchor .run-seg-label {
