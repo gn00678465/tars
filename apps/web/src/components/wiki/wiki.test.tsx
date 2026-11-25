@@ -255,6 +255,40 @@ test("the source overlay: the turn, its quotes, and the way to it", async () => 
   expect(closed).toHaveBeenCalled();
 });
 
+test("a turn whose content was deleted: one line says so, and no way to the conversation", async () => {
+  const jumps: string[] = [];
+  await render(
+    <SourceOverlay
+      phone={false}
+      source={{
+        ref: REF,
+        result: {
+          ref: REF,
+          found: true,
+          conv: "0a1b2c3d-0000-4000-8000-000000000001",
+          convTitle: "",
+          turnNo: 2,
+          at: STATUS.lastSyncAt as number,
+          owner: "",
+          assistant: "",
+          quotes: [],
+          deleted: true,
+        },
+      }}
+      now={NOW}
+      onClose={() => {}}
+      onJump={(c) => jumps.push(c)}
+    />,
+  );
+  const root = document.body;
+  expect(root.textContent).toContain("內容已刪除，只留花費紀錄");
+  expect(root.querySelector(".wiki-turn-text")).toBeNull();
+  expect([...root.querySelectorAll("button")].map((b) => b.textContent)).not.toContain(
+    "前往原對話",
+  );
+  expect(jumps).toEqual([]);
+});
+
 test("a mark with no turn behind it says so and offers no way to a conversation", async () => {
   await render(
     <SourceOverlay

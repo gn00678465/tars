@@ -140,6 +140,22 @@ INSERT INTO meta (key, value) VALUES ('epoch', lower(hex(randomblob(16))));
 ALTER TABLE conversations ADD COLUMN archived_at INTEGER;
 CREATE INDEX conversations_active ON conversations (updated_at DESC) WHERE archived_at IS NULL;
 `,
+  // tars chat --delete-archived. content_deleted_at marks a conversation whose content is gone
+  // and whose rows stay for the spend and the audit. deletions is the record of each run, written
+  // in the run's transaction: conversations by id and counts, no title or text.
+  `
+ALTER TABLE conversations ADD COLUMN content_deleted_at INTEGER;
+CREATE TABLE deletions (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  at INTEGER NOT NULL,
+  days INTEGER NOT NULL,
+  conv_ids TEXT NOT NULL,
+  items INTEGER NOT NULL,
+  tool_calls INTEGER NOT NULL,
+  approvals INTEGER NOT NULL,
+  bytes INTEGER NOT NULL
+);
+`,
 ];
 
 export interface LockInfo {

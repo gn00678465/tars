@@ -304,6 +304,13 @@ function source(
   if (agent === undefined || turn === undefined || title === undefined || no === undefined)
     return { ref, found: false };
   const parts = readTurnParts(agent, turn);
+  // A database before version 7 has no such column: the row then has no key for it.
+  const deleted =
+    (
+      agent.query("SELECT * FROM conversations WHERE id = ?").get(turn.convId) as {
+        content_deleted_at?: number | null;
+      } | null
+    )?.content_deleted_at != null;
   const quotes =
     page === undefined || wiki === undefined
       ? []
@@ -326,5 +333,6 @@ function source(
     owner: side(parts.owner),
     assistant: side(parts.assistant.join("\n")),
     quotes,
+    ...(deleted ? { deleted: true } : {}),
   };
 }

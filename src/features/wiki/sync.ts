@@ -514,6 +514,37 @@ const scanCursor = (wiki: Database) =>
   (wiki.query("SELECT value FROM cursors WHERE name = 'scan'").get() as { value: number } | null)
     ?.value ?? 0;
 
+/** Whether sync has ever read anything: a scan cursor past 0, or any source. */
+export const everSynced = (wiki: Database) =>
+  scanCursor(wiki) > 0 || wiki.query("SELECT 1 FROM sources LIMIT 1").get() !== null;
+
+/**
+ * The conversations among `convIds` sync has still to read: a turn past the scan cursor, one that
+ * waited while it ran, or a source not yet extracted (and not given up on). Only reads; for
+ * tars chat --delete-archived, which must not take text sync will still read.
+ */
+export function unsyncedConversations(
+  wiki: Database,
+  agent: Database,
+  convIds: readonly string[],
+): Set<string> {
+  const cursor = scanCursor(wiki);
+  const turns = agent.query("SELECT rowid FROM turns WHERE conv_id = ?");
+  const waiting = wiki.query("SELECT 1 FROM waiting_turns WHERE turn_rowid = ?");
+  const pending = wiki.query(
+    "SELECT 1 FROM sources WHERE conv_id = ? AND state = 'pending' AND attempts < ? LIMIT 1",
+  );
+  return new Set(
+    convIds.filter(
+      (id) =>
+        pending.get(id, MAX_ATTEMPTS) !== null ||
+        (turns.all(id) as { rowid: number }[]).some(
+          (t) => t.rowid > cursor || waiting.get(t.rowid) !== null,
+        ),
+    ),
+  );
+}
+
 /** New turns by rowid, which only grows; a running one waits without holding up the rest. */
 function scanTurns(wiki: Database, agent: Database, now: Date): ScanCount {
   const count = { turns: 0, docs: 0 };
