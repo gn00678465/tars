@@ -189,8 +189,20 @@ export async function deleteCommand(
     if (p.take.length > 0) {
       if (o.yes === true) lines.forEach((l) => ctx.io.out(l));
       else if (!(await confirmArchive(ctx, lines))) throw new TarsError("沒有確認，什麼都沒有刪");
-      const done = store.deleteArchivedContent(db, plan(db), ctx.now().getTime(), days);
+      const confirmed = new Set(p.take.map((t) => t.conv.id));
+      const done = store.deleteArchivedContent(db, plan(db), ctx.now().getTime(), days, confirmed);
       ctx.io.out(`刪除了 ${done.take.length} 個對話的內容`);
+      const dropped = p.take.filter((t) => !done.take.some((d) => d.conv.id === t.conv.id));
+      if (dropped.length > 0)
+        [
+          `確認之後有 ${dropped.length} 個變成不能刪（回合開始、待核准或有了接續對話），這次沒有刪：`,
+          ...dropped.map((t) => `  ${store.shortId(t.conv.id)}  ${t.conv.title}`),
+        ].forEach((l) => ctx.io.out(l));
+      if (done.late.length > 0)
+        [
+          `確認之後有 ${done.late.length} 個變成可以刪，這次沒有刪（沒有確認過）；下次執行會列出：`,
+          ...done.late.map((t) => `  ${store.shortId(t.conv.id)}  ${t.conv.title}`),
+        ].forEach((l) => ctx.io.out(l));
       try {
         db.exec("PRAGMA wal_checkpoint(TRUNCATE)");
       } catch (err) {

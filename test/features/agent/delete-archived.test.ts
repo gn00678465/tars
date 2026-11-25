@@ -26,8 +26,12 @@ afterEach(async () => {
   for (const h of harnesses.splice(0)) await h.fake.stop();
 });
 
-function deps(h: EngineHarness, answers?: readonly (string | undefined)[]) {
+type Answers = Parameters<typeof scriptedTerminal>[0];
+let lastTerminal: ReturnType<typeof scriptedTerminal> | undefined;
+
+function deps(h: EngineHarness, answers?: Answers) {
   const terminal = answers === undefined ? undefined : scriptedTerminal(answers);
+  lastTerminal = terminal;
   return testDeps({
     env: h.env,
     secrets: fakeSecrets({ "llm:anthropic": "sk-test" }),
@@ -38,11 +42,19 @@ function deps(h: EngineHarness, answers?: readonly (string | undefined)[]) {
   });
 }
 
-async function tars(h: EngineHarness, args: readonly string[], answers?: readonly string[]) {
+async function tars(h: EngineHarness, args: readonly string[], answers?: Answers) {
   const d = deps(h, answers);
+  const terminal = lastTerminal;
   const code = await run([...args], d);
-  return { code, out: d.io.stdout.join("\n"), err: d.io.stderr.join("\n") };
+  const asked = terminal?.transcript.join("\n") ?? "";
+  return { code, out: d.io.stdout.join("\n"), err: d.io.stderr.join("\n"), asked };
 }
+
+const deleted = (h: EngineHarness) =>
+  rows<{ id: string }>(
+    h,
+    "SELECT id FROM conversations WHERE content_deleted_at IS NOT NULL ORDER BY rowid",
+  ).map((x) => x.id);
 
 const write = <T>(h: EngineHarness, work: (db: Database) => T): T => {
   const db = new Database(h.paths.agentDb);
@@ -367,6 +379,59 @@ describe("tars chat --delete-archived", () => {
     expect(r.code).toBe(0);
     expect(r.out).toContain("讀不到知識庫的同步進度");
     expect(dump(h)).toEqual(before);
+  });
+
+  test("only what was confirmed goes: one that became deletable while the question waited stays", async () => {
+    const { h, ids } = await world([40, 39]);
+    const turns = rows<{ rowid: number }>(h, "SELECT rowid FROM turns ORDER BY rowid");
+    // The knowledge base has read the first conversation only: the second is held back.
+    await synced(h, turns[0]?.rowid);
+    const r = await tars(
+      h,
+      ["chat", "--delete-archived"],
+      [
+        // While the question waits, tars wiki sync finishes in another terminal.
+        async () => {
+          await synced(h);
+          return "yes";
+        },
+      ],
+    );
+    expect(r.code).toBe(0);
+    expect(r.asked).toContain("將刪除 1 個對話的內容");
+    expect(r.asked).toContain("略過 1 個");
+    expect(r.out).toContain("刪除了 1 個對話的內容");
+    expect(r.out).toContain("確認之後有 1 個變成可以刪，這次沒有刪");
+    expect(deleted(h)).toEqual([ids[0] as string]);
+    // The next run shows it and takes it.
+    const next = await tars(h, ["chat", "--delete-archived", "--yes"]);
+    expect(next.out).toContain("刪除了 1 個對話的內容");
+    expect(deleted(h)).toEqual(ids);
+  });
+
+  test("one confirmed that cannot go any more when the answer comes stays", async () => {
+    const { h, ids } = await world([40, 39]);
+    const r = await tars(
+      h,
+      ["chat", "--delete-archived"],
+      [
+        // While the question waits, a turn starts in the second conversation.
+        async () => {
+          write(h, (db) =>
+            db.run(
+              "UPDATE turns SET state = 'running' WHERE rowid = (SELECT MAX(rowid) FROM turns WHERE conv_id = ?)",
+              [ids[1] as string],
+            ),
+          );
+          return "yes";
+        },
+      ],
+    );
+    expect(r.code).toBe(0);
+    expect(r.asked).toContain("將刪除 2 個對話的內容");
+    expect(r.out).toContain("刪除了 1 個對話的內容");
+    expect(r.out).toContain("確認之後有 1 個變成不能刪");
+    expect(deleted(h)).toEqual([ids[0] as string]);
   });
 
   test("asks on the terminal; no leaves everything; no terminal and no --yes stops", async () => {

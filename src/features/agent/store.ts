@@ -196,6 +196,11 @@ export interface DeletePlan {
   readonly skip: readonly { readonly conv: Conversation; readonly why: DeleteBlock }[];
 }
 
+/** What a deletion did: `take` went; `late` became deletable after the confirmation and waits. */
+export interface DeleteDone extends DeletePlan {
+  readonly late: readonly DeleteTarget[];
+}
+
 /** The text a deletion clears: the JSON columns become `{}`, so a reader still parses them. */
 const CLEARED = "'{}'";
 const blob = (column: string) => `COALESCE(SUM(length(CAST(${column} AS BLOB))), 0)`;
@@ -256,7 +261,10 @@ export function planDeletion(
 }
 
 /**
- * Clears what the plan takes, in one transaction with the record of it: a run killed or failing
+ * Clears what the plan takes and `confirmed` names, in one transaction with the record of it. The
+ * plan is made again inside the transaction: one confirmed that can no longer go (a turn started,
+ * a continuation opened) stays; one that became deletable after the confirmation (the knowledge
+ * base caught up meanwhile) is `late` and stays too, for a run that shows it. A run killed or failing
  * part way leaves every conversation as it was, and the next run plans the same. Kept for the
  * spend and the audit: the conversation, turn and usage rows, and each tool call's and approval's
  * row with its hash, state and times; gone: the messages (items), the tool input, the approved
@@ -268,11 +276,17 @@ export function deleteArchivedContent(
   plan: () => DeletePlan,
   at: number,
   days: number,
-): DeletePlan {
+  confirmed: ReadonlySet<string>,
+): DeleteDone {
   db.exec("PRAGMA secure_delete=ON");
   return db
-    .transaction((): DeletePlan => {
-      const p = plan();
+    .transaction((): DeleteDone => {
+      const now = plan();
+      const p = {
+        take: now.take.filter((t) => confirmed.has(t.conv.id)),
+        skip: now.skip,
+        late: now.take.filter((t) => !confirmed.has(t.conv.id)),
+      };
       if (p.take.length === 0) return p;
       for (const { conv } of p.take) {
         db.run("DELETE FROM items WHERE conv_id = ?", [conv.id]);
