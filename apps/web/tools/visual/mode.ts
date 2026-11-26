@@ -39,7 +39,8 @@ const results: string[] = [];
 const measured: string[] = [];
 const check = (ok: boolean, what: string) => (ok ? results : failures).push(what);
 
-const RULE = "同一對話內已核准過的相同動作不再詢問；寫到外部或使用金鑰的動作仍會詢問";
+const RULE =
+  "同一對話內已核准過的相同動作不再詢問；寫到外部或使用金鑰的動作仍會詢問。也包含你在設定檔列出的唯讀子指令";
 const SEND = ".composer-actions .composer-send";
 const SLIDER = 'input[type="range"][aria-label="推理強度"]';
 

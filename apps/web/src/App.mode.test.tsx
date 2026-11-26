@@ -38,7 +38,8 @@ const MODELS = [
     defaultEffort: "medium",
   },
 ];
-const RULE = "同一對話內已核准過的相同動作不再詢問；寫到外部或使用金鑰的動作仍會詢問";
+const RULE =
+  "同一對話內已核准過的相同動作不再詢問；寫到外部或使用金鑰的動作仍會詢問。也包含你在設定檔列出的唯讀子指令";
 
 async function page(mode?: "manual" | "auto", phone = false) {
   if (phone)

@@ -357,4 +357,9 @@ export interface ChatConfig {
   readonly provider: Provider;
   /** Archived this many days ago, tars chat --delete-archived deletes it; absent, it is off. */
   readonly delete_archived_after_days?: number;
+  /**
+   * The page's Auto runs these without a card: script name to the subcommands (the first word
+   * after --) the owner checked are read-only. Only config.toml sets it; empty is none.
+   */
+  readonly auto_subcommands: Readonly<Record<string, readonly string[]>>;
 }

@@ -860,13 +860,14 @@ export function createEngine(deps: EngineDeps) {
     // M5 story 3: the page's Auto mode lets an action the owner already approved in this
     // conversation run again without a card. Never one that writes outside or uses a key: either
     // may spend money. Never from the terminal, and only on a person's approval, not on Auto's.
-    if (
-      t.frontend.via === "remote" &&
-      c.fields.effects !== "external-write" &&
-      c.fields.secret === null &&
-      approvals.mode(db) === "auto"
-    ) {
-      const basis = approvals.basisFor(db, t.convId, c.fields);
+    // A subcommand the owner listed in config.toml runs whatever its script's effects and key:
+    // the owner checked that it only reads.
+    if (t.frontend.via === "remote" && approvals.mode(db) === "auto") {
+      const basis =
+        approvals.listedBasis(c.fields, t.s.autoSubcommands) ??
+        (c.fields.effects !== "external-write" && c.fields.secret === null
+          ? approvals.basisFor(db, t.convId, c.fields)
+          : undefined);
       if (basis !== undefined) {
         approvals.createAuto(db, {
           toolCallId: call.body.callId,

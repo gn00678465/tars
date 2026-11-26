@@ -1767,6 +1767,23 @@ describe("approval.mode: the page's Auto/Manual switch (M5 story 3)", () => {
     expect(mode(s, CONN_A)).toBe("auto");
   });
 
+  test("the page cannot give Auto a list of subcommands: only config.toml does", async () => {
+    const s = await setup();
+    await s.ready(CONN_A);
+    const config = readFileSync(s.h.paths.configFile, "utf8");
+    const list = { "fava-ledger": ["query"] };
+    for (const [kind, p] of [
+      ["approval.mode", { mode: "auto", auto_subcommands: list }],
+      ["approval.mode", { mode: "auto", autoSubcommands: list }],
+      ["status.get", { auto_subcommands: list }],
+    ] as const) {
+      const id = await s.msg(CONN_A, kind, p);
+      expect(reason(reply(s, CONN_A, id))).toBe("bad_message");
+    }
+    expect(approvals.mode(s.db)).toBe("manual");
+    expect(readFileSync(s.h.paths.configFile, "utf8")).toBe(config);
+  });
+
   test("an expired login switches nothing", async () => {
     const s = await setup();
     await s.ready(CONN_A);

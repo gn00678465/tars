@@ -140,11 +140,14 @@ function ToolStep({ call, result }: { call: ToolCall; result: ToolResult | undef
           </TraceLine>
         </TraceCollapsibleTrigger>
         {/* M5 story 3: run on the page's Auto mode, with no card. Said in words, with the approval
-            it relied on as that card's foot names it (核准 #…), so the two can be matched. */}
+            it relied on as that card's foot names it (核准 #…), so the two can be matched; or, as
+            "allowlist:<script> <subcommand>", the owner's list in config.toml. */}
         {result?.autoBasis === undefined ? null : (
           <p className="tool-step-auto">
             <Icon name="shield" size={13} />
-            自動核准（依 #{shortId(result.autoBasis)}）
+            {result.autoBasis.startsWith("allowlist:")
+              ? `自動核准（唯讀子指令 ${result.autoBasis.slice(10)}）`
+              : `自動核准（依 #${shortId(result.autoBasis)}）`}
           </p>
         )}
         {/* The output wraps and never scrolls sideways: Code Block's own tab stop would add two

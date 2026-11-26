@@ -201,3 +201,24 @@ export function createAuto(
   })();
   return id;
 }
+
+/**
+ * M5: a subcommand the owner listed in config.toml as read-only, run by Auto with no approval
+ * before it; the basis says which. Only the canonical shape with nothing between the name and --
+ * but what tars-tool adds (--expect-version, --timeout): --out writes here.
+ */
+export function listedBasis(
+  fields: ScriptFields,
+  listed: Readonly<Record<string, readonly string[]>>,
+): string | undefined {
+  // script run <name> --expect-version <v> --timeout <s> -- <sub> …: -- at 7; --out moves it on.
+  const end = fields.argv.indexOf("--");
+  const sub = fields.argv[end + 1];
+  if (end !== 7 || sub === undefined || !Object.hasOwn(listed, fields.script)) return undefined;
+  return listed[fields.script]?.includes(sub) === true
+    ? `${ALLOWLIST}${fields.script} ${sub}`
+    : undefined;
+}
+
+/** auto_basis of a run on the owner's list, not an approval id: the page tells them apart. */
+export const ALLOWLIST = "allowlist:";

@@ -7,6 +7,7 @@ import { loadConfig, type Limits, type ProviderConfig } from "./config.ts";
 import { recordEnd, recordEstimatedEnd, recordFailure, recordStart } from "./ledger.ts";
 import { ProviderError, type AdapterFor, type ProviderAdapter } from "./provider.ts";
 import type {
+  ChatConfig,
   FailReason,
   ModelRequest,
   ProviderEvent,
@@ -57,6 +58,8 @@ export interface Setup {
   readonly adapter: ProviderAdapter;
   readonly priceAgeDays: number;
   readonly pricesWarn: boolean;
+  /** config.toml's [chat.auto_subcommands], read with the rest each turn. */
+  readonly autoSubcommands: ChatConfig["auto_subcommands"];
 }
 
 /** Why a continuation's text could not be carried; reason is conv_too_long with each. */
@@ -133,6 +136,7 @@ export async function prepareModel(
     adapter: await deps.adapterFor(provider, key, deps.env, (w) => deps.warn(w)),
     priceAgeDays: r.priceAgeDays,
     pricesWarn: r.warn === "prices_warn",
+    autoSubcommands: config.chat.auto_subcommands,
   };
 }
 
