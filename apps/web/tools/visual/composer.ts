@@ -188,6 +188,15 @@ async function pinned(width: Width, where: string) {
   await page.screenshot({ path: join(dir, `${width}-pinned-slash.png`) });
   await page.keyboard.press("Escape");
   await page.waitForTimeout(150);
+  const focus = await page.evaluate(
+    () => document.activeElement?.classList.contains("composer-input") === true,
+  );
+  // A card arriving leaves the dock at its top (badge and summary in sight, 2026-11-26): on a
+  // phone deny is below the dock's fold, so the dock is scrolled to its end as a hand would.
+  await page
+    .locator(".pinned-scroll")
+    .evaluate((el) => el.scrollTo({ top: el.scrollHeight, behavior: "instant" }));
+  await page.screenshot({ path: join(dir, `${width}-pinned-after-esc.png`) });
   const back = await page.evaluate((c) => {
     const b = document.querySelector(`${c} .sg-btn-danger`);
     const r = b?.getBoundingClientRect();
@@ -196,8 +205,8 @@ async function pinned(width: Width, where: string) {
     return at !== null && b.contains(at);
   }, card);
   check(
-    (await page.locator("#slash-menu").count()) === 0 && back,
-    `${where} Esc 關掉選單後，卡的拒絕鈕按得到：${back}`,
+    (await page.locator("#slash-menu").count()) === 0 && back && focus,
+    `${where} Esc 關掉選單後，焦點在輸入框：${focus}；釘選區捲到底後，卡的拒絕鈕按得到：${back}`,
   );
   await violations(page, where);
   await context.close();
