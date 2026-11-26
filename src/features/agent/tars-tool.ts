@@ -276,7 +276,7 @@ async function run(rest: readonly string[], ctx: ClassifyContext): Promise<Class
   let registered: Readonly<Record<string, string>> = {};
   if (registeredNames(meta).length > 0) {
     try {
-      registered = resolveRegistered(meta, ctx.hosts).hosts;
+      registered = resolveRegistered(meta, ctx.hosts).shown;
     } catch (err) {
       return refuse((err as Error).message);
     }
@@ -297,8 +297,8 @@ async function run(rest: readonly string[], ctx: ClassifyContext): Promise<Class
     summary: meta.summary,
     ...(doing === undefined ? {} : { actionText: doing }),
     effects: meta.effects,
-    // The card shows where a host: name points now, so moving a service is never approved blind;
-    // the same argv to a different host is a different action for Auto (actionHash).
+    // The card shows where a host: name points now, path included, so moving a service is never
+    // approved blind; the same argv to another host or path is another action for Auto (actionHash).
     domains: meta.domains.map((d) =>
       d.kind === "registered" ? (registered[d.name] as string) : domainText(d),
     ),

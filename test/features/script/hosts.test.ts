@@ -91,10 +91,12 @@ describe("config.toml [hosts]", () => {
     expect(parseHostUrl("http://192.168.1.10:5000/beancount")).toEqual({
       url: "http://192.168.1.10:5000/beancount",
       host: "192.168.1.10:5000",
+      shown: "192.168.1.10:5000/beancount",
     });
     expect(parseHostUrl("https://memos.example.org:443/")).toEqual({
       url: "https://memos.example.org",
       host: "memos.example.org",
+      shown: "memos.example.org",
     });
   });
 });

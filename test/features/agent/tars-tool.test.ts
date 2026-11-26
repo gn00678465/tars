@@ -295,14 +295,14 @@ describe("classify: script run", () => {
       return { ...w.ctx, hosts: { file: "/home/u/.config/tars/config.toml", hosts } };
     };
 
-    test("the card shows the host the name points to now, never the name or the path", async () => {
+    test("the card shows the host and path the name points to now, never the name or the scheme", async () => {
       const ctx = registered(
         { domains: '["host:memos", "api.example.com"]', secret: "memos" },
         { memos: "http://192.168.1.10:5230/base" },
       );
       const r = await classify(["script", "run", "weather"], ctx);
       expect(r.kind === "approve" && r.fields.domains).toEqual([
-        "192.168.1.10:5230",
+        "192.168.1.10:5230/base",
         "api.example.com",
       ]);
     });

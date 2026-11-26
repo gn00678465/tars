@@ -13,8 +13,13 @@ export interface HostRegistry {
 /** SLUG has no _, so two names never share a variable. */
 export const urlVar = (name: string) => `TARS_URL_${name.toUpperCase().replaceAll("-", "_")}`;
 
-/** The address in its handed-over form and the host[:port] the sandbox lets through, or why not. */
-export function parseHostUrl(value: unknown): { url: string; host: string } | string {
+/**
+ * The address in its handed-over form, the host[:port] the sandbox lets through, and host[:port]
+ * with the path as the approval card shows it; or why not.
+ */
+export function parseHostUrl(
+  value: unknown,
+): { url: string; host: string; shown: string } | string {
   if (typeof value !== "string") return "must be a string";
   let url: URL;
   try {
@@ -30,7 +35,8 @@ export function parseHostUrl(value: unknown): { url: string; host: string } | st
   if (typeof host === "string") return host;
   // parseHost allows *. for a script's domains; here it would open every subdomain.
   if (host.host.startsWith("*.")) return "must name one host, not a wildcard";
-  return { url: `${url.origin}${url.pathname.replace(/\/+$/, "")}`, host: hostText(host) };
+  const path = url.pathname.replace(/\/+$/, "");
+  return { url: `${url.origin}${path}`, host: hostText(host), shown: `${hostText(host)}${path}` };
 }
 
 /** A plain object's prototype answers hosts["constructor"]; only names config.toml wrote count. */
@@ -44,14 +50,20 @@ export const missingHostText = (script: string, name: string, file: string) =>
   `${script} 連線的 "host:${name}" 沒有登記。請使用者在 ${file} 加：[hosts] ${name} = "https://<你的主機>"`;
 
 export interface Resolved {
-  /** host[:port] per name: what the sandbox lets through and the approval card shows. */
+  /** host[:port] per name: what the sandbox lets through. */
   readonly hosts: Readonly<Record<string, string>>;
+  /**
+   * host[:port] and path per name, for the approval card and actionHash: the same host with
+   * another path (another ledger) is another target.
+   */
+  readonly shown: Readonly<Record<string, string>>;
   readonly urls: Readonly<Record<string, string>>;
 }
 
 /** The script's host: names looked up; a TarsError naming the line to add for the first one missing. */
 export function resolveRegistered(meta: ScriptMeta, registry: HostRegistry): Resolved {
   const hosts: Record<string, string> = {};
+  const shown: Record<string, string> = {};
   const urls: Record<string, string> = {};
   for (const name of registeredNames(meta)) {
     const url = lookup(registry.hosts, name);
@@ -60,7 +72,8 @@ export function resolveRegistered(meta: ScriptMeta, registry: HostRegistry): Res
     // parseConfig has checked it; a registry built some other way is a bug, not a user error.
     if (typeof parsed === "string") throw new Error(`[hosts] ${name} ${parsed}`);
     hosts[name] = parsed.host;
+    shown[name] = parsed.shown;
     urls[name] = parsed.url;
   }
-  return { hosts, urls };
+  return { hosts, shown, urls };
 }

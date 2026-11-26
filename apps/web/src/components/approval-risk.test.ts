@@ -10,6 +10,8 @@ const DOMAINS: Record<string, readonly [readonly string[], boolean]> = {
   "one with a port": [["api.example.com:8443"], false],
   ipv4: [["192.0.2.10:8080"], false],
   many: [["api.example.com", "cdn.example.com"], false],
+  "a host: name with a path": [["192.168.1.10:5230/base", "fava.example.org/beancount"], false],
+  "a path with a star": [["fava.example.org/*"], true],
   any: [["*"], true],
   "many and any": [["api.example.com", "*"], true],
   "wildcard subdomain": [["*.example.com"], true],
@@ -41,8 +43,8 @@ const rows = EFFECTS.flatMap((effects) =>
   ),
 );
 
-test("the table has every combination: 3 effects × 2 secrets × 16 host sets", () => {
-  expect(rows).toHaveLength(96);
+test("the table has every combination: 3 effects × 2 secrets × 18 host sets", () => {
+  expect(rows).toHaveLength(108);
 });
 
 test.each(rows)("$effects, secret $secret, hosts $hosts", ({ effects, secret, domains, open }) => {

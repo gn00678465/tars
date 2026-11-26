@@ -9,8 +9,11 @@ export const RISK_TEXT: Record<Risk, string> = {
 };
 
 const LABEL = "[a-z0-9](?:[a-z0-9-]*[a-z0-9])?";
-/** One fixed host: a lowercase name or IPv4 address, a port if any. No wildcard of any kind. */
-const FIXED_HOST = new RegExp(`^(?:${LABEL}\\.)*${LABEL}(?::\\d{1,5})?$`);
+/**
+ * One fixed host: a lowercase name or IPv4 address, a port if any, and the path a host: name's
+ * address carries (the card shows it; the sandbox still lets through only the host). No wildcard.
+ */
+const FIXED_HOST = new RegExp(`^(?:${LABEL}\\.)*${LABEL}(?::\\d{1,5})?(?:/[^\\s?#*]*)?$`);
 
 /**
  * The card's risk badge from what the script declared when it went in, never from the model:

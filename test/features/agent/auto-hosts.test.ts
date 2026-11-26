@@ -29,6 +29,10 @@ const RAN = (() => {
 const FAVA = "fava.example.org";
 const MEMOS = "192.168.1.10:5230";
 const MOVED = "memos-moved.example.org";
+// What the card and actionHash hold: host[:port] and path, without the scheme.
+const FAVA_SHOWN = `${FAVA}/beancount`;
+const MEMOS_SHOWN = `${MEMOS}/base`;
+const MOVED_SHOWN = `${MOVED}/base`;
 const hostsTable = (memos: string) =>
   `\n[hosts]\nfava = "https://${FAVA}/beancount"\nmemos = "http://${memos}/base"\n`;
 const LISTED = '\n[chat.auto_subcommands]\nfava-ledger = ["query", "spending"]\n';
@@ -125,7 +129,7 @@ describe("[chat.auto_subcommands] with a host: script", () => {
     const h = await harness();
     await call(h, fava("add", "--amount", "100"));
     expect(h.frontend.approvals).toHaveLength(1);
-    expect(h.frontend.approvals[0]?.fields.domains).toEqual([FAVA]);
+    expect(h.frontend.approvals[0]?.fields.domains).toEqual([FAVA_SHOWN]);
     expect(rows(h.db).map((r) => r.decided_via)).toEqual(["remote"]);
   });
 });
@@ -145,14 +149,26 @@ describe("Auto's same action again, for a host: name", () => {
     writeFileSync(h.paths.configFile, config(MOVED));
     await call(h, memos, convId);
     expect(h.frontend.approvals).toHaveLength(2);
-    expect(h.frontend.approvals[1]?.fields.domains).toEqual([MOVED]);
+    expect(h.frontend.approvals[1]?.fields.domains).toEqual([MOVED_SHOWN]);
     expect(rows(h.db).map((r) => r.decided_via)).toEqual(["remote", "remote"]);
   });
 
-  test("agent.db keeps the resolved host the owner approved", async () => {
+  test("is not reused once the name points to another path on the same host", async () => {
+    const h = await harness();
+    const { convId } = await call(h, memos);
+    writeFileSync(h.paths.configFile, config(`${MEMOS}/other`));
+    await call(h, memos, convId);
+    expect(h.frontend.approvals.map((a) => a.fields.domains)).toEqual([
+      [MEMOS_SHOWN],
+      [`${MEMOS}/other/base`],
+    ]);
+    expect(rows(h.db).map((r) => r.decided_via)).toEqual(["remote", "remote"]);
+  });
+
+  test("agent.db keeps the resolved host and path the owner approved", async () => {
     const h = await harness();
     await call(h, memos);
-    expect(JSON.parse(rows(h.db)[0]?.fields ?? "{}").domains).toEqual([MEMOS]);
+    expect(JSON.parse(rows(h.db)[0]?.fields ?? "{}").domains).toEqual([MEMOS_SHOWN]);
   });
 });
 
@@ -193,7 +209,10 @@ describe("what the model is sent", () => {
     for (const host of [MEMOS, FAVA, "192.168.1.10"]) expect(sent).not.toContain(host);
     // The same rows the card was built from do hold it: the check above is not vacuous.
     expect(readFileSync(h.paths.configFile, "utf8")).toContain(MEMOS);
-    expect(rows(h.db).map((r) => JSON.parse(r.fields).domains)).toEqual([[MEMOS], [FAVA]]);
+    expect(rows(h.db).map((r) => JSON.parse(r.fields).domains)).toEqual([
+      [MEMOS_SHOWN],
+      [FAVA_SHOWN],
+    ]);
   });
 });
 
@@ -225,19 +244,21 @@ describe("a card with both 本次動作 and a host: name (m5-card-action with [h
     writeFileSync(h.paths.configFile, config(MOVED));
     await call(h, listed, convId);
     expect(h.frontend.approvals.map((a) => [a.fields.actionText, a.fields.domains])).toEqual([
-      ["列出 「5」 筆", [MEMOS]],
-      ["列出 「5」 筆", [MOVED]],
+      ["列出 「5」 筆", [MEMOS_SHOWN]],
+      ["列出 「5」 筆", [MOVED_SHOWN]],
     ]);
     expect(rows(h.db).map((r) => r.decided_via)).toEqual(["remote", "auto", "remote"]);
     const stored = rows(h.db).map((r) => JSON.parse(r.fields));
     expect(stored.map((f) => [f.actionText, f.domains])).toEqual([
-      ["列出 「5」 筆", [MEMOS]],
-      ["列出 「5」 筆", [MEMOS]],
-      ["列出 「5」 筆", [MOVED]],
+      ["列出 「5」 筆", [MEMOS_SHOWN]],
+      ["列出 「5」 筆", [MEMOS_SHOWN]],
+      ["列出 「5」 筆", [MOVED_SHOWN]],
     ]);
     // actionHash: the same argv and 本次動作, a different host, a different action.
     const [first, , moved] = stored;
     expect(approvals.actionHash(first)).not.toBe(approvals.actionHash(moved));
-    expect(approvals.actionHash(first)).toBe(approvals.actionHash({ ...moved, domains: [MEMOS] }));
+    expect(approvals.actionHash(first)).toBe(
+      approvals.actionHash({ ...moved, domains: [MEMOS_SHOWN] }),
+    );
   });
 });
