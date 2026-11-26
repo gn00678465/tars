@@ -1,6 +1,6 @@
 // The app's overlays (M4-P2) and how a scene opens each: csp.ts checks their keys, focus and
 // backdrop, pull.ts that none lets a pull reload the page.
-import { SCENES } from "./scenes.ts";
+import { MODE_BUTTON, MODEL_BUTTON, SCENES } from "./scenes.ts";
 
 export const WIDTHS = {
   desktop: { viewport: { width: 1280, height: 800 } },
@@ -57,15 +57,14 @@ export const OVERLAYS: Overlay[] = [
     name: "model menu and sheet",
     scene: sceneOf("新對話與模型選單"),
     before: { desktop: ['button:has-text("新對話")'], phone: [] },
-    button: { desktop: '.run-seg:has-text("模型")', phone: '.run-seg:has-text("模型")' },
-    slot: { desktop: "dropdown-menu-content", phone: "drawer-popup" },
-    menu: true,
+    button: { desktop: MODEL_BUTTON, phone: MODEL_BUTTON },
+    slot: { desktop: "popover-content", phone: "drawer-popup" },
   },
   {
-    name: "effort menu and sheet",
-    scene: sceneOf("推理強度選單"),
+    name: "approval mode menu and sheet",
+    scene: sceneOf("核准模式 Manual：選單"),
     before: { desktop: [conv("整理 NAS 備份腳本")], phone: [drawer, conv("整理 NAS 備份腳本")] },
-    button: { desktop: '.run-seg:has-text("推理")', phone: '.run-seg:has-text("推理")' },
+    button: { desktop: MODE_BUTTON, phone: MODE_BUTTON },
     slot: { desktop: "dropdown-menu-content", phone: "drawer-popup" },
     menu: true,
   },

@@ -44,15 +44,10 @@ export function Composer(props: {
   builtins?: readonly Builtin[];
   /** /effort's levels, for the menu after `/effort `. */
   effort?: EffortMenu;
-  /** Beside the send button: the model and effort control; absent from an older local end. */
+  /** Left in the toolbar: the model, effort and mode controls; absent from an older local end. */
   setup?: ReactNode;
   /** Whether there is unsent text, each time that changes. */
   onDraft?: (draft: boolean) => void;
-  /**
-   * Above the box, a line of its own: what says the page's approval mode is Auto (M5 story 3).
-   * Not in the toolbar, where at a phone's width it pushed the model's name out.
-   */
-  mode?: ReactNode;
 }) {
   const [text, setText] = useState("");
   const { onDraft } = props;
@@ -215,7 +210,6 @@ export function Composer(props: {
           </div>
         </div>
       )}
-      {props.mode === undefined ? null : <div className="composer-mode-line">{props.mode}</div>}
       {/* shadcn's Input Group: the box, the text and the toolbar under it. The prototype's
           classes draw it (styles.css); a box off is drawn as before, not faded. */}
       <InputGroup className="composer-box has-disabled:opacity-100">
@@ -264,24 +258,32 @@ export function Composer(props: {
           }}
         />
         <InputGroupAddon align="block-end" className="composer-toolbar">
-          <div className="composer-toolbar-left">
-            <InputGroupText className="composer-hint desktop-only">
-              Enter 送出 · Shift+Enter 換行 · // 跳脫斜線
-            </InputGroupText>
-          </div>
-          <div className="composer-toolbar-right">
-            {props.setup}
+          <div className="composer-toolbar-left">{props.setup}</div>
+          <InputGroupText className="composer-hint desktop-only">
+            Enter 送出 · Shift+Enter 換行 · // 跳脫斜線
+          </InputGroupText>
+          {/* The far right: the send button, and room left of it for a later microphone. */}
+          <div className="composer-actions">
             {props.canAbort ? (
-              <button className="sg-btn sg-btn-danger" type="button" onClick={props.onAbort}>
-                停止
+              <button
+                className="sg-btn sg-btn-danger composer-send"
+                type="button"
+                onClick={props.onAbort}
+              >
+                <span className="stop-glyph" aria-hidden="true" />
+                <span className="sr-only">停止</span>
               </button>
             ) : (
               <button
-                className="sg-btn sg-btn-primary"
+                className="sg-btn sg-btn-primary composer-send"
                 type="submit"
                 disabled={off || props.busy !== undefined || text.trim() === ""}
               >
-                送出
+                {/* The chevron the menus use, turned up: one icon fewer in the first load. */}
+                <span className="chev-up send-glyph">
+                  <Icon name="chevron" size={18} />
+                </span>
+                <span className="sr-only">送出</span>
               </button>
             )}
           </div>

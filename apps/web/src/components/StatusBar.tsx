@@ -134,10 +134,6 @@ function spendButton(state: State): {
   return { text: "花費與模型", ...(date === undefined ? {} : { date }) };
 }
 
-/** The Auto rule, said beside the switch (M5 story 3). */
-export const AUTO_RULE =
-  "Auto：同一對話內已核准過的相同動作不再詢問；寫到外部或使用金鑰的動作仍會詢問";
-
 export function TopBar(props: {
   state: State;
   onMenu: () => void;
@@ -240,11 +236,8 @@ export function StatusSheet(props: {
   onClose: () => void;
   /** Opens the context sheet (13-12); absent when the page has no context to show. */
   onCompact?: () => void;
-  /** Sends a switch of the approval mode; the mode shown is what status says, not this. */
-  onApprovalMode?: (mode: "manual" | "auto") => void;
 }) {
   const { status, context } = props.state;
-  const mode = status?.approvalMode;
   const c = connection(props.state);
   return (
     <Panel
@@ -288,33 +281,6 @@ export function StatusSheet(props: {
           </span>
         </div>
       </div>
-      {/* M5 story 3. Only a local end that says the mode takes approval.mode. */}
-      {mode === undefined || props.onApprovalMode === undefined ? null : (
-        <div className="provider-group">
-          <div className="provider-group-head">
-            <span id="approval-mode-label">核准模式（所有裝置共用）</span>
-          </div>
-          <div className="approval-mode" role="group" aria-labelledby="approval-mode-label">
-            {(["manual", "auto"] as const).map((m) => (
-              <button
-                key={m}
-                className="sg-btn sg-btn-sm"
-                type="button"
-                aria-pressed={m === mode}
-                disabled={props.state.connection !== "open"}
-                onClick={() => {
-                  if (m !== mode) props.onApprovalMode?.(m);
-                }}
-              >
-                {m === mode ? <Icon name="check" size={14} /> : null}
-                {m === "manual" ? "Manual" : "Auto"}
-              </button>
-            ))}
-          </div>
-          <p className="approval-mode-note">Manual：每個需要核准的動作都會詢問。</p>
-          <p className="approval-mode-note">{AUTO_RULE}</p>
-        </div>
-      )}
       <div className="provider-group">
         <div className="provider-group-head">
           <span>三家 Provider 花費</span>

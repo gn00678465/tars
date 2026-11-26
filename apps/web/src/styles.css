@@ -1240,39 +1240,6 @@ button:disabled:not(:where([data-slot])) {
   white-space: nowrap;
 }
 
-.approval-mode {
-  display: flex;
-  gap: 8px;
-  padding: 4px 0;
-}
-
-.approval-mode .sg-btn {
-  gap: 6px;
-}
-
-.approval-mode .sg-btn[aria-pressed="true"] {
-  font-weight: 600;
-  border-color: var(--foreground);
-}
-
-.approval-mode-note {
-  margin: 0;
-  font-size: 12.5px;
-  line-height: 1.5;
-  color: var(--muted-foreground);
-}
-
-.composer-mode-line {
-  display: flex;
-  margin-bottom: 6px;
-}
-
-.composer-mode {
-  font: inherit;
-  font-size: 12px;
-  cursor: pointer;
-}
-
 .approval-purpose {
   margin: 0;
   padding: 12px 14px;
@@ -1487,27 +1454,62 @@ button:disabled:not(:where([data-slot])) {
   gap: 8px;
 }
 
-.composer-toolbar-left,
-.composer-toolbar-right {
+.composer-toolbar-left {
   display: flex;
   align-items: center;
   gap: 6px;
 }
 
-/* At phone width a long model name gives way, not the send button. */
-.composer-toolbar-left,
-.composer-toolbar-right > .sg-btn {
-  flex-shrink: 0;
+/* Left to right: the run setup, the hint in the room between, the send button. At phone width
+   the hint is gone and the setup's buttons keep their text; the send button never shrinks. */
+.composer-toolbar {
+  container-type: inline-size;
 }
-.composer-toolbar-right,
-.run-setup,
-.model-anchor,
-.model-anchor .run-seg {
+.composer-toolbar-left {
   min-width: 0;
 }
-.model-anchor .run-seg > span:not(.run-seg-label) {
+.composer-actions {
+  margin-left: auto;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+.composer-send {
+  width: 32px;
+  padding: 0;
+  border-radius: 50%;
+}
+.send-glyph {
+  color: inherit;
+}
+/* The stop button's square, drawn: one icon fewer in the first load. */
+.stop-glyph {
+  width: 11px;
+  height: 11px;
+  border-radius: 2px;
+  background: currentColor;
+}
+.composer-hint {
+  min-width: 0;
   overflow: hidden;
+  white-space: nowrap;
   text-overflow: ellipsis;
+}
+@container (width < 600px) {
+  .composer-hint {
+    display: none;
+  }
+}
+/* 320px (WCAG's reflow): the shield goes, the mode's name says it; the model's name stays whole. */
+@container (width < 300px) {
+  .mode-anchor .run-seg > svg {
+    display: none;
+  }
+  .composer-toolbar .run-seg {
+    gap: 4px;
+    padding: 0 6px;
+  }
 }
 
 .composer-hint {
@@ -1612,26 +1614,67 @@ button:disabled:not(:where([data-slot])) {
   white-space: nowrap;
 }
 
-/* Effort Popover */
-/* Model + effort joined control */
+/* The run setup: the model with its effort, then the approval mode, each its own button. */
 .run-setup {
   display: inline-flex;
   align-items: stretch;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.model-anchor,
+.mode-anchor {
+  position: relative;
+  display: flex;
   min-height: 32px;
   border-radius: var(--radius-control);
   background: var(--glass-control);
   border: 1px solid var(--glass-edge);
   box-shadow: inset 0 1px 0 var(--glass-control-rim);
 }
-
-.model-anchor,
-.effort-anchor {
-  position: relative;
-  display: flex;
+.mode-anchor {
+  flex-shrink: 0;
 }
 
-.effort-anchor {
-  border-left: 1px solid var(--glass-edge);
+.chev-up {
+  display: inline-flex;
+  rotate: 180deg;
+  color: var(--subtle-foreground);
+}
+.run-effort {
+  font-size: 12px;
+  color: var(--muted-foreground);
+}
+
+/* The reference's signal bars: the effort to the eye; its words are the button's label. */
+.effort-bars {
+  display: inline-flex;
+  align-items: flex-end;
+  gap: 2px;
+  height: 12px;
+}
+.effort-bars i {
+  width: 3px;
+  border-radius: 1px;
+  background: var(--glass-edge);
+}
+.effort-bars i.on {
+  background: var(--foreground);
+}
+.effort-bars i:nth-child(1) {
+  height: 5px;
+}
+.effort-bars i:nth-child(2) {
+  height: 7px;
+}
+.effort-bars i:nth-child(3) {
+  height: 9px;
+}
+.effort-bars i:nth-child(4) {
+  height: 11px;
+}
+.effort-bars i:nth-child(5) {
+  height: 12px;
 }
 
 .run-seg {
@@ -1646,15 +1689,6 @@ button:disabled:not(:where([data-slot])) {
   white-space: nowrap;
   border-radius: calc(var(--radius-control) - 1px);
   transition: background var(--t-fast) var(--ease-out);
-}
-
-.model-anchor .run-seg {
-  border-top-right-radius: 0;
-  border-bottom-right-radius: 0;
-}
-.effort-anchor .run-seg {
-  border-top-left-radius: 0;
-  border-bottom-left-radius: 0;
 }
 
 .run-seg:hover:not(:disabled),
@@ -1725,6 +1759,11 @@ button:disabled:not(:where([data-slot])) {
   background: var(--hover);
 }
 
+.model-menu-option[aria-disabled="true"] {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
 .model-menu-option.active {
   background: var(--glass-state);
   border-color: var(--glass-edge);
@@ -1757,54 +1796,98 @@ button:disabled:not(:where([data-slot])) {
   color: var(--muted-foreground);
 }
 
-.effort-popover {
+.mode-popover {
+  width: 300px;
+}
+.model-card-close:not(:focus-visible) {
   position: absolute;
-  bottom: calc(100% + 8px);
-  right: 0;
-  width: 264px;
-  padding: 6px;
-  z-index: 50;
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
 }
-
-.effort-option {
-  width: 100%;
-  padding: 8px 10px;
+.model-card-close:focus-visible {
+  align-self: flex-end;
+  padding: 4px 10px;
   border-radius: var(--radius-control);
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  text-align: left;
-  border: 1px solid transparent;
-}
-
-.effort-option:hover,
-.effort-option:focus-visible {
+  font-size: 12px;
+  color: var(--foreground);
   background: var(--hover);
 }
 
-.effort-option.active {
-  background: var(--glass-state);
-  border-color: var(--glass-edge);
+/* The effort slider: its stops are the model's levels. Base UI places the thumb and the fill. */
+.effort-slider {
+  padding: 10px 10px 6px;
+  border-top: 1px solid var(--glass-edge);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
 }
-
-.effort-option-title {
+.effort-slider-head {
+  display: flex;
+  justify-content: space-between;
+  font-size: 12px;
+  color: var(--subtle-foreground);
+}
+.effort-slider-value {
   font-size: 13px;
   font-weight: 500;
   color: var(--foreground);
 }
-
-.effort-option-note {
+.effort-slider-control {
+  min-height: 24px;
+}
+.effort-slider-track {
+  background: var(--glass-edge);
+}
+.effort-slider-ticks {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+}
+.effort-slider-ticks i {
+  width: 4px;
+  height: 4px;
+  border-radius: 50%;
+  background: var(--subtle-foreground);
+}
+.effort-slider-fill {
+  height: 100%;
+  background: var(--foreground);
+}
+.effort-slider-thumb {
+  width: 22px;
+  height: 16px;
+  background: var(--foreground);
+  box-shadow: 0 1px 4px var(--glass-shade);
+}
+.effort-slider-thumb:has(:focus-visible) {
+  outline: 2px solid var(--focus-line);
+  outline-offset: 2px;
+}
+.effort-slider-ends {
+  display: flex;
+  justify-content: space-between;
   font-size: 12px;
   color: var(--subtle-foreground);
 }
+.effort-slider-note {
+  margin: 0;
+  font-size: 12px;
+  color: var(--status-warn);
+}
 
+/* It gives way where the row is short: the buttons keep their width, a reader still hears it. */
 .effort-toast {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
   font-size: 12px;
   color: var(--status-active);
+  white-space: nowrap;
 }
 
 /* Overlays & Sheets */
@@ -2491,10 +2574,20 @@ button:disabled:not(:where([data-slot])) {
 
   .run-seg {
     min-height: 42px;
-    /* 2px each side: the model, the effort and 送出 fit 375px. */
     padding: 0 8px;
   }
-  .model-anchor .run-seg-label {
+  .composer-send {
+    width: 44px;
+  }
+  /* A thumb wide enough for a finger, and a sheet's slider with room around it. */
+  .effort-slider-control {
+    min-height: 44px;
+  }
+  .effort-slider-thumb {
+    width: 28px;
+    height: 22px;
+  }
+  .mode-anchor .run-seg-label {
     display: none;
   }
 

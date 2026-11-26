@@ -6,6 +6,14 @@ function Popover({ ...props }: PopoverPrimitive.Root.Props) {
   return <PopoverPrimitive.Root data-slot="popover" {...props} />;
 }
 
+function PopoverTrigger({ ...props }: PopoverPrimitive.Trigger.Props) {
+  return <PopoverPrimitive.Trigger data-slot="popover-trigger" {...props} />;
+}
+
+function PopoverClose({ ...props }: PopoverPrimitive.Close.Props) {
+  return <PopoverPrimitive.Close data-slot="popover-close" {...props} />;
+}
+
 function PopoverContent({
   className,
   align = "center",
@@ -21,6 +29,9 @@ function PopoverContent({
   >) {
   return (
     <PopoverPrimitive.Portal>
+      {/* Base UI's own backdrop has no z-index, so a layer with one (the open sidebar, the top
+          bar) took presses through it; this one is on the popup's layer, under the popup. */}
+      <PopoverPrimitive.Backdrop className="fixed inset-0 z-50" />
       <PopoverPrimitive.Positioner
         align={align}
         alignOffset={alignOffset}
@@ -52,4 +63,4 @@ function PopoverTitle({ className, ...props }: PopoverPrimitive.Title.Props) {
   );
 }
 
-export { Popover, PopoverContent, PopoverTitle };
+export { Popover, PopoverClose, PopoverContent, PopoverTitle, PopoverTrigger };

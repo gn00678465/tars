@@ -106,7 +106,7 @@ function shown(n: Notice, c: NoticeContext): Shown {
           c.effort === undefined || c.effort === d.effort
             ? `模型不支援原本的推理強度，已改用「${now}」`
             : `模型不支援「${effortName(c.effort)}」，已改用「${now}」`,
-        desc: "點開右下角的推理強度重選後，這個警告就會消失。",
+        desc: "點開左下角的推理強度重選後，這個警告就會消失。",
       };
     }
     case "effort_truncated":

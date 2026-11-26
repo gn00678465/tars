@@ -131,7 +131,7 @@ async function grows(width: Width, where: string) {
 async function stops(width: Width, where: string) {
   const { context, page } = await opened(width, sceneOf("回合狀態：等待核准"), "整理 NAS 備份腳本");
   const names = await page
-    .locator(`${BOX} .composer-toolbar-right > button`)
+    .locator(`${BOX} .composer-actions > button`)
     .evaluateAll((bs) => bs.map((b) => b.textContent));
   const stop = await onTop(page, `${BOX} .sg-btn-danger`);
   check(

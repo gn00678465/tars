@@ -25,6 +25,7 @@ const ours = [
   "NoticeItem.tsx",
   "Thread.tsx",
   "Composer.tsx",
+  "RunSetupMenus.tsx",
 ].map((f) => join(dir, "..", f));
 
 /**
@@ -84,7 +85,7 @@ test("usePullToRefresh.ts writes --pull-y by setProperty, once, and no other sty
  * style key check above covers. The copied components spread their caller's props on to Base UI
  * ({...props}); a style could come only from a caller, and the callers are these files.
  */
-const SPREADS = new Set(["modelSeg", "effortSeg"]);
+const SPREADS = new Set(["modelSeg", "modeSeg"]);
 
 test("our files spread into an element only what is listed", () => {
   for (const f of ours)

@@ -515,8 +515,7 @@ th[aria-sort="descending"] .md-sort-mark::after {
  */
 .sheet-panel[data-slot],
 .sidebar[data-slot],
-.model-popover[data-slot],
-.effort-popover[data-slot] {
+.model-popover[data-slot] {
   font-family: inherit;
   font-size: inherit;
   line-height: inherit;
@@ -581,34 +580,20 @@ th[aria-sort="descending"] .md-sort-mark::after {
 }
 
 /* The menus: placed by Base UI, not under their button as the prototype's were. */
-.model-popover[data-slot],
-.effort-popover[data-slot] {
+.model-popover[data-slot] {
   position: static;
 }
-.model-menu-groups {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
-.effort-options {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-}
-.model-menu-option[data-slot],
-.effort-option[data-slot] {
+.model-menu-option[data-slot] {
   /* Room for shadcn's check, which sits where the prototype's did. */
   padding-right: 34px;
   font-size: inherit;
   line-height: inherit;
   cursor: pointer;
 }
-.model-menu-option [data-slot$="indicator"],
-.effort-option [data-slot$="indicator"] {
+.model-menu-option [data-slot$="indicator"] {
   right: 10px;
 }
-.model-menu-option [data-slot$="indicator"] svg,
-.effort-option [data-slot$="indicator"] svg {
+.model-menu-option [data-slot$="indicator"] svg {
   width: 14px;
   height: 14px;
 }
