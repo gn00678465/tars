@@ -458,18 +458,23 @@ export function App({ socket, now }: { socket: Socket; now: () => number }) {
     if (at === undefined || !seqs.has(at)) loose.push(c);
     else anchored.set(at, [...(anchored.get(at) ?? []), c]);
   }
-  // From other conversations: the waiting ones, and the last three decided, so a decision made
-  // here or elsewhere stays visible until closed.
+  // From other conversations: the waiting ones, and beside them the last three decided, until
+  // closed, so a decision made here or on another device is seen in context.
   const elsewhere = state.cards.filter(
     (c) => c.approval.conv !== state.conv && !dismissed.has(c.approval.approvalId),
   );
   // The knowledge base takes the thread's place: what waits in this conversation is pinned too,
   // so no approval goes out of sight.
   const away = wikiOn ? [...elsewhere, ...here.filter((c) => c.resolved === undefined)] : elsewhere;
+  const awaiting = away.filter((c) => c.resolved === undefined);
+  // Nothing waiting, no dock: decided cards alone are not shown (owner, 2026-11-26). One being
+  // decided waits for its result, so the dock goes with that, not with the press.
   // In the order they came, decided or not: the pager's arrows go through them so.
-  const pinned = [...byDecision(elsewhere), ...away.filter((c) => c.resolved === undefined)].sort(
-    (a, b) => state.cards.indexOf(a) - state.cards.indexOf(b),
-  );
+  const pinned = awaiting.length
+    ? [...byDecision(elsewhere), ...awaiting].sort(
+        (a, b) => state.cards.indexOf(a) - state.cards.indexOf(b),
+      )
+    : [];
   const paged = pinned.length > 1;
   const toDecide = (c: (typeof state.cards)[number]) =>
     c.resolved === undefined && c.deciding === undefined && c.acked !== true;
