@@ -29,6 +29,9 @@ function PopoverContent({
   >) {
   return (
     <PopoverPrimitive.Portal>
+      {/* Base UI's own backdrop has no z-index, so a layer with one (the open sidebar, the top
+          bar) took presses through it; this one is on the popup's layer, under the popup. */}
+      <PopoverPrimitive.Backdrop className="fixed inset-0 z-50" />
       <PopoverPrimitive.Positioner
         align={align}
         alignOffset={alignOffset}

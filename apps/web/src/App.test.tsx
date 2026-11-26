@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { PROTOCOL_VERSION, parseClient, skillInvocationText } from "@tars/protocol";
 import { act } from "react";
-import { afterEach, describe, expect, test, vi } from "vite-plus/test";
+import { afterEach, beforeAll, describe, expect, test, vi } from "vite-plus/test";
 import { App } from "./App.tsx";
 import { button, buttons, render } from "./render.ts";
 import { shortTime } from "./components/time.ts";
@@ -19,6 +19,12 @@ import { DAMPING, REST_PX } from "./usePullToRefresh.ts";
 
 /** A finger's way that moves the page past the rest. */
 const PULL_PX = REST_PX / DAMPING;
+
+// The composer's menus come by import() (RunSetup.tsx), fetched once the page is up; here before
+// any test, so a menu opened at once has them, as it does in a page that has been up a moment.
+beforeAll(async () => {
+  await import("./components/RunSetupMenus.tsx");
+});
 
 afterEach(() => {
   document.body.innerHTML = "";

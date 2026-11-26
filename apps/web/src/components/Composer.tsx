@@ -270,7 +270,7 @@ export function Composer(props: {
                 type="button"
                 onClick={props.onAbort}
               >
-                <Icon name="stop" size={14} />
+                <span className="stop-glyph" aria-hidden="true" />
                 <span className="sr-only">停止</span>
               </button>
             ) : (
@@ -279,7 +279,10 @@ export function Composer(props: {
                 type="submit"
                 disabled={off || props.busy !== undefined || text.trim() === ""}
               >
-                <Icon name="send" size={18} />
+                {/* The chevron the menus use, turned up: one icon fewer in the first load. */}
+                <span className="chev-up send-glyph">
+                  <Icon name="chevron" size={18} />
+                </span>
                 <span className="sr-only">送出</span>
               </button>
             )}

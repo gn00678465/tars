@@ -1,5 +1,5 @@
 import type { WireModel } from "@tars/protocol";
-import { type RefObject, useState } from "react";
+import { type RefObject, Suspense, useState } from "react";
 import { reasonText } from "../reasons.ts";
 import { Panel } from "./Panel.tsx";
 import { type EffortControl, EffortSlider } from "./RunSetup.tsx";
@@ -157,7 +157,9 @@ export function ModelSheet(props: {
         ))
       )}
       {props.effort === undefined || props.effort.control.levels.length === 0 ? null : (
-        <EffortSlider effort={props.effort.control} title={`推理強度（${props.effort.label}）`} />
+        <Suspense fallback={null}>
+          <EffortSlider effort={props.effort.control} title={`推理強度（${props.effort.label}）`} />
+        </Suspense>
       )}
       {fork && chosen?.window !== undefined ? (
         <div className="task-notice warn">

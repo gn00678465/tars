@@ -2,13 +2,19 @@
 // M5 story 3: the page's Auto/Manual approval mode. The local end holds it and says it in status;
 // the page switches it from one menu, right of the model in the composer's toolbar.
 import { act } from "react";
-import { afterEach, expect, test } from "vite-plus/test";
+import { afterEach, beforeAll, expect, test } from "vite-plus/test";
 import { App } from "./App.tsx";
-import { MODES } from "./components/RunSetup.tsx";
+import { MODES } from "./components/RunSetupMenus.tsx";
 import { render } from "./render.ts";
 import { frame, server, socketHarness } from "./testing.ts";
 
 const media = window.matchMedia;
+// The composer's menus come by import() (RunSetup.tsx), fetched once the page is up; here before
+// any test, so a menu opened at once has them, as it does in a page that has been up a moment.
+beforeAll(async () => {
+  await import("./components/RunSetupMenus.tsx");
+});
+
 afterEach(() => {
   document.body.innerHTML = "";
   window.matchMedia = media;

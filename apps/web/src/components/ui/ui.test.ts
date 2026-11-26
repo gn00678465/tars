@@ -25,6 +25,7 @@ const ours = [
   "NoticeItem.tsx",
   "Thread.tsx",
   "Composer.tsx",
+  "RunSetupMenus.tsx",
 ].map((f) => join(dir, "..", f));
 
 /**

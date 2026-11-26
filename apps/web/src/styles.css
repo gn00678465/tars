@@ -1304,6 +1304,16 @@ button:disabled:not(:where([data-slot])) {
   padding: 0;
   border-radius: 50%;
 }
+.send-glyph {
+  color: inherit;
+}
+/* The stop button's square, drawn: one icon fewer in the first load. */
+.stop-glyph {
+  width: 11px;
+  height: 11px;
+  border-radius: 2px;
+  background: currentColor;
+}
 .composer-hint {
   min-width: 0;
   overflow: hidden;

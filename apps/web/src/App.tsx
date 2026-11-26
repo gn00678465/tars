@@ -1,4 +1,12 @@
-import { useCallback, useEffect, useLayoutEffect, useReducer, useRef, useState } from "react";
+import {
+  Suspense,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useReducer,
+  useRef,
+  useState,
+} from "react";
 import { ApprovalCard, announceText } from "./components/ApprovalCard.tsx";
 import { ArchiveToast } from "./components/ArchiveToast.tsx";
 import { Composer } from "./components/Composer.tsx";
@@ -1119,10 +1127,13 @@ export function App({ socket, now }: { socket: Socket; now: () => number }) {
             }}
           />
         ) : null}
-        {phone && mode !== undefined && modeOpen ? <ModeSheet mode={mode} /> : null}
-        {phone && effort !== undefined && effortOpen && levels.length > 0 ? (
-          <EffortSheet effort={effort} modelLabel={target?.label ?? nextLabel} />
-        ) : null}
+        {/* Fetched once the page is up (RunSetup): out of the first load, there when opened. */}
+        <Suspense fallback={null}>
+          {phone && mode !== undefined && modeOpen ? <ModeSheet mode={mode} /> : null}
+          {phone && effort !== undefined && effortOpen && levels.length > 0 ? (
+            <EffortSheet effort={effort} modelLabel={target?.label ?? nextLabel} />
+          ) : null}
+        </Suspense>
         {!modelSheet || models === undefined ? null : (
           <ModelSheet
             models={models}

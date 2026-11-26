@@ -1,6 +1,5 @@
 import {
   Archive,
-  ArrowUp,
   Check,
   ChevronDown,
   ChevronLeft,
@@ -13,7 +12,6 @@ import {
   PanelLeft,
   Plus,
   Shield,
-  Square,
   X,
 } from "lucide-react";
 
@@ -35,8 +33,6 @@ const ICONS = {
   menu: Menu,
   sidebar: PanelLeft,
   layers: Layers,
-  send: ArrowUp,
-  stop: Square,
 } as const satisfies Record<string, LucideIcon>;
 
 export function Icon({ name, size = 14 }: { name: keyof typeof ICONS; size?: number }) {
