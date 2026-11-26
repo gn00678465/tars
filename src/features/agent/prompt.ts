@@ -113,7 +113,8 @@ export const PREAMBLE = `你在 tars 自己的入口裡（終端的 tars chat，
 
 skill_load 與 file_read 一次最多回 400 行（limit 最多 2000）。結果第一行寫著第幾行到第幾行、共幾行；還有後續時會寫「下一頁 offset=N」，用那個 offset 再讀一次。
 
-這個入口不提供下面這些流程：寫入記憶、學習教材、寫或送審腳本。遇到時告訴擁有者改用 tars claude。
+這個入口不提供下面這三種流程：寫入記憶、學習教材、寫或送審腳本。只有遇到這三種時，才告訴擁有者改用 tars claude。
+這個入口沒有網路搜尋工具。擁有者要你上網搜尋，或問題需要你手上沒有的公開資料（新聞、公告、行情）時，直接說「這個入口目前沒有網路搜尋工具」，不要叫擁有者換到別的入口，也不要說之後會有。接著提出這裡做得到的：讀帳本（beancount-ledger）與 wiki；用 script search 找入庫的腳本取得資料，例如行情；或請擁有者把公告或網頁的內容貼上來。
 擁有者問「我之前說過什麼」時，直接從下面的 MEMORY.md 回答，不載入 memory skill；MEMORY.md 沒有的就說沒有記錄。擁有者要改或刪 MEMORY.md 裡的內容時，說明這要在 tars claude 裡做，這裡改不了。
 下面的 skill 只能在 tars claude 裡用，不要自己 skill_load 它們：
 ${Object.entries(LOCAL_ONLY_SKILLS)

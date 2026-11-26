@@ -159,6 +159,19 @@ describe("PREAMBLE", () => {
     expect(PREAMBLE).not.toContain("要本機的帳本");
   });
 
+  test("no web search: said plainly, with what can be done here, never sent to tars claude", () => {
+    const line = PREAMBLE.split("\n").find((l) => l.includes("網路搜尋")) ?? "";
+    expect(line).toContain("直接說「這個入口目前沒有網路搜尋工具」");
+    for (const instead of ["beancount-ledger", "wiki", "script search", "貼上來"])
+      expect(line).toContain(instead);
+    expect(line).not.toContain("tars claude");
+    expect(line).toContain("不要叫擁有者換到別的入口");
+    // tars claude is named only for the three flows, memory changes and the local-only skills.
+    const sentence = PREAMBLE.split("\n").find((l) => l.startsWith("這個入口不提供")) ?? "";
+    expect(sentence).toContain("只有遇到這三種時，才告訴擁有者改用 tars claude");
+    expect(PREAMBLE.split("\n").filter((l) => l.includes("改用 tars claude"))).toEqual([sentence]);
+  });
+
   test("「我之前說過什麼」is answered from MEMORY.md here; changing memory is said to need tars claude", () => {
     const line = PREAMBLE.split("\n").find((l) => l.includes("我之前說過什麼")) ?? "";
     expect(line).toContain("直接從下面的 MEMORY.md 回答，不載入 memory skill");
