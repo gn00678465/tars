@@ -1,4 +1,4 @@
-import type { WireItem } from "@tars/protocol";
+import { shownUserText, type WireItem } from "@tars/protocol";
 import { Fragment, type ReactNode, useRef, useState } from "react";
 import type { State } from "../state.ts";
 import { Icon } from "./Icon.tsx";
@@ -673,7 +673,7 @@ export function Thread(props: {
                   <MessageContent>
                     <Bubble align="end" variant="muted" className="msg-user-bubble">
                       <BubbleContent className="msg-user">
-                        {g.user.text}
+                        {shownUserText(g.user.text)}
                         {cut(g.user.truncated)}
                       </BubbleContent>
                     </Bubble>

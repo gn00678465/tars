@@ -1,5 +1,6 @@
 import type { Database } from "bun:sqlite";
 import { describe, expect, test } from "bun:test";
+import { skillInvocationText } from "@tars/protocol";
 import { TarsError } from "../../../src/core/exit.ts";
 import { insertReserved, recordEnd } from "../../../src/features/agent/ledger.ts";
 import {
@@ -66,6 +67,21 @@ describe("createConversation", () => {
     const text = "一二三四五六七八九十".repeat(4);
     const { convId } = seedTurn(db, { text });
     expect(getConversation(db, convId).title).toBe("一二三四五六七八九十".repeat(3));
+  });
+
+  test("a skill's message is titled as typed; a look-alike sentence as it is", async () => {
+    const { db } = await agentDb();
+    const skill = seedTurn(db, {
+      text: skillInvocationText("beancount-ledger", "前一次認購永豐金控的成本是多少啊"),
+    });
+    expect(getConversation(db, skill.convId).title).toBe(
+      "/beancount-ledger 前一次認購永豐金控的成本",
+    );
+    const alone = seedTurn(db, { text: skillInvocationText("beancount-ledger", "") });
+    expect(getConversation(db, alone.convId).title).toBe("/beancount-ledger");
+    const typed = "請用 skill「x」處理下面的內容。先用 skill_load 讀它。\n成本";
+    const other = seedTurn(db, { text: typed });
+    expect(getConversation(db, other.convId).title).toBe([...typed].slice(0, 30).join(""));
   });
 });
 

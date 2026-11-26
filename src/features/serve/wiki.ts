@@ -21,6 +21,7 @@ import {
   type WikiPage,
   type WikiSearch,
   type WikiSource,
+  shownUserText,
   type WikiStatus,
 } from "@tars/protocol";
 import { TarsError } from "../../core/exit.ts";
@@ -330,7 +331,9 @@ function source(
     convTitle: cut(title, WIKI_CONV_TITLE),
     turnNo: no,
     at: turn.startedAt,
-    owner: side(parts.owner),
+    // As the owner typed it: a skill's instruction to the model is not theirs (sync's quotes
+    // still check against the whole text).
+    owner: side(shownUserText(parts.owner)),
     assistant: side(parts.assistant.join("\n")),
     quotes,
     ...(deleted ? { deleted: true } : {}),

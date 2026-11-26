@@ -1,4 +1,5 @@
 import type { Database } from "bun:sqlite";
+import { shownUserText } from "@tars/protocol";
 import { TarsError } from "../../core/exit.ts";
 import type { Provider } from "../../core/secrets.ts";
 import type {
@@ -387,7 +388,8 @@ export function createConversation(
      VALUES (?, ?, ?, ?, ?, ?, ?${parent.length > 0 ? ", ?" : ""})`,
     [
       c.id,
-      [...c.text.trim()].slice(0, TITLE_CHARS).join(""),
+      // A skill's message is titled as the owner typed it, not by its instruction to the model.
+      [...shownUserText(c.text).trim()].slice(0, TITLE_CHARS).join(""),
       c.provider,
       c.model,
       c.effort,

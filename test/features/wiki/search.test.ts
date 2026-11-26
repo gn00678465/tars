@@ -1,5 +1,6 @@
 import type { Database } from "bun:sqlite";
 import { afterEach, describe, expect, test } from "bun:test";
+import { skillInvocationText } from "@tars/protocol";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { adapterFor } from "../../../src/features/agent/provider.ts";
@@ -231,6 +232,15 @@ describe("searchWiki", () => {
     const ranged = search(w, { query: "颱風", since: day, limit: 50 });
     expect(ranged.records.results[0]?.turn).toBe(late.turnId);
     expect(ranged.records.results.length).toBe(50);
+  });
+
+  test("a skill's turn: the owner's snippet as typed, not the instruction to the model", async () => {
+    const { turn, index, search } = await world();
+    turn({ owner: skillInvocationText("beancount-ledger", "永豐金控的成本") });
+    const w = await index();
+    expect(search(w, { query: "永豐金控" }).records.results[0]?.snippet).toBe(
+      "/beancount-ledger 永豐金控的成本",
+    );
   });
 
   test("TSMC, tsmc and the full-width form are one term", () => {

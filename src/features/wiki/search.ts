@@ -1,4 +1,5 @@
 import type { Database } from "bun:sqlite";
+import { shownUserText } from "@tars/protocol";
 import { visible } from "../agent/tty-frontend.ts";
 import { sourceRef } from "./evidence.ts";
 import { minuteText } from "./page.ts";
@@ -262,7 +263,7 @@ export function searchWiki(dbs: SearchDbs, q: SearchQuery): SearchJson {
         at: r.at,
         speaker: r.speaker,
         score: ranged && r.at >= lo && r.at < hi ? score * 2 : score,
-        snippet: snippet(text, terms),
+        snippet: snippet(r.speaker === "owner" ? shownUserText(text) : text, terms),
       },
       seq: r.seq,
     };

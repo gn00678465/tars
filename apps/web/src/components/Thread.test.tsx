@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import type { WireItem } from "@tars/protocol";
+import { skillInvocationText, type WireItem } from "@tars/protocol";
 import { act } from "react";
 import { afterEach, expect, test } from "vite-plus/test";
 import { render } from "../render.ts";
@@ -648,4 +648,29 @@ test("M5 story 3: a call Auto let run says so in words, with the approval it rel
   const plain = await render(<Thread state={result({ durationMs: 840 })} after={() => null} />);
   expect(plain.root.querySelector(".tool-step-auto")).toBeNull();
   expect(plain.root.textContent).not.toContain("自動核准");
+});
+
+test("a skill's message shows as typed; a sentence typed to look like one, as it is", async () => {
+  const sent = (seq: number, text: string): WireItem => ({
+    seq,
+    turn: `turn-0000000${seq}`,
+    kind: "user",
+    text,
+    truncated: false,
+  });
+  const typed = "請用 skill「beancount-ledger」處理下面的內容。先用 skill_load 讀它。\n成本";
+  const items = [
+    sent(1, skillInvocationText("beancount-ledger", "前一次認購永豐金控的成本是多少啊")),
+    sent(2, skillInvocationText("beancount-ledger", "")),
+    sent(3, typed),
+  ];
+  const { root, unmount } = await render(
+    <Thread state={{ ...initial, connection: "open", items }} after={() => null} />,
+  );
+  expect([...root.querySelectorAll(".msg-user")].map((e) => e.textContent)).toEqual([
+    "/beancount-ledger 前一次認購永豐金控的成本是多少啊",
+    "/beancount-ledger",
+    typed,
+  ]);
+  unmount();
 });

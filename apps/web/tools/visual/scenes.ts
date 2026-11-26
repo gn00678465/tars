@@ -9,6 +9,7 @@ import type {
   WireModel,
   WireStatus,
 } from "@tars/protocol";
+import { skillInvocationText } from "@tars/protocol";
 import form from "../../src/components/ledger-form.sample.json" with { type: "json" };
 import { LIST, PAGE, SEARCH, STATUS as WIKI } from "../../src/wiki/fixtures.ts";
 
@@ -391,7 +392,25 @@ const AUTO: WireItem[] = [
   },
 ];
 
+/** A skill's message: the model gets the instruction, the page shows what the owner typed. */
+const SKILL: WireItem[] = [
+  {
+    ...at(1, "t1"),
+    kind: "user",
+    text: skillInvocationText("beancount-ledger", "前一次認購永豐金控的成本是多少啊"),
+    truncated: false,
+  },
+  {
+    ...at(2, "t1"),
+    kind: "assistant",
+    text: "上一次認購永豐金控是 2026-10-15，成本 23,400 TWD。",
+    truncated: false,
+    state: "complete",
+  },
+];
+
 const items: Record<string, WireItem[]> = {
+  "c-skill": SKILL,
   "c-auto": AUTO,
   "c-tools": TOOLS,
   "c-form": FORM,
@@ -840,5 +859,21 @@ export const SCENES: Scene[] = [
       status: { ...STATUS, approvalMode: "auto" },
     }),
     ...both("NAS 備份正式跑"),
+  },
+  {
+    name: "使用 skill 的訊息：只顯示使用者原話",
+    relay: online,
+    answers: answers({
+      convs: [
+        conv(
+          "c-skill",
+          "/beancount-ledger 前一次認購永豐金控的成本",
+          "claude-sonnet-5-5",
+          0.1 * HOUR,
+        ),
+        ...CONVS,
+      ],
+    }),
+    ...both("/beancount-ledger 前一次認購永豐金控的成本"),
   },
 ];

@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
+import { skillInvocationText } from "@tars/protocol";
 import {
   mkdirSync,
   readdirSync,
@@ -135,6 +136,16 @@ describe("before any sync", () => {
     const src = await ask(h, "wiki.source", { ref: sourceRef(t.convId, t.turnId) });
     expect(src).toMatchObject({ found: true, owner: "說了一件事", quotes: [], turnNo: 1 });
     expect(src).not.toHaveProperty("deleted");
+  });
+
+  test("a skill's turn: the owner's side as typed, not the instruction to the model", async () => {
+    const h = await setup();
+    const t = chatTurn(h.db, {
+      owner: skillInvocationText("beancount-ledger", "成本是多少"),
+      now: h.clock.now(),
+    });
+    const src = await ask(h, "wiki.source", { ref: sourceRef(t.convId, t.turnId) });
+    expect(src).toMatchObject({ found: true, owner: "/beancount-ledger 成本是多少" });
   });
 
   test("a turn whose conversation's content was deleted says so, with empty text", async () => {
