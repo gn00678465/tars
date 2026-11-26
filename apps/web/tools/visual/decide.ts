@@ -191,17 +191,20 @@ for (const layout of LAYOUTS)
         }
         const decision = press === "approve" ? "approved" : "denied";
         const name = `${layout} ${w.name} ${press} ${run.name}`;
-        result(
-          name,
-          await sent(page),
-          [`${decision}@${FIRST}`],
-          layout === "thread" && run.gaps.some((g) => g >= 1_000),
-        );
+        const known = layout === "thread" && run.gaps.some((g) => g >= 1_000);
+        result(name, await sent(page), [`${decision}@${FIRST}`], known);
         await page.screenshot({
           path: join(shots, `${layout}-${w.name}-${press}-${run.name}.png`),
         });
         // 1000 ms after the last press, the second card's own press is sent. A second card already
-        // decided by then has no button to press: that run has failed above.
+        // decided by then has no button to press: that run has failed above. Not after a known
+        // run: whether its late press took the second card follows the browser's real-time
+        // scrolling, not the fake clock, so the check would come and go between runs.
+        if (known) {
+          for (const p of [...problems, ...(await violations(page))]) bad.push(`${name}: ${p}`);
+          await context.close();
+          continue;
+        }
         await page.clock.runFor(1_000);
         await second(page, layout);
         if (await button(page, layout, 1, press).isEnabled()) {
