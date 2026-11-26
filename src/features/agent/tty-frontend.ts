@@ -74,6 +74,7 @@ export function approvalCard(a: ApprovalRecord): string {
   return [
     "── 需要你核准 ──",
     line(`腳本：${f.script}（版本 ${f.version}）`),
+    ...(f.actionText === undefined ? [] : [line(`本次動作：${f.actionText}`)]),
     line(`用途：${f.summary}`),
     line(`影響：${f.effects}`),
     line(`連線：${f.domains.length === 0 ? "（無）" : f.domains.join(", ")}`),

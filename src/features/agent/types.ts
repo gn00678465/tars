@@ -330,6 +330,11 @@ export interface ApprovalFields {
   readonly script: string;
   readonly version: string;
   readonly summary: string;
+  /**
+   * This call in the words of the script's [tool.tars.cards] line, with the values from argv.
+   * Absent when the subcommand has no line, and on approvals written before the field.
+   */
+  readonly actionText?: string;
   readonly effects: string;
   readonly domains: readonly string[];
   readonly secret: string | null;

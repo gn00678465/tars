@@ -426,6 +426,44 @@ const LISTED: WireItem[] = [
   },
 ];
 
+/** M5: a call whose script words its card ([tool.tars.cards]), with argv's values. */
+export const ACTION_TEXT = "記帳：午餐 128 元（Assets:TW:Cash → Expenses:Food:Lunch）";
+const ADD_ARGV = [
+  "script",
+  "run",
+  "fava-ledger",
+  "--",
+  "add",
+  "--narration",
+  "午餐",
+  "--amount",
+  "128",
+  "--source",
+  "Assets:TW:Cash",
+  "--target",
+  "Expenses:Food:Lunch",
+];
+const ADD: WireItem[] = [
+  { ...at(1, "t1"), kind: "user", text: "記一筆午餐 128 元，現金付", truncated: false },
+  {
+    ...at(2, "t1"),
+    kind: "tool_call",
+    callId: "call-1",
+    name: "tars",
+    input: JSON.stringify({ argv: ADD_ARGV }),
+    truncated: false,
+  },
+];
+const addApproval: WireApproval = {
+  ...approval("c-add", "call-1"),
+  script: "fava-ledger",
+  version: "7",
+  summary: "在 beancount fava 新增待核准交易、用 BQL 查詢、讀某一天的花費",
+  actionText: ACTION_TEXT,
+  domains: ["fava.example.com"],
+  secret: "ledger",
+  argv: [...ADD_ARGV.slice(0, 3), "--expect-version", "7", "--timeout", "30", ...ADD_ARGV.slice(3)],
+};
 /** A skill's message: the model gets the instruction, the page shows what the owner typed. */
 const SKILL: WireItem[] = [
   {
@@ -447,6 +485,7 @@ const items: Record<string, WireItem[]> = {
   "c-skill": SKILL,
   "c-auto": AUTO,
   "c-listed": LISTED,
+  "c-add": ADD,
   "c-tools": TOOLS,
   "c-form": FORM,
   "c-backup": BACKUP,
@@ -919,5 +958,16 @@ export const SCENES: Scene[] = [
       status: { ...STATUS, approvalMode: "auto" },
     }),
     ...both("帳本餘額"),
+  },
+  {
+    name: "核准卡：本次動作（腳本句型＋這次的參數）",
+    relay: online,
+    pushes: [{ kind: "approval.request", conv: "c-add", p: { approval: addApproval } }],
+    answers: answers({
+      convs: [conv("c-add", "記帳午餐", "claude-sonnet-5-5", 0.1 * HOUR), ...CONVS],
+      status: { ...STATUS, pendingApprovals: 1 },
+      running: { conv: "c-add", phase: "waiting_approval" },
+    }),
+    ...both("記帳午餐"),
   },
 ];

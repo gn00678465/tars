@@ -29,7 +29,7 @@ export function announceText(
   const where =
     a.domains.length === 0 ? "不連線" : `連線${hosts.startsWith("任意主機") ? "" : " "}${hosts}`;
   const action = a.action === "run_script" ? "執行腳本" : a.action;
-  const what = `${action} ${a.script}，影響${EFFECTS[a.effects] ?? a.effects}，${where}`;
+  const what = `${a.actionText === undefined ? "" : `${seen(a.actionText)}：`}${action} ${a.script}，影響${EFFECTS[a.effects] ?? a.effects}，${where}`;
   if (paged !== undefined)
     return `另有一張待核准（第 ${paged.at} 張，共 ${paged.of} 張）：${what}。按${paged.way}一張查看。`;
   return `需要核准：${what}。預設焦點在拒絕按鈕。`;
@@ -185,9 +185,10 @@ export function ApprovalCard(props: {
   const status = resolved === undefined ? label : resolvedText(resolved, label);
   const risk = riskOf(a);
   const action = a.action === "run_script" ? "執行腳本" : a.action;
-  // M5 story 4: the script's own summary, fixed when it went in, never the model's words; none,
-  // the action's name instead of a made-up question.
-  const title = a.summary.trim() === "" ? `${action} ${a.script}` : seen(a.summary);
+  // M5 story 4: the script's own words, fixed when it went in, never the model's: its card line
+  // for this call (values from the argv that runs), else its summary, else the action's name.
+  const words = a.actionText ?? a.summary.trim();
+  const title = words === "" ? `${action} ${a.script}` : seen(words);
   // Which card 細節 is open for: kept while this card re-renders (countdown, ack), closed again
   // when the pager shows another card in this place.
   const [openFor, setOpenFor] = useState<string | undefined>(undefined);
@@ -255,7 +256,11 @@ export function ApprovalCard(props: {
           <span className="sr-only">{`${action}：`}</span>
           {/* Whose words the title is: the script's, fixed when it went in. A summary that reads
               like a verdict (低風險、只讀) is then not taken for the card's own badge. */}
-          {a.summary.trim() === "" ? null : <span className="approval-title-label">腳本說明</span>}
+          {words === "" ? null : (
+            <span className="approval-title-label">
+              {a.actionText === undefined ? "腳本說明" : "本次動作"}
+            </span>
+          )}
           <span className="approval-title">{title}</span>
           <span className="approval-subtitle mono">{`${a.script} @ ${a.version}`}</span>
         </div>

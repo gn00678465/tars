@@ -73,6 +73,9 @@ export function renderDossier(dossier: Dossier, now: Date): string {
     `requires: ${inline(meta.dependencies.join(", ")) || "(nothing)"}`,
     "exit codes:",
     ...[...meta.exit].map(([code, meaning]) => `  ${code}  ${inline(meaning)}`),
+    // The approval card's line for each call: approving the script approves these words too.
+    Object.keys(meta.cards).length === 0 ? "card lines: (none)" : "card lines:",
+    ...Object.entries(meta.cards).map(([sub, line]) => `  ${inline(sub)}  ${inline(line)}`),
     "",
     "== gate 1 ==",
     `passed at ${visible(submission.gate1Time)} (${age(submission.gate1Time, now)})`,

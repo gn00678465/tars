@@ -10,6 +10,7 @@ import {
   type TarsPaths,
 } from "../../core/paths.ts";
 import { loadApprovedScript } from "../script/approved.ts";
+import { actionText } from "../script/cards.ts";
 import {
   CATEGORIES,
   okTerm,
@@ -277,11 +278,13 @@ async function run(rest: readonly string[], ctx: ClassifyContext): Promise<Class
     !only.host.startsWith("*.") &&
     realOut === undefined;
   if (free) return { kind: "allow", canonicalArgv, timeoutMs };
+  const doing = actionText(meta.cards, args);
   const fields = {
     action: "run_script",
     script: script.name,
     version: script.version,
     summary: meta.summary,
+    ...(doing === undefined ? {} : { actionText: doing }),
     effects: meta.effects,
     domains: meta.domains.map(domainText),
     secret: meta.secret ?? null,
