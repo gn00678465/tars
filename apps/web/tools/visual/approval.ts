@@ -168,12 +168,16 @@ async function focusAndLook(width: Width, where: string) {
   const focused = await page.evaluate(() => {
     const a = document.activeElement;
     const card = a?.closest(".approval-card");
-    const buttons = card === null || card === undefined ? [] : [...card.querySelectorAll("button")];
+    // Among the two that decide: 細節 comes before them and only opens.
+    const buttons =
+      card === null || card === undefined
+        ? []
+        : [...card.querySelectorAll(".approval-actions button")];
     return { text: a?.textContent ?? "", index: buttons.indexOf(a as HTMLButtonElement) };
   });
   check(
     focused.text === "拒絕（預設）" && focused.index === 0,
-    `${where} 卡出現後焦點在「${focused.text}」（卡上第 ${focused.index + 1} 顆），不是核准`,
+    `${where} 卡出現後焦點在「${focused.text}」（決定鈕第 ${focused.index + 1} 顆），不是核准`,
   );
   // Tab from there: approve next, then out of the card; Shift+Tab back to deny.
   const tabs: string[] = [];
@@ -194,7 +198,7 @@ async function focusAndLook(width: Width, where: string) {
     `${where} Tab 順序：拒絕 → ${tabs.join(" → ")}；Shift+Tab 兩次回到「${back}」`,
   );
   // No single key decides: the keys pressed on the page, with the focus on the card's text.
-  await page.locator(`${CARD} .approval-grid`).first().click();
+  await page.locator(`${CARD} .approval-summary`).first().click();
   for (const key of ["y", "n", "a", "d", "Enter", " "]) await page.keyboard.press(key);
   const keyed = await decisions(page);
   check(
@@ -311,13 +315,15 @@ async function resolved(width: Width, where: string) {
     const card = (s: string) =>
       page.evaluate((name) => {
         const c = [...document.querySelectorAll(".approval-card")].find((e) =>
-          e.querySelector(".approval-grid dd")?.textContent?.startsWith(`${name} @`),
+          e.querySelector(".approval-subtitle")?.textContent?.startsWith(`${name} @`),
         );
         return c === undefined
           ? null
           : {
               tag: c.querySelector(".approval-head .sg-tag")?.textContent ?? "",
-              buttons: c.querySelectorAll("button").length,
+              // The two that decide; 細節 only opens. Decided, no button of any kind is left.
+              buttons: c.querySelectorAll(".approval-actions button").length,
+              all: c.querySelectorAll("button").length,
             };
       }, s);
     const waiting = await card(script);
@@ -332,8 +338,8 @@ async function resolved(width: Width, where: string) {
     });
     await page.waitForTimeout(150);
     const done = await card(script);
-    ok &&= waiting?.buttons === 2 && done?.buttons === 0;
-    seen.push(`「${done?.tag}」${waiting?.buttons}→${done?.buttons} 顆鈕`);
+    ok &&= waiting?.buttons === 2 && done?.all === 0;
+    seen.push(`「${done?.tag}」${waiting?.buttons}→${done?.all} 顆鈕`);
   }
   check(ok, `${where} 四種已決定的卡（等待時 → 決定後）：${seen.join("、")}`);
   await violations(page, where);
@@ -439,9 +445,70 @@ async function looks(width: Width, where: string) {
   await context.close();
 }
 
+/**
+ * 細節 closed: the summary says effect and hosts in sight, the argv shows, the grid does not.
+ * Opening and closing it moves neither deciding button: a press aimed at one lands on it.
+ */
+async function details(width: Width, where: string) {
+  const { context, page } = await opened(width);
+  const rects = () =>
+    page.evaluate(
+      (sel) => {
+        const r = (s: string) => {
+          const b = document.querySelector(s)?.getBoundingClientRect();
+          return b === undefined ? null : [b.left, b.top, b.width, b.height].map(Math.round);
+        };
+        return [r(sel.deny), r(sel.approve)];
+      },
+      { deny: DENY, approve: APPROVE },
+    );
+  const summary = page.locator(`${CARD} .approval-summary`).first();
+  const text = (await summary.isVisible()) ? ((await summary.textContent()) ?? "") : "";
+  const argv = await page.locator(`${CARD} ol.argv`).first().isVisible();
+  const grid = await page.locator(`${CARD} .approval-grid`).first().isVisible();
+  check(
+    text.includes("影響") && text.includes("連線") && text.includes("金鑰") && argv && !grid,
+    `${where} 細節收合時：摘要看得到「${text}」，argv 看得到 ${argv}，屬性格子看得到 ${grid}`,
+  );
+  const toggle = page.locator(`${CARD} .approval-details-toggle`).first();
+  /** Presses 細節 where it is; then, is that point on a deciding button? */
+  const press = async () => {
+    const t = await toggle.boundingBox();
+    const at = { x: (t?.x ?? 0) + (t?.width ?? 0) / 2, y: (t?.y ?? 0) + (t?.height ?? 0) / 2 };
+    await page.mouse.click(at.x, at.y);
+    await page.waitForTimeout(200);
+    const r = await rects();
+    const under = r.some(
+      (b) =>
+        b !== null && at.x >= b[0] && at.x <= b[0] + b[2] && at.y >= b[1] && at.y <= b[1] + b[3],
+    );
+    return { r, under };
+  };
+  const before = await rects();
+  const opened_ = await press();
+  const shown = await page.locator(`${CARD} .approval-grid`).first().isVisible();
+  const closed = await press();
+  const trail = `${JSON.stringify(before)} → ${JSON.stringify(opened_.r)} → ${JSON.stringify(closed.r)}`;
+  check(
+    !opened_.under && !closed.under && shown && before.every((r) => r !== null),
+    `${where} 開關細節後，按下細節的那一點不在拒絕或核准上：${trail}；展開後屬性格子看得到 ${shown}`,
+  );
+  // A thread that follows its end keeps the buttons where they were (the desktop scene does).
+  if (width === "desktop")
+    check(
+      JSON.stringify(before) === JSON.stringify(opened_.r) &&
+        JSON.stringify(before) === JSON.stringify(closed.r),
+      `${where} 展開與收合細節，拒絕與核准的位置不變：${trail}`,
+    );
+  const sent = await decisions(page);
+  check(sent.length === 0, `${where} 開關細節沒有送出決定：${JSON.stringify(sent)}`);
+  await violations(page, where);
+  await context.close();
+}
+
 for (const width of ["desktop", "phone"] as const) {
   const where = width === "desktop" ? "桌面" : "手機";
-  for (const run of [looks, focusAndLook, offline, resolved]) {
+  for (const run of [looks, focusAndLook, offline, resolved, details]) {
     try {
       await run(width, where);
     } catch (e) {

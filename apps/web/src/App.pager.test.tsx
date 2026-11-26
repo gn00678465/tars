@@ -59,7 +59,7 @@ async function dock(...ns: number[]) {
   const cards = () => [...r.root.querySelectorAll<HTMLElement>(".pinned-approvals .approval-card")];
   /** The scripts of the cards in the dock's page. */
   const inPage = () =>
-    cards().map((c) => c.querySelector(".approval-field-val")?.textContent?.split(" @")[0]);
+    cards().map((c) => c.querySelector(".approval-subtitle")?.textContent?.split(" @")[0]);
   const button = (which: "approve" | "deny") =>
     cards()[0]?.querySelectorAll<HTMLButtonElement>(".approval-actions button")[
       which === "deny" ? 0 : 1

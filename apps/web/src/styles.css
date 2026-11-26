@@ -1060,22 +1060,166 @@ button:disabled:not(:where([data-slot])) {
 }
 
 .approval-head {
-  padding: 11px 14px;
-  border-bottom: 1px solid var(--glass-edge);
+  padding: 14px 14px 10px;
   display: flex;
-  align-items: center;
-  justify-content: space-between;
+  align-items: flex-start;
   gap: 10px;
 }
 
-.approval-head-title {
-  display: flex;
+/* The shield in a rounded square: the card's mark, as the reference draws it. */
+.approval-icon {
+  flex-shrink: 0;
+  width: 30px;
+  height: 30px;
+  border-radius: 8px;
+  display: inline-flex;
   align-items: center;
-  gap: 8px;
-  font-size: 13.5px;
+  justify-content: center;
+  background: var(--muted);
+  border: 1px solid var(--glass-edge);
+  color: var(--muted-foreground);
+}
+
+.approval-head-title {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.approval-title {
+  font-size: 14.5px;
   font-weight: 600;
+  line-height: 1.45;
   color: var(--foreground);
+  overflow-wrap: anywhere;
+}
+
+.approval-subtitle {
+  font-size: 12px;
+  color: var(--subtle-foreground);
+  overflow-wrap: anywhere;
+}
+
+.approval-head-tags {
+  flex-shrink: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 6px;
+}
+
+/* The risk badge: a dot and the level in words, never the colour alone. */
+.approval-risk {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 9px;
+  border-radius: var(--radius-pill);
+  border: 1px solid var(--glass-edge);
+  background: var(--muted);
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1.4;
+  color: var(--foreground);
+  white-space: nowrap;
+}
+
+.approval-risk.low .status-dot {
+  background: var(--status-ok);
+}
+
+.approval-risk.medium .status-dot {
+  background: var(--status-wait);
+}
+
+.approval-risk.high {
+  border-color: var(--status-error-border);
+}
+
+.approval-risk.high .status-dot {
+  background: var(--status-error);
+}
+
+.sg-tag .status-dot {
+  background: currentColor;
+}
+
+/* What the badge stands on, always shown: effect, hosts, secret. */
+.approval-summary {
+  margin: 0;
+  padding: 0 14px 12px 54px;
+  display: flex;
   flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 0;
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--muted-foreground);
+}
+
+.approval-summary-item {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.approval-summary-sep {
+  white-space: pre;
+}
+
+.approval-details {
+  padding: 0 14px 12px;
+}
+
+.approval-details-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 32px;
+  padding: 0 4px;
+  border: 0;
+  border-radius: var(--radius-control);
+  background: transparent;
+  font: inherit;
+  font-size: 12.5px;
+  color: var(--muted-foreground);
+  cursor: pointer;
+}
+
+.approval-details-toggle:hover {
+  color: var(--foreground);
+}
+
+.approval-details-toggle[aria-expanded="false"] svg {
+  rotate: -90deg;
+}
+
+.approval-details-body {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 8px 0 2px;
+}
+
+.approval-details-body .approval-purpose {
+  padding: 0;
+  border-bottom: 0;
+}
+
+/* The time left as a hairline along the card's foot; the words are in the foot. */
+.approval-progress {
+  display: block;
+  width: 100%;
+  height: 2px;
+}
+
+.approval-progress rect {
+  fill: var(--status-wait);
 }
 
 .approval-countdown {
@@ -1197,15 +1341,22 @@ button:disabled:not(:where([data-slot])) {
   padding: 12px 14px;
   border-top: 1px solid var(--glass-edge);
   display: flex;
-  flex-direction: column;
-  gap: 10px;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px 16px;
+}
+
+.approval-card.state-resolved .approval-foot {
+  border-top: 0;
+  padding-top: 0;
+  padding-left: 54px;
 }
 
 .approval-foot-meta {
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 10px;
+  gap: 4px 12px;
   flex-wrap: wrap;
 }
 
@@ -1226,6 +1377,21 @@ button:disabled:not(:where([data-slot])) {
   min-height: 40px;
   min-width: 112px;
   padding: 0 18px;
+}
+
+/* Deny as a text button, approve as the white primary (the reference); writing outside keeps
+   the warning colour it was signed off with. */
+.approval-actions .sg-btn.sg-btn-danger:not(:disabled) {
+  background: transparent;
+  border-color: transparent;
+  box-shadow: none;
+}
+
+.approval-actions .sg-btn.sg-btn-approve:not(:disabled) {
+  background: var(--foreground);
+  color: var(--background);
+  border-color: var(--foreground);
+  box-shadow: none;
 }
 
 /* Composer Dock */
@@ -2269,6 +2435,20 @@ button:disabled:not(:where([data-slot])) {
   }
 }
 
+/* Narrow (320px): the badge goes under the title. */
+@media (max-width: 360px) {
+  .approval-head {
+    flex-wrap: wrap;
+  }
+  .approval-head-tags {
+    flex-direction: row;
+    flex-wrap: wrap;
+    width: 100%;
+    padding-left: 40px;
+    align-items: center;
+  }
+}
+
 /* Mobile Breakpoint (< 768px): >=44px touch targets, backdrop-filter off for smooth scroll, stacked approval */
 @media (max-width: 767px) {
   .desktop-only {
@@ -2338,6 +2518,30 @@ button:disabled:not(:where([data-slot])) {
 
   .approval-grid {
     grid-template-columns: 1fr;
+  }
+
+  /* One item a line: no separator left dangling at a line's end. */
+  .approval-summary {
+    padding-left: 14px;
+    flex-direction: column;
+    align-items: flex-start;
+  }
+
+  .approval-summary-sep {
+    display: none;
+  }
+
+  .approval-card.state-resolved .approval-foot {
+    padding-left: 14px;
+  }
+
+  .approval-foot {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .approval-details-toggle {
+    min-height: 44px;
   }
 
   /* Stack Reject on top, generous gap, Approve below to prevent accidental right-thumb taps */

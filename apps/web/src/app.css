@@ -287,6 +287,15 @@
   border-color: var(--status-ok-border);
 }
 
+.approval-actions .sg-btn.sg-btn-approve:hover:not(:disabled):not([aria-disabled="true"]) {
+  background: color-mix(in oklch, var(--foreground) 86%, var(--background));
+  border-color: color-mix(in oklch, var(--foreground) 86%, var(--background));
+}
+
+.approval-actions .sg-btn.sg-btn-danger:hover:not(:disabled):not([aria-disabled="true"]) {
+  background: var(--status-error-bg);
+}
+
 .sg-btn.sg-btn-ghost:hover:not(:disabled):not([aria-disabled="true"]) {
   background: var(--hover);
   border-color: var(--glass-edge);

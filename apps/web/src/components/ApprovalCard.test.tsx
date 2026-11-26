@@ -29,51 +29,108 @@ const card = (over: Partial<Card> = {}): Card => ({ approval, ...over });
 const args = (root: HTMLElement) =>
   [...root.querySelectorAll("ol.argv li")].map((li) => li.textContent);
 
-test("the nine fields, as text, in the prototype's two parts, the purpose above them", async () => {
+test("the nine fields, as text: the title is the purpose, the summary and argv shown, the rest in 細節", async () => {
   const { root } = await render(
     <ApprovalCard card={card()} localNow={1_800_000_000_000} onDecide={() => undefined} />,
   );
+  expect(root.querySelector(".approval-title")?.textContent).toBe("推播一則通知");
+  expect(root.querySelector(".approval-subtitle")?.textContent).toBe("push @ v1");
   expect(root.querySelector(".approval-head-title")?.textContent).toContain("執行腳本");
   const labels = [...root.querySelectorAll("dt")].map((d) => d.textContent);
   expect(labels).toEqual([
+    "內容",
     "目的（入庫時的腳本說明）",
     "對象與版本",
     "影響範圍",
     "連線對象",
     "用到的金鑰",
-    "內容",
-    "核准編號、雜湊前 8 碼",
     "鍵盤",
+    "到期時間",
+    "核准編號、雜湊前 8 碼",
   ]);
   const values = [...root.querySelectorAll("dd")].map((d) => d.textContent);
-  expect(values[0]).toBe("推播一則通知");
-  expect(values[1]).toBe("push @ v1");
-  expect(values[2]).toBe("寫外部（高風險）");
+  expect(values[1]).toBe("推播一則通知");
+  expect(values[2]).toBe("push @ v1");
+  expect(values[3]).toBe("寫外部（高風險）");
   expect(root.querySelector(".approval-field-val .sg-tag")?.className).toBe("sg-tag warn");
-  expect(values[3]).toBe("api.example.com、任意主機（*）");
+  expect(values[4]).toBe("api.example.com、任意主機（*）");
   const hosts = root.querySelectorAll(".approval-field")[2]?.querySelectorAll("dd > span > span");
   expect([...(hosts ?? [])].map((e) => e.className)).toEqual(["mono", "sg-tag warn"]);
-  expect(values[4]).toBe("bark");
+  expect(values[5]).toBe("bark");
   expect(args(root)).toEqual(['"--text"', '"<script>alert(1)</script>"']);
-  // As the prototype: the countdown in the head, the ids with their names.
   expect(root.querySelector(".approval-countdown")?.textContent).toBe("剩餘 10:00");
-  expect(values[6]).toBe("核准 #e56800aa · sha256: 01234567");
+  expect(values[8]).toBe("核准 #e56800aa · sha256: 01234567");
+  // The ids match the notification's without opening 細節.
+  expect(shown(root.querySelector(".approval-ids"))).toBe(true);
   // The argv's markup stays text: no element was made from it.
   expect(root.querySelector("script")).toBeNull();
 });
 
-test("M5 story 4: the purpose comes right after the head, before what runs, the argv kept whole", async () => {
+/** Shown: not inside anything hidden, nor hidden from a screen reader. */
+const shown = (e: Element | null) =>
+  e !== null && e.closest("[hidden]") === null && e.closest("[aria-hidden='true']") === null;
+
+test("closed 細節: the summary line still says effect, hosts and secret, as text read whole", async () => {
   const { root } = await render(
-    <ApprovalCard card={card()} localNow={1_800_000_000_000} onDecide={() => undefined} />,
+    <ApprovalCard card={card()} localNow={undefined} onDecide={() => undefined} />,
   );
-  const article = root.querySelector("article") as HTMLElement;
-  const order = [...article.children].map((e) => e.className);
-  expect(order.slice(0, 3)).toEqual(["approval-head", "approval-purpose", "approval-section"]);
-  const purpose = root.querySelector(".approval-purpose") as HTMLElement;
-  const argv = root.querySelector("ol.argv") as HTMLElement;
-  // Before in reading order, which is what a screen reader follows.
-  expect(purpose.compareDocumentPosition(argv) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  const summary = root.querySelector(".approval-summary");
+  expect(shown(summary)).toBe(true);
+  expect(summary?.querySelector("[aria-hidden]")).toBeNull();
+  expect(summary?.textContent).toBe(
+    "影響 寫外部 · 連線 api.example.com、任意主機（*） · 金鑰 bark",
+  );
+  expect(summary?.querySelectorAll(".sg-tag.warn")).toHaveLength(2);
+  expect(shown(root.querySelector(".approval-grid"))).toBe(false);
+});
+
+test("the argv is never behind 細節: whole, in order, shown while it is closed", async () => {
+  const { root } = await render(
+    <ApprovalCard card={card()} localNow={undefined} onDecide={() => undefined} />,
+  );
+  const argv = root.querySelector("ol.argv");
+  expect(shown(argv)).toBe(true);
+  expect(argv?.closest(".approval-details")).toBeNull();
   expect(args(root)).toEqual(['"--text"', '"<script>alert(1)</script>"']);
+});
+
+test("細節 is a disclosure above the buttons: closed, its content is out of the tab order", async () => {
+  const { root } = await render(
+    <ApprovalCard card={card()} localNow={undefined} onDecide={() => undefined} />,
+  );
+  const toggle = button(root, "細節");
+  const body = document.getElementById(toggle.getAttribute("aria-controls") ?? "");
+  expect([toggle.getAttribute("aria-expanded"), body?.hidden]).toEqual(["false", true]);
+  const actions = root.querySelector(".approval-actions") as HTMLElement;
+  expect(toggle.compareDocumentPosition(actions) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  await act(async () => toggle.click());
+  expect([toggle.getAttribute("aria-expanded"), body?.hidden]).toEqual(["true", false]);
+  expect(shown(root.querySelector(".approval-grid"))).toBe(true);
+  await act(async () => toggle.click());
+  expect(body?.hidden).toBe(true);
+});
+
+test("the risk badge says its level in words, beside the dot", async () => {
+  const level = async (over: Partial<WireApproval>) => {
+    document.body.innerHTML = "";
+    const { root } = await render(
+      <ApprovalCard
+        card={card({ approval: { ...approval, ...over } })}
+        localNow={undefined}
+        onDecide={() => undefined}
+      />,
+    );
+    const badge = root.querySelector(".approval-risk");
+    return [badge?.className, badge?.textContent, shown(badge)];
+  };
+  expect(await level({})).toEqual(["approval-risk high", "高風險", true]);
+  const local = { effects: "local-write", secret: null, domains: [] };
+  expect(await level(local)).toEqual(["approval-risk medium", "中風險", true]);
+  expect(await level({ ...local, effects: "read-only" })).toEqual([
+    "approval-risk low",
+    "低風險",
+    true,
+  ]);
 });
 
 test("M5 story 4: a script's summary is untrusted text: markup stays text, the unseen shows", async () => {
@@ -89,6 +146,10 @@ test("M5 story 4: a script's summary is untrusted text: markup stays text, the u
   expect(root.querySelector(".approval-purpose-text")?.textContent).toBe(
     "<b>推播</b>\\u202e一則\\u200b通知<img src=x>",
   );
+  expect(root.querySelector(".approval-title")?.textContent).toBe(
+    "<b>推播</b>\\u202e一則\\u200b通知<img src=x>",
+  );
+  expect(root.querySelector(".approval-head b, .approval-head img")).toBeNull();
   expect(root.querySelector(".approval-purpose b, .approval-purpose img")).toBeNull();
 });
 
@@ -102,6 +163,7 @@ test("M5 story 4: no summary, no purpose line; nothing is made up", async () => 
   );
   expect(root.querySelector(".approval-purpose")).toBeNull();
   expect(root.textContent).not.toContain("目的");
+  expect(root.querySelector(".approval-title")?.textContent).toBe("執行腳本 push");
   expect(args(root)).toEqual(['"--text"', '"<script>alert(1)</script>"']);
 });
 
@@ -113,10 +175,13 @@ test("no secret and no domains read 無", async () => {
       onDecide={() => undefined}
     />,
   );
-  const values = [...root.querySelectorAll("dd")].map((d) => d.textContent);
+  const values = [...root.querySelectorAll(".approval-grid dd")].map((d) => d.textContent);
+  expect(values[2]).toBe("無");
   expect(values[3]).toBe("無");
-  expect(values[4]).toBe("無");
-  expect(values[6]).not.toContain("剩");
+  expect(root.querySelector(".approval-summary")?.textContent).toBe(
+    "影響 寫外部 · 連線 無 · 金鑰 無",
+  );
+  expect(root.textContent).not.toContain("剩");
 });
 
 const DENY = "拒絕（預設）";
@@ -127,7 +192,11 @@ test("deny has the focus, and comes first", async () => {
     <ApprovalCard card={card()} localNow={undefined} onDecide={() => undefined} />,
   );
   expect(document.activeElement).toBe(button(root, DENY));
-  expect([...root.querySelectorAll("button")].map((b) => b.textContent)).toEqual([DENY, APPROVE]);
+  expect([...root.querySelectorAll("button")].map((b) => b.textContent)).toEqual([
+    "細節",
+    DENY,
+    APPROVE,
+  ]);
 });
 
 test("a read-only script's approve button says so plainly", async () => {
@@ -615,7 +684,7 @@ test("P4: the buttons are Base UI's (data-slot), drawn by the prototype's classe
       }}
     />,
   );
-  const all = [...root.querySelectorAll<HTMLButtonElement>("button")];
+  const all = [...root.querySelectorAll<HTMLButtonElement>("button:not(.approval-details-toggle)")];
   expect(all.map((b) => [b.textContent, b.dataset["slot"], b.type])).toEqual([
     ["跳至該對話", "button", "button"],
     ["關閉", "button", "button"],

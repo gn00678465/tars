@@ -620,7 +620,8 @@ describe("the sidebar and the open conversation", () => {
     await act(async () => h.last().receive(request("conv-1")));
     await act(async () => h.last().receive(server("relay.status", { online: false })));
     const card = root.querySelector(".approval-card") as HTMLElement;
-    expect(buttons(card).every((b) => b.disabled)).toBe(true);
+    const decide = card.querySelector(".approval-actions") as HTMLElement;
+    expect(buttons(decide).map((b) => b.disabled)).toEqual([true, true]);
     expect(card.textContent).toContain("離線，無法送出決定");
     unmount();
   });
@@ -856,7 +857,7 @@ describe("the sidebar and the open conversation", () => {
         ),
       );
     const shown = [...root.querySelectorAll(".thread-scroll .approval-card")].map(
-      (c) => c.querySelector(".approval-field-val")?.textContent,
+      (c) => c.querySelector(".approval-subtitle")?.textContent,
     );
     expect(shown).toEqual(["s4 @ v1", "s5 @ v1", "s2 @ v1"]);
     unmount();
@@ -891,7 +892,7 @@ describe("the sidebar and the open conversation", () => {
     for (;;) {
       const cards = root.querySelectorAll(".composer-dock .approval-card");
       expect(cards).toHaveLength(1);
-      shown.push(cards[0]?.querySelector(".approval-field-val")?.textContent);
+      shown.push(cards[0]?.querySelector(".approval-subtitle")?.textContent);
       const next = root.querySelector<HTMLButtonElement>(".pager-next");
       if (next === null || next.getAttribute("aria-disabled") === "true") break;
       await act(async () => next.click());

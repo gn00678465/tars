@@ -1,6 +1,7 @@
-import { useEffect, useRef } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import type { WireApproval } from "@tars/protocol";
 import type { Card } from "../state.ts";
+import { riskOf, RISK_TEXT } from "./approval-risk.ts";
 import { Icon } from "./Icon.tsx";
 import { Button } from "./ui/button.tsx";
 import { clock, leftText, shortId, timeText } from "./time.ts";
@@ -93,6 +94,9 @@ function resolvedText(r: NonNullable<Card["resolved"]>, label: string): string {
   return r.here ? label : `${label}（在別處決定）`;
 }
 
+/** How long a card waits (ui_spec 5.4): the bar's whole length. */
+const WAIT_MS = 10 * 60_000;
+
 /** How long after the ack a missing result is said to be missing (the protocol cannot ask). */
 const RESULT_MS = 15_000;
 
@@ -179,8 +183,28 @@ export function ApprovalCard(props: {
           : ["active", "送出決定中…"]
       : (STATUS[resolved.state] ?? ["", resolved.state]);
   const status = resolved === undefined ? label : resolvedText(resolved, label);
-  const cls = ["approval-card"];
+  const risk = riskOf(a);
+  const action = a.action === "run_script" ? "執行腳本" : a.action;
+  // M5 story 4: the script's own summary, fixed when it went in, never the model's words; none,
+  // the action's name instead of a made-up question.
+  const title = a.summary.trim() === "" ? `${action} ${a.script}` : seen(a.summary);
+  const [open, setOpen] = useState(false);
+  const detailsId = useId();
+  const cls = ["approval-card", `risk-${risk}`];
   if (resolved !== undefined) cls.push("state-resolved");
+  const hosts =
+    a.domains.length === 0
+      ? "無"
+      : a.domains.map((d, i) => (
+          <span key={i}>
+            {i === 0 ? "" : "、"}
+            {d === "*" ? (
+              <span className="sg-tag warn">任意主機（*）</span>
+            ) : (
+              <span className="mono">{d}</span>
+            )}
+          </span>
+        ));
   return (
     <article className={cls.join(" ")} role="region" aria-label="腳本執行核准卡">
       {props.origin === undefined ? null : props.origin.paged === true ? (
@@ -223,122 +247,152 @@ export function ApprovalCard(props: {
         </div>
       )}
       <div className="approval-head">
+        <span className="approval-icon" aria-hidden="true">
+          <Icon name="shield" size={16} />
+        </span>
         <div className="approval-head-title">
-          <Icon name="shield" size={15} />
-          <span>{a.action === "run_script" ? "執行腳本" : a.action}</span>
-          <span className={`sg-tag ${tone}`}>{status}</span>
+          <span className="sr-only">{`${action}：`}</span>
+          <span className="approval-title">{title}</span>
+          <span className="approval-subtitle mono">{`${a.script} @ ${a.version}`}</span>
         </div>
-        {resolved === undefined && left !== undefined ? (
-          <span className="approval-countdown">{leftText(left)}</span>
-        ) : null}
+        <div className="approval-head-tags">
+          {/* Words and a dot: the level is never colour alone. */}
+          <span className={`approval-risk ${risk}`}>
+            <span className="status-dot" aria-hidden="true" />
+            {RISK_TEXT[risk]}
+          </span>
+          <span className={`sg-tag ${tone}`}>
+            {resolved === undefined ? null : <span className="status-dot" aria-hidden="true" />}
+            {status}
+          </span>
+        </div>
       </div>
-      {/* M5 story 4: what the action is for, before what it runs. The script's own summary,
-          fixed when it went in, never the model's words; none, no line. */}
-      {a.summary.trim() === "" ? null : (
-        <dl className="approval-purpose">
-          <dt className="approval-field-key">目的（入庫時的腳本說明）</dt>
-          <dd className="approval-purpose-text">{seen(a.summary)}</dd>
-        </dl>
-      )}
-      <div className="approval-section">
-        <div className="approval-section-label">入庫時你核可過的腳本屬性</div>
-        <dl className="approval-grid">
-          <Field k="對象與版本" mono>
-            {`${a.script} @ ${a.version}`}
-          </Field>
-          <Field k="影響範圍">
-            <span className={external ? "sg-tag warn" : "sg-tag"}>
-              {EFFECTS[a.effects] ?? a.effects}
-              {external ? "（高風險）" : ""}
+      {resolved !== undefined ? (
+        // Decided: folded to the result, what it did, and the ids the notification carried.
+        <div className="approval-foot">
+          <span className="compaction-meta">{OUTCOME[resolved.state] ?? ""}</span>
+          <span className="approval-ids">{`核准 #${shortId(a.approvalId)} · sha256: ${a.hash.slice(0, 8)}`}</span>
+        </div>
+      ) : (
+        <>
+          {/* What the badge stands on, kept out of the details: a decision is never made with
+              where it connects or what secret it uses hidden. One line of text, read whole. */}
+          <p className="approval-summary">
+            <span className="approval-summary-item">
+              影響{" "}
+              <span className={a.effects === "external-write" ? "sg-tag warn" : "sg-tag"}>
+                {EFFECTS[a.effects] ?? a.effects}
+              </span>
             </span>
-          </Field>
-          <Field k="連線對象">
-            {a.domains.length === 0
-              ? "無"
-              : a.domains.map((d, i) => (
-                  <span key={i}>
-                    {i === 0 ? "" : "、"}
-                    {d === "*" ? (
-                      <span className="sg-tag warn">任意主機（*）</span>
-                    ) : (
-                      <span className="mono">{d}</span>
-                    )}
-                  </span>
-                ))}
-          </Field>
-          <Field k="用到的金鑰" mono>
-            {a.secret ?? "無"}
-          </Field>
-        </dl>
-      </div>
-      <div className="approval-section">
-        <div className="approval-section-label">這次 TARS 要帶的參數（純文字原樣顯示）</div>
-        <dl>
-          <dt className="sr-only">內容</dt>
-          <dd className="approval-argv-wrap">
-            {/* Safari drops a list's role when its markers are off (app.css draws the numbers). */}
-            <ol className="argv approval-argv" role="list">
-              {a.argv.map((arg, i) => (
-                <li key={i}>
-                  <code>{argText(arg)}</code>
-                </li>
-              ))}
-            </ol>
-          </dd>
-        </dl>
-      </div>
-      <div className="approval-foot">
-        <dl className="approval-foot-meta">
-          {/* The countdown is in the head, as the prototype; without the page's clock there is
-              none, so the time it expires is said here instead. Decided, neither: a countdown
-              would read as still waiting. */}
-          {resolved === undefined && left === undefined ? (
-            <>
-              <dt className="sr-only">到期時間</dt>
-              <dd className="compaction-meta">{`到期 ${timeText(a.expiresAt)}`}</dd>
-            </>
-          ) : null}
-          <dt className="sr-only">核准編號、雜湊前 8 碼</dt>
-          <dd className="approval-ids">{`核准 #${shortId(a.approvalId)} · sha256: ${a.hash.slice(0, 8)}`}</dd>
-          {resolved === undefined ? (
-            <>
-              <dt className="sr-only">鍵盤</dt>
-              <dd className="compaction-meta">無單鍵快捷鍵 · 預設焦點在拒絕</dd>
-            </>
-          ) : null}
-        </dl>
-        {resolved === undefined ? (
-          <div className="approval-actions">
-            {/* Deny comes first and has the focus; there are no keyboard shortcuts (A14). Base UI's
-                Button, not composite nor focusableWhenDisabled: off is the native disabled. */}
-            <Button
-              variant="ghost"
-              className="sg-btn sg-btn-danger"
-              ref={deny}
-              disabled={off || only === "approved"}
-              onClick={() => props.onDecide("denied")}
-            >
-              拒絕（預設）
-            </Button>
-            <Button
-              variant="ghost"
-              className={external ? "sg-btn sg-btn-warn-action" : "sg-btn sg-btn-approve"}
-              disabled={off || only === "denied"}
-              onClick={() => props.onDecide("approved")}
-            >
-              {waiting
-                ? "等待結果…"
-                : deciding !== undefined
-                  ? "等待本機回應…"
-                  : external
-                    ? "確認核准寫外部"
-                    : "核准執行"}
-            </Button>
+            <span className="approval-summary-sep"> · </span>
+            <span className="approval-summary-item">連線 {hosts}</span>
+            <span className="approval-summary-sep"> · </span>
+            <span className="approval-summary-item">
+              金鑰 <span className="mono">{a.secret ?? "無"}</span>
+            </span>
+          </p>
+          <div className="approval-section">
+            <div className="approval-section-label">這次 TARS 要帶的參數（純文字原樣顯示）</div>
+            <dl>
+              <dt className="sr-only">內容</dt>
+              <dd className="approval-argv-wrap">
+                {/* Safari drops a list's role when its markers are off (app.css draws the numbers). */}
+                <ol className="argv approval-argv" role="list">
+                  {a.argv.map((arg, i) => (
+                    <li key={i}>
+                      <code>{argText(arg)}</code>
+                    </li>
+                  ))}
+                </ol>
+              </dd>
+            </dl>
           </div>
-        ) : (
-          <div className="compaction-meta">{OUTCOME[resolved.state] ?? ""}</div>
-        )}
-      </div>
+          {/* Above the buttons, never under them: a thread that follows its end keeps them in
+              place, one read from the top moves them down, and either way no button comes to
+              where 細節 was pressed. Closed, its content is hidden: out of the tab order. */}
+          <div className="approval-details">
+            <button
+              type="button"
+              className="approval-details-toggle"
+              aria-expanded={open}
+              aria-controls={detailsId}
+              onClick={() => setOpen((o) => !o)}
+            >
+              <Icon name="chevron" size={14} />
+              細節
+            </button>
+            <div id={detailsId} className="approval-details-body" hidden={!open}>
+              {a.summary.trim() === "" ? null : (
+                <dl className="approval-purpose">
+                  <dt className="approval-field-key">目的（入庫時的腳本說明）</dt>
+                  <dd className="approval-purpose-text">{seen(a.summary)}</dd>
+                </dl>
+              )}
+              <div className="approval-section-label">入庫時你核可過的腳本屬性</div>
+              <dl className="approval-grid">
+                <Field k="對象與版本" mono>
+                  {`${a.script} @ ${a.version}`}
+                </Field>
+                <Field k="影響範圍">
+                  <span className={external ? "sg-tag warn" : "sg-tag"}>
+                    {EFFECTS[a.effects] ?? a.effects}
+                    {external ? "（高風險）" : ""}
+                  </span>
+                </Field>
+                <Field k="連線對象">{hosts}</Field>
+                <Field k="用到的金鑰" mono>
+                  {a.secret ?? "無"}
+                </Field>
+              </dl>
+              <dl className="approval-foot-meta">
+                <dt className="sr-only">鍵盤</dt>
+                <dd className="compaction-meta">無單鍵快捷鍵 · 預設焦點在拒絕</dd>
+              </dl>
+            </div>
+          </div>
+          <div className="approval-foot">
+            {/* The countdown, in words for everyone (without the page's clock, when it expires),
+                and the ids a notification carries, so the two can be matched without opening. */}
+            <dl className="approval-foot-meta">
+              <dt className="sr-only">到期時間</dt>
+              {left === undefined ? (
+                <dd className="compaction-meta">{`到期 ${timeText(a.expiresAt)}`}</dd>
+              ) : (
+                <dd className="approval-countdown">{leftText(left)}</dd>
+              )}
+              <dt className="sr-only">核准編號、雜湊前 8 碼</dt>
+              <dd className="approval-ids">{`核准 #${shortId(a.approvalId)} · sha256: ${a.hash.slice(0, 8)}`}</dd>
+            </dl>
+            <div className="approval-actions">
+              {/* Deny comes first and has the focus; there are no keyboard shortcuts (A14). Base UI's
+                  Button, not composite nor focusableWhenDisabled: off is the native disabled. */}
+              <Button
+                variant="ghost"
+                className="sg-btn sg-btn-danger"
+                ref={deny}
+                disabled={off || only === "approved"}
+                onClick={() => props.onDecide("denied")}
+              >
+                拒絕（預設）
+              </Button>
+              <Button
+                variant="ghost"
+                className={external ? "sg-btn sg-btn-warn-action" : "sg-btn sg-btn-approve"}
+                disabled={off || only === "denied"}
+                onClick={() => props.onDecide("approved")}
+              >
+                {waiting
+                  ? "等待結果…"
+                  : deciding !== undefined
+                    ? "等待本機回應…"
+                    : external
+                      ? "確認核准寫外部"
+                      : "核准執行"}
+              </Button>
+            </div>
+          </div>
+        </>
+      )}
       {props.blocked === undefined || resolved !== undefined ? null : (
         <p className="composer-disabled-reason" role="status">
           {props.blocked}
@@ -361,6 +415,16 @@ export function ApprovalCard(props: {
           {props.card.error}
         </p>
       )}
+      {resolved === undefined && left !== undefined ? (
+        <svg
+          className="approval-progress"
+          viewBox="0 0 100 2"
+          preserveAspectRatio="none"
+          aria-hidden="true"
+        >
+          <rect width={Math.max(0, Math.min(100, (left / WAIT_MS) * 100)).toFixed(2)} height="2" />
+        </svg>
+      ) : null}
     </article>
   );
 }
