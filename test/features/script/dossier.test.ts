@@ -126,6 +126,19 @@ describe("renderDossier", () => {
     expect(text).toContain("locked packages: (none)");
   });
 
+  test("M5: the card lines are listed, so approving the script approves their words", async () => {
+    expect(tarsLines(render(await dossierOf(plainScript("probe"))))).toContain(
+      "card lines: (none)",
+    );
+    const source = plainScript("probe").replace(
+      'args = "<text>"',
+      'args = "say --text <text>"\n# cards = { say = "說：{text}" }',
+    );
+    const lines = tarsLines(render(await dossierOf(source)));
+    expect(lines).toContain("card lines:");
+    expect(lines).toContain("  say  說：{text}");
+  });
+
   test("an update is shown as a diff against the library's current version", async () => {
     const old = plainScript("probe", "a = 1\nb = 2\nc = 3\nd = 4\ne = 5\nf = 6\ng = 7\nprint(a)");
     const next = old.replace("print(a)", "print(b)");

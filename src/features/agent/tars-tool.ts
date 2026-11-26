@@ -10,6 +10,7 @@ import {
   type TarsPaths,
 } from "../../core/paths.ts";
 import { loadApprovedScript } from "../script/approved.ts";
+import { actionText } from "../script/cards.ts";
 import { registeredNames, resolveRegistered, type HostRegistry } from "../script/hosts.ts";
 import {
   CATEGORIES,
@@ -288,11 +289,13 @@ async function run(rest: readonly string[], ctx: ClassifyContext): Promise<Class
     !only.host.startsWith("*.") &&
     realOut === undefined;
   if (free) return { kind: "allow", canonicalArgv, timeoutMs };
+  const doing = actionText(meta.cards, args);
   const fields = {
     action: "run_script",
     script: script.name,
     version: script.version,
     summary: meta.summary,
+    ...(doing === undefined ? {} : { actionText: doing }),
     effects: meta.effects,
     // The card shows where a host: name points now, so moving a service is never approved blind;
     // the same argv to a different host is a different action for Auto (actionHash).

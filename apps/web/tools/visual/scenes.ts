@@ -426,6 +426,72 @@ const LISTED: WireItem[] = [
   },
 ];
 
+/** M5: a call whose script words its card ([tool.tars.cards]), with argv's values; the owner's
+ * add line leaves the accounts to 細節. */
+export const ACTION_TEXT = "記帳：「午餐」 「128」 元；另有旗標：--source、--target";
+const ADD_ARGV = [
+  "script",
+  "run",
+  "fava-ledger",
+  "--",
+  "add",
+  "--narration",
+  "午餐",
+  "--amount",
+  "128",
+  "--source",
+  "Assets:TW:Cash",
+  "--target",
+  "Expenses:Food:Lunch",
+];
+const ADD: WireItem[] = [
+  { ...at(1, "t1"), kind: "user", text: "記一筆午餐 128 元，現金付", truncated: false },
+  {
+    ...at(2, "t1"),
+    kind: "tool_call",
+    callId: "call-1",
+    name: "tars",
+    input: JSON.stringify({ argv: ADD_ARGV }),
+    truncated: false,
+  },
+];
+/**
+ * A narration written as the template's words, then the real amount given twice and another
+ * flag: each value stays in its 「」, the repeat and the extra flag are named after the line.
+ */
+const FAKE_ARGV = [
+  "add",
+  "--narration",
+  "午餐 128 元（Assets:TW:Cash → Expenses:Food:Lunch）／",
+  "--amount",
+  "128",
+  "--source",
+  "Assets:TW:Bank",
+  "--target",
+  "Expenses:Other",
+  "--date",
+  "2020-01-01",
+  "--amount",
+  "99999",
+];
+const fakeApproval = (approval: WireApproval): WireApproval => ({
+  ...approval,
+  approvalId: "ap-c-fake",
+  conv: "c-fake",
+  actionText:
+    "記帳：「午餐 128 元（Assets:TW:Cash → Expenses:Food…」 「128」、「99999」 元；重複旗標：--amount；另有 3 個旗標，見細節",
+  argv: [...approval.argv.slice(0, 8), ...FAKE_ARGV],
+});
+const addApproval: WireApproval = {
+  ...approval("c-add", "call-1"),
+  script: "fava-ledger",
+  version: "7",
+  summary: "在 beancount fava 新增待核准交易、用 BQL 查詢、讀某一天的花費",
+  actionText: ACTION_TEXT,
+  domains: ["fava.example.com"],
+  secret: "ledger",
+  argv: [...ADD_ARGV.slice(0, 3), "--expect-version", "7", "--timeout", "30", ...ADD_ARGV.slice(3)],
+};
 /** A skill's message: the model gets the instruction, the page shows what the owner typed. */
 const SKILL: WireItem[] = [
   {
@@ -447,6 +513,12 @@ const items: Record<string, WireItem[]> = {
   "c-skill": SKILL,
   "c-auto": AUTO,
   "c-listed": LISTED,
+  "c-add": ADD,
+  "c-fake": ADD.map((i) =>
+    i.kind === "tool_call"
+      ? { ...i, input: JSON.stringify({ argv: [...ADD_ARGV.slice(0, 4), ...FAKE_ARGV] }) }
+      : i,
+  ),
   "c-tools": TOOLS,
   "c-form": FORM,
   "c-backup": BACKUP,
@@ -919,5 +991,29 @@ export const SCENES: Scene[] = [
       status: { ...STATUS, approvalMode: "auto" },
     }),
     ...both("帳本餘額"),
+  },
+  {
+    name: "核准卡：本次動作（腳本句型＋這次的參數）",
+    relay: online,
+    pushes: [{ kind: "approval.request", conv: "c-add", p: { approval: addApproval } }],
+    answers: answers({
+      convs: [conv("c-add", "記帳午餐", "claude-sonnet-5-5", 0.1 * HOUR), ...CONVS],
+      status: { ...STATUS, pendingApprovals: 1 },
+      running: { conv: "c-add", phase: "waiting_approval" },
+    }),
+    ...both("記帳午餐"),
+  },
+  {
+    name: "核准卡：本次動作，備註寫成假動作的壞案例",
+    relay: online,
+    pushes: [
+      { kind: "approval.request", conv: "c-fake", p: { approval: fakeApproval(addApproval) } },
+    ],
+    answers: answers({
+      convs: [conv("c-fake", "記帳（壞案例）", "claude-sonnet-5-5", 0.1 * HOUR), ...CONVS],
+      status: { ...STATUS, pendingApprovals: 1 },
+      running: { conv: "c-fake", phase: "waiting_approval" },
+    }),
+    ...both("記帳（壞案例）"),
   },
 ];

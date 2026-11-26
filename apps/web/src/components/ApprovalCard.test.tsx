@@ -765,3 +765,44 @@ test("P4: after a drop with approve chosen, deny is off to every press; approve 
   await act(async () => button(root, APPROVE).click());
   expect(decided).toEqual(["approved"]);
 });
+
+test("M5: with the script's card line the title is this call, said so; the summary stays in 細節", async () => {
+  const doing = {
+    ...approval,
+    actionText: "記帳：午餐 128 元（Assets:TW:Cash → Expenses:Food:Lunch）",
+  };
+  const { root } = await render(
+    <ApprovalCard
+      card={card({ approval: doing })}
+      localNow={1_800_000_000_000}
+      onDecide={() => undefined}
+    />,
+  );
+  expect(root.querySelector(".approval-title")?.textContent).toBe(doing.actionText);
+  expect(root.querySelector(".approval-title-label")?.textContent).toBe("本次動作");
+  expect(root.querySelector(".approval-purpose-text")?.textContent).toBe("推播一則通知");
+  expect(announceText(doing)).toBe(
+    `需要核准：${doing.actionText}：執行腳本 push，影響寫外部，連線 api.example.com、任意主機。預設焦點在拒絕按鈕。`,
+  );
+});
+
+test("M5: a hidden character in the card line shows as its code", async () => {
+  const doing = { ...approval, actionText: "記帳：午́餐" };
+  const { root } = await render(
+    <ApprovalCard
+      card={card({ approval: doing })}
+      localNow={1_800_000_000_000}
+      onDecide={() => undefined}
+    />,
+  );
+  expect(root.querySelector(".approval-title")?.textContent).toBe("記帳：午\\u0301餐");
+});
+
+test("M5: a card with no line (an older local end, or no line for it) is as before", async () => {
+  const { root } = await render(
+    <ApprovalCard card={card()} localNow={1_800_000_000_000} onDecide={() => undefined} />,
+  );
+  expect(root.querySelector(".approval-title")?.textContent).toBe("推播一則通知");
+  expect(root.querySelector(".approval-title-label")?.textContent).toBe("腳本說明");
+  expect(announceText(approval)).toMatch(/^需要核准：執行腳本 push，/);
+});

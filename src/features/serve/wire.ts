@@ -242,6 +242,7 @@ export const wireApproval = (a: ApprovalRecord): WireApproval => ({
   script: a.fields.script,
   version: a.fields.version,
   summary: a.fields.summary,
+  ...(a.fields.actionText === undefined ? {} : { actionText: a.fields.actionText }),
   effects: a.fields.effects,
   domains: [...a.fields.domains],
   secret: a.fields.secret,

@@ -1,6 +1,7 @@
 import { InvalidArgumentError } from "commander";
 import { TarsError } from "../../core/exit.ts";
 import { EXIT_TIMEOUT } from "../../core/spawn.ts";
+import { parseCards } from "./cards.ts";
 
 export const EFFECTS = ["read-only", "external-write", "local-write"] as const;
 export type Effects = (typeof EFFECTS)[number];
@@ -21,6 +22,8 @@ export interface ScriptMeta {
   readonly args: string;
   readonly outputs: string;
   readonly exit: ReadonlyMap<number, string>;
+  /** [tool.tars.cards]: the line a card shows for a call of each subcommand; {} when none. */
+  readonly cards: Readonly<Record<string, string>>;
   readonly requiresPython?: string;
   readonly dependencies: readonly string[];
 }
@@ -81,6 +84,7 @@ const TARS_KEYS = new Set([
   "args",
   "outputs",
   "exit",
+  "cards",
 ]);
 
 export function parseScriptMeta(source: string): ScriptMeta {
@@ -159,6 +163,7 @@ function validate(toml: unknown): ScriptMeta {
   const args = requiredString(tars, "args", problems);
   const outputs = requiredString(tars, "outputs", problems);
   const exit = parseExit(tars.exit, problems);
+  const cards = parseCards(tars.cards, args, problems);
 
   if (problems.length > 0) throw new ScriptMetaError(problems);
   return {
@@ -170,6 +175,7 @@ function validate(toml: unknown): ScriptMeta {
     args,
     outputs,
     exit,
+    cards,
     ...(requiresPython === undefined ? {} : { requiresPython }),
     dependencies,
   };

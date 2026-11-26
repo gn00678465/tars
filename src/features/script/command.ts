@@ -576,6 +576,7 @@ function detailJson(s: LibraryScript) {
     args: meta.args,
     outputs: meta.outputs,
     exit: Object.fromEntries(meta.exit),
+    cards: meta.cards,
     dependencies: meta.dependencies,
   };
 }
@@ -594,5 +595,8 @@ function detailText(s: LibraryScript): string {
     ...[...meta.exit].map(([code, meaning]) => `  ${code}  ${meaning}`),
     "  124 timed out (tars)",
     "  128+n stopped by signal n (tars)",
+    ...(Object.keys(meta.cards).length === 0
+      ? []
+      : ["card lines:", ...Object.entries(meta.cards).map(([sub, line]) => `  ${sub}  ${line}`)]),
   ].join("\n");
 }
