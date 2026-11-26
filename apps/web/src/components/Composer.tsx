@@ -44,7 +44,7 @@ export function Composer(props: {
   builtins?: readonly Builtin[];
   /** /effort's levels, for the menu after `/effort `. */
   effort?: EffortMenu;
-  /** Beside the send button: the model and effort control; absent from an older local end. */
+  /** Left in the toolbar: the model, effort and mode controls; absent from an older local end. */
   setup?: ReactNode;
   /** Whether there is unsent text, each time that changes. */
   onDraft?: (draft: boolean) => void;
@@ -258,24 +258,29 @@ export function Composer(props: {
           }}
         />
         <InputGroupAddon align="block-end" className="composer-toolbar">
-          <div className="composer-toolbar-left">
-            <InputGroupText className="composer-hint desktop-only">
-              Enter 送出 · Shift+Enter 換行 · // 跳脫斜線
-            </InputGroupText>
-          </div>
-          <div className="composer-toolbar-right">
-            {props.setup}
+          <div className="composer-toolbar-left">{props.setup}</div>
+          <InputGroupText className="composer-hint desktop-only">
+            Enter 送出 · Shift+Enter 換行 · // 跳脫斜線
+          </InputGroupText>
+          {/* The far right: the send button, and room left of it for a later microphone. */}
+          <div className="composer-actions">
             {props.canAbort ? (
-              <button className="sg-btn sg-btn-danger" type="button" onClick={props.onAbort}>
-                停止
+              <button
+                className="sg-btn sg-btn-danger composer-send"
+                type="button"
+                onClick={props.onAbort}
+              >
+                <Icon name="stop" size={14} />
+                <span className="sr-only">停止</span>
               </button>
             ) : (
               <button
-                className="sg-btn sg-btn-primary"
+                className="sg-btn sg-btn-primary composer-send"
                 type="submit"
                 disabled={off || props.busy !== undefined || text.trim() === ""}
               >
-                送出
+                <Icon name="send" size={18} />
+                <span className="sr-only">送出</span>
               </button>
             )}
           </div>

@@ -628,7 +628,7 @@ export function Thread(props: {
             <p>
               {props.model === ""
                 ? "還沒有可用的模型。請先在本機終端更新模型清單。"
-                : `${props.model === undefined ? "模型用本機端設定的預設。" : `目前用 ${props.model}。要換模型或推理強度，在輸入框右下角選。`}送出第一則訊息後，模型就綁在這個對話上。`}
+                : `${props.model === undefined ? "模型用本機端設定的預設。" : `目前用 ${props.model}。要換模型或推理強度，在輸入框左下角選。`}送出第一則訊息後，模型就綁在這個對話上。`}
             </p>
           </>
         )}

@@ -594,7 +594,7 @@ export function App({ socket, now }: { socket: Socket; now: () => number }) {
           onPick: (level) => {
             setEffortPick(level);
             dispatch({ type: "notices_done", code: "effort_clamped" });
-            setEffortOpen(false);
+            // A slider moves level by level: the card or sheet stays open.
             setToast((n) => n + 1);
           },
         }
@@ -607,7 +607,10 @@ export function App({ socket, now }: { socket: Socket; now: () => number }) {
       ? undefined
       : {
           current: approvalMode,
-          ...(state.connection === "open" ? {} : { disabled: "連線中斷時不能切換" }),
+          // As an approval's decision: what is sent while the local end is away goes nowhere.
+          ...(state.connection === "open" && state.relay.online
+            ? {}
+            : { disabled: "本機端離線，暫時無法切換" }),
           open: modeOpen,
           onOpen: setModeOpen,
           onPick: (m) => {
@@ -1121,6 +1124,9 @@ export function App({ socket, now }: { socket: Socket; now: () => number }) {
             at={modelButton}
             picked={picking === "continue" ? (forkPick ?? chosen?.model) : chosen?.model}
             spend={spend}
+            {...(effort === undefined
+              ? {}
+              : { effort: { control: effort, label: target?.label ?? nextLabel } })}
             {...(picking === "continue" && source !== undefined && sourceConv !== undefined
               ? {
                   from: {

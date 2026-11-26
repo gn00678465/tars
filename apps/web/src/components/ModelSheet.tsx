@@ -2,6 +2,7 @@ import type { WireModel } from "@tars/protocol";
 import { type RefObject, useState } from "react";
 import { reasonText } from "../reasons.ts";
 import { Panel } from "./Panel.tsx";
+import { type EffortControl, EffortSlider } from "./RunSetup.tsx";
 import { providerName } from "./StatusBar.tsx";
 
 export interface Spend {
@@ -56,6 +57,11 @@ export function ModelSheet(props: {
   at?: RefObject<HTMLButtonElement | null>;
   /** A provider's spending, from status; past its stop threshold its models cannot be chosen. */
   spend?: (provider: string) => Spend | undefined;
+  /**
+   * The effort of the model the next message goes to, named: on a phone this sheet is the only
+   * way to it from the composer, the model picked here not yet confirmed.
+   */
+  effort?: { readonly control: EffortControl; readonly label: string };
 }) {
   const usable = (m: WireModel) =>
     m.unusable === undefined &&
@@ -149,6 +155,9 @@ export function ModelSheet(props: {
               ))}
           </div>
         ))
+      )}
+      {props.effort === undefined || props.effort.control.levels.length === 0 ? null : (
+        <EffortSlider effort={props.effort.control} title={`推理強度（${props.effort.label}）`} />
       )}
       {fork && chosen?.window !== undefined ? (
         <div className="task-notice warn">

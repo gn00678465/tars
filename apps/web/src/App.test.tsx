@@ -1291,21 +1291,20 @@ describe("another model: chosen for a new conversation, or continuing one", () =
   test("a new conversation: the default shown, another picked, and the message names it", async () => {
     const { root, send, submitted, unmount } = await ready(true);
     const seg = root.querySelector(".run-seg") as HTMLButtonElement;
-    expect(seg.textContent).toBe("模型Model A");
+    expect(seg.textContent).toBe("Model A");
     await act(async () => seg.click());
-    const menu = document.querySelector("[role=menu][aria-label=選擇模型]") as HTMLElement;
+    const menu = document.querySelector('[aria-label="選擇模型與推理強度"]') as HTMLElement;
     const g = [...menu.querySelectorAll<HTMLButtonElement>(".model-menu-option")].find((b) =>
       b.textContent?.startsWith("G"),
     );
-    // Base UI marks a menu item off with aria-disabled; it keeps no native disabled.
     expect(g?.getAttribute("aria-disabled")).toBe("true");
     expect(g?.textContent).toContain("這家 provider 沒有 API 金鑰");
     // A new conversation switches in place: no sheet.
     await act(async () => button(menu, "Model Bcontext 100K").click());
     expect(document.querySelector("[aria-labelledby=model-sheet-title]")).toBeNull();
-    expect(root.querySelector(".run-seg")?.textContent).toBe("模型Model B");
+    expect(root.querySelector(".run-seg")?.textContent).toBe("Model B");
     expect(root.querySelector(".empty-state p")?.textContent).toBe(
-      "目前用 Model B。要換模型或推理強度，在輸入框右下角選。送出第一則訊息後，模型就綁在這個對話上。",
+      "目前用 Model B。要換模型或推理強度，在輸入框左下角選。送出第一則訊息後，模型就綁在這個對話上。",
     );
     await send("嗨");
     expect(submitted()?.p).toMatchObject({
@@ -1338,7 +1337,7 @@ describe("another model: chosen for a new conversation, or continuing one", () =
       return { h, ...r };
     };
     const used = await start(MODELS);
-    expect(used.root.querySelector(".run-seg")?.textContent).toBe("模型Model B");
+    expect(used.root.querySelector(".run-seg")?.textContent).toBe("Model B");
     await act(async () => (used.root.querySelector(".new-chat-btn") as HTMLElement).click());
     expect(used.root.querySelector(".empty-state p")?.textContent).toContain("目前用 Model B。");
     used.unmount();
@@ -1346,13 +1345,13 @@ describe("another model: chosen for a new conversation, or continuing one", () =
     const gone = await start(
       MODELS.map((m) => (m.id === "model-b" ? { ...m, unusable: "no_key" } : m)),
     );
-    expect(gone.root.querySelector(".run-seg")?.textContent).toBe("模型Model A");
+    expect(gone.root.querySelector(".run-seg")?.textContent).toBe("Model A");
     gone.unmount();
     // Where room is short the maker goes: the composer's button and the list, not the header.
     const named = await start(
       MODELS.map((m) => (m.id === "model-b" ? { ...m, label: "Claude Model B" } : m)),
     );
-    expect(named.root.querySelector(".run-seg")?.textContent).toBe("模型Model B");
+    expect(named.root.querySelector(".run-seg")?.textContent).toBe("Model B");
     expect(named.root.querySelector(".conv-header-model")?.textContent).toBe("Claude Model B");
     named.unmount();
     // No models listed: the page says so instead of naming one.
@@ -1367,7 +1366,7 @@ describe("another model: chosen for a new conversation, or continuing one", () =
   test("/model opens the model menu on a new conversation and the continue sheet on one with messages", async () => {
     const { root, send, submitted, unmount } = await ready(true);
     await send("/model");
-    expect(document.querySelector("[role=menu][aria-label=選擇模型]")).not.toBeNull();
+    expect(document.querySelector('[aria-label="選擇模型與推理強度"]')).not.toBeNull();
     expect(submitted()).toBeUndefined();
     await act(async () => (root.querySelector(".conv-item") as HTMLButtonElement).click());
     await send("/model");
@@ -1438,7 +1437,7 @@ describe("another model: chosen for a new conversation, or continuing one", () =
     unmount();
   });
 
-  test("no pull behind the model DropdownMenu or the continuing Popover", async () => {
+  test("no pull behind the model card or the continuing Popover", async () => {
     const { root, unmount } = await ready(true);
     try {
       await act(async () => (root.querySelector(".conv-item") as HTMLButtonElement).click());
@@ -1450,7 +1449,7 @@ describe("another model: chosen for a new conversation, or continuing one", () =
       };
       expect(pulled()).toBe(true);
       await act(async () => (root.querySelector(".run-seg") as HTMLButtonElement).click());
-      expect(document.querySelector("[role=menu]")).not.toBeNull();
+      expect(document.querySelector('[aria-label="選擇模型與推理強度"]')).not.toBeNull();
       expect(pulled()).toBe(false);
       await act(async () => {
         document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
@@ -1704,8 +1703,16 @@ describe("effort: the level beside the model, its menu, and what the message car
         ).click(),
       );
     };
-    const seg = () => r.root.querySelector(".effort-anchor .run-seg") as HTMLButtonElement | null;
-    const menu = () => document.querySelector("[role=menu]") as HTMLElement | null;
+    // One button says the model and its level: the bars and the word to the eye, the label to a
+    // screen reader.
+    const seg = () => r.root.querySelector(".model-anchor .run-seg") as HTMLButtonElement | null;
+    const said = () => seg()?.getAttribute("aria-label");
+    const level = () => seg()?.querySelector(".run-effort")?.textContent;
+    const menu = () =>
+      document.querySelector('[aria-label="選擇模型與推理強度"]') as HTMLElement | null;
+    /** The effort slider's thumb, in the open card or sheet. */
+    const thumb = () =>
+      document.querySelector<HTMLInputElement>('input[type="range"][aria-label="推理強度"]');
     // Base UI moves a menu's focus by keys on the next frame.
     const key = async (k: string) => {
       await act(async () => {
@@ -1715,42 +1722,68 @@ describe("effort: the level beside the model, its menu, and what the message car
       });
       await frame();
     };
-    return { h, ...r, send, submitted, openConv, seg, menu, key };
+    /** A key on the slider's thumb, as Base UI takes it. */
+    const slide = async (k: string) => {
+      await act(async () => {
+        thumb()?.dispatchEvent(new KeyboardEvent("keydown", { key: k, bubbles: true }));
+      });
+    };
+    return { h, ...r, send, submitted, openConv, seg, said, level, menu, thumb, slide, key };
   }
 
   test("model and effort are not changed while a turn runs or the local end is away, and say why", async () => {
-    const { h, root, seg, menu, openConv, unmount } = await ready();
+    const { h, seg, menu, thumb, openConv, unmount } = await ready();
     await openConv("甲");
-    const model = () => root.querySelector(".model-anchor .run-seg") as HTMLButtonElement;
-    const both = () => [model(), seg() as HTMLButtonElement].map((b) => [b.disabled, b.title]);
-    expect(both()).toEqual([
-      [false, "選擇模型"],
-      [false, "調整推理強度"],
-    ]);
-    await act(async () => model().click());
+    // Model and effort are one button now; it is locked as both were.
+    const both = () => [[seg()?.disabled, seg()?.title]];
+    expect(both()).toEqual([[false, "選擇模型與推理強度"]]);
+    await act(async () => seg()?.click());
     expect(menu()).not.toBeNull();
+    expect(thumb()?.disabled).toBe(false);
     await act(async () =>
       h.last().receive(server("turn", { turn: "t-1", state: "started" }, { conv: "conv-1" })),
     );
-    expect(both()).toEqual([
-      [true, "回合結束後才能改"],
-      [true, "回合結束後才能改"],
-    ]);
+    expect(both()).toEqual([[true, "回合結束後才能改"]]);
     // An open menu goes with it.
     expect(menu()).toBeNull();
     await act(async () =>
       h.last().receive(server("turn", { turn: "t-1", state: "completed" }, { conv: "conv-1" })),
     );
     await act(async () => h.last().receive(server("relay.status", { online: false })));
-    expect(both()).toEqual([
-      [true, "本機端離線，暫時無法送出訊息。"],
-      [true, "本機端離線，暫時無法送出訊息。"],
+    expect(both()).toEqual([[true, "本機端離線，暫時無法送出訊息。"]]);
+    unmount();
+  });
+
+  test("the round stop button, while our turn runs: named in words, reached by keys, and sends turn.abort", async () => {
+    const { h, root, openConv, unmount } = await ready();
+    await openConv("甲");
+    await act(async () =>
+      h.last().receive(server("turn", { turn: "t-1", state: "started" }, { conv: "conv-1" })),
+    );
+    const stop = button(root, "停止");
+    // Last in the toolbar, after the model; a button, not hidden from keys.
+    const toolbar = [
+      ...(root.querySelector(".composer-toolbar")?.querySelectorAll("button") ?? []),
+    ];
+    expect(toolbar.at(-1)).toBe(stop);
+    expect([stop.disabled, stop.tabIndex, stop.className]).toEqual([
+      false,
+      0,
+      "sg-btn sg-btn-danger composer-send",
     ]);
+    await act(async () => stop.click());
+    expect(
+      h
+        .last()
+        .messages()
+        .filter((m) => m.kind === "turn.abort")
+        .map((m) => m.conv),
+    ).toEqual(["conv-1"]);
     unmount();
   });
 
   test("a local end whose list has no levels: no effort control, nothing about it in the header", async () => {
-    const { root, seg, openConv, unmount } = await ready(
+    const { root, seg, said, openConv, unmount } = await ready(
       MODELS.map((m) => ({
         provider: m.provider,
         id: m.id,
@@ -1759,46 +1792,55 @@ describe("effort: the level beside the model, its menu, and what the message car
       })),
     );
     await openConv("甲");
-    expect(seg()).toBeNull();
+    expect(seg()?.querySelector(".effort-bars, .run-effort")).toBeNull();
     expect(root.querySelector(".conv-header-effort")).toBeNull();
-    expect(root.querySelector(".run-seg")?.textContent).toBe("模型Model A");
+    expect([seg()?.textContent, said()]).toEqual(["Model A", "模型 Model A"]);
+    await act(async () => seg()?.click());
+    expect(document.querySelector(".effort-slider")).toBeNull();
     unmount();
   });
 
-  test("a conversation: its level shown; the menu moves by keys, closes on Esc, picks, says when it applies; the message carries it", async () => {
-    const { root, seg, menu, key, openConv, send, submitted, unmount } = await ready();
+  test("a conversation: its level shown; the slider moves by keys, Esc closes, a level says when it applies; the message carries it", async () => {
+    const { root, seg, said, level, menu, thumb, slide, key, openConv, send, submitted, unmount } =
+      await ready();
     await openConv("甲");
     expect(root.querySelector(".conv-header-effort")?.textContent).toBe("推理：高");
-    expect(seg()?.textContent).toBe("推理高");
+    expect([level(), said()]).toEqual(["高", "模型 Model A，推理強度 高"]);
+    // Three bars for the three levels Model A takes, all lit at the highest.
+    expect([...(seg()?.querySelectorAll(".effort-bars i") ?? [])].map((i) => i.className)).toEqual([
+      "on",
+      "on",
+      "on",
+    ]);
     await act(async () => seg()?.click());
     await frame();
     expect(seg()?.getAttribute("aria-expanded")).toBe("true");
-    const options = () => [
-      ...(menu()?.querySelectorAll<HTMLButtonElement>("[role=menuitemradio]") ?? []),
-    ];
-    expect(options().map((o) => [o.textContent, o.getAttribute("aria-checked")])).toEqual([
-      ["低（low）回應最快，思考最少", "false"],
-      ["中（medium）預設平衡（建議）", "false"],
-      ["高（high）較仔細，花費較高", "true"],
+    // It opens on the model in use, as a select does; the slider is after the list.
+    expect(document.activeElement?.textContent).toBe("Model Acontext 200K · 推理 低–高");
+    const t = thumb() as HTMLInputElement;
+    expect([t.value, t.min, t.max, t.getAttribute("aria-valuetext")]).toEqual([
+      "2",
+      "0",
+      "2",
+      "高",
     ]);
-    expect(document.activeElement).toBe(options()[2]);
-    await key("ArrowDown");
-    expect(document.activeElement).toBe(options()[0]);
-    await key("End");
-    expect(document.activeElement).toBe(options()[2]);
-    await key("Escape");
-    expect(menu()).toBeNull();
-    expect(document.activeElement).toBe(seg());
-
-    await act(async () => seg()?.click());
-    // The toast's timeout only: jsdom builds its frame loop on setInterval when the picked item
-    // leaves with the focus, and on a faked one every later frame in this file stops.
+    expect(menu()?.querySelector(".effort-slider-ends")?.textContent).toBe("較快思考較久");
+    t.focus();
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     try {
-      await act(async () => options()[0]?.click());
-      expect(menu()).toBeNull();
-      expect(seg()?.textContent).toBe("推理低");
-      expect(document.activeElement).toBe(seg());
+      await slide("ArrowLeft");
+      expect([level(), thumb()?.getAttribute("aria-valuetext")]).toEqual(["中", "中"]);
+      await slide("Home");
+      expect(level()).toBe("低");
+      await slide("End");
+      expect(level()).toBe("高");
+      await slide("Home");
+      // The card stays open while the level moves; the note says when it applies.
+      expect(menu()).not.toBeNull();
+      expect(said()).toBe("模型 Model A，推理強度 低");
+      expect(
+        [...(seg()?.querySelectorAll(".effort-bars i") ?? [])].map((i) => i.className),
+      ).toEqual(["on", "", ""]);
       const toast = root.querySelector(".effort-toast") as HTMLElement;
       expect([toast.hidden, toast.textContent]).toEqual([false, "下一則訊息起生效"]);
       await act(async () => void vi.advanceTimersByTime(2_600));
@@ -1806,43 +1848,42 @@ describe("effort: the level beside the model, its menu, and what the message car
     } finally {
       vi.useRealTimers();
     }
+    await key("Escape");
+    expect(menu()).toBeNull();
+    expect(document.activeElement).toBe(seg());
     await send("再想想");
     expect(submitted()).toMatchObject({ conv: "conv-1", p: { text: "再想想", effort: "low" } });
     unmount();
   });
 
   test("an untouched conversation sends no level; a model that takes none says so and cannot open", async () => {
-    const { root, seg, openConv, send, submitted, unmount } = await ready();
+    const { root, seg, said, openConv, send, submitted, unmount } = await ready();
     await openConv("甲");
     await send("嗨");
     expect(submitted()?.p).not.toHaveProperty("effort");
     await openConv("丙");
     expect(root.querySelector(".conv-header-effort")?.textContent).toBe("推理：不適用");
-    expect([seg()?.textContent, seg()?.disabled, seg()?.title]).toEqual([
-      "推理不適用",
-      true,
-      "這個模型不支援推理強度",
-    ]);
+    // No bars and no level: the button is the model's alone.
+    expect([seg()?.textContent, said()]).toEqual(["Model C", "模型 Model C"]);
     unmount();
   });
 
   test("a new conversation: the model's default; a level its next model lacks moves to the nearest, with a warning, and is sent", async () => {
-    const { root, seg, menu, send, submitted, unmount } = await ready();
-    expect(seg()?.textContent).toBe("推理中");
+    const { seg, said, level, menu, slide, send, submitted, unmount } = await ready();
+    expect(level()).toBe("中");
     await act(async () => seg()?.click());
-    await act(async () => button(menu() as HTMLElement, "高（high）較仔細，花費較高").click());
+    await slide("End");
+    expect(level()).toBe("高");
     expect(seg()?.querySelector(".status-dot")).toBeNull();
+    // The same card: another model, which takes 低 and 中 only.
     await act(async () =>
-      (root.querySelector(".model-anchor .run-seg") as HTMLButtonElement).click(),
-    );
-    await act(async () =>
-      button(
-        document.querySelector("[aria-label=選擇模型]") as HTMLElement,
-        "Model Bcontext 100K · 推理 低–中",
-      ).click(),
+      button(menu() as HTMLElement, "Model Bcontext 100K · 推理 低–中").click(),
     );
     expect(seg()?.querySelector(".status-dot.warn")).not.toBeNull();
-    expect(seg()?.textContent).toBe("這個模型不支援推理 高，改用 中：推理中");
+    expect([level(), said()]).toEqual([
+      "中",
+      "模型 Model B，推理強度 中（這個模型不支援推理 高，改用 中）",
+    ]);
     await send("嗨");
     expect(submitted()?.p).toMatchObject({
       model: { provider: "anthropic", id: "model-b" },
@@ -1853,20 +1894,22 @@ describe("effort: the level beside the model, its menu, and what the message car
   });
 
   test("a continuation keeps the conversation's level, moved to the nearest the new model takes", async () => {
-    const { root, seg, openConv, send, submitted, unmount } = await ready();
+    const { root, said, openConv, send, submitted, unmount } = await ready();
     await openConv("甲");
     await act(async () => button(root, "以另一個模型接續").click());
     const sheet = document.querySelector("[aria-labelledby=model-sheet-title]") as HTMLElement;
+    // The slider there is the conversation's model's, and says so.
+    expect(sheet.querySelector(".effort-slider-head")?.textContent).toBe("推理強度（Model A）高");
     await act(async () => button(sheet, "Model Bmodel-b100K").click());
     await act(async () => button(sheet, "建立接續對話").click());
-    expect(seg()?.textContent).toBe("這個模型不支援推理 高，改用 中：推理中");
+    expect(said()).toBe("模型 Model B，推理強度 中（這個模型不支援推理 高，改用 中）");
     await send("繼續");
     expect(submitted()?.p).toMatchObject({ from: "conv-1", effort: "medium" });
     unmount();
   });
 
   test("thinking used the output up: a card that opens the menu; a moved level in words", async () => {
-    const { h, root, menu, openConv, unmount } = await ready();
+    const { h, root, menu, thumb, slide, openConv, unmount } = await ready();
     await openConv("甲");
     await act(async () => {
       h.last().receive(
@@ -1889,7 +1932,7 @@ describe("effort: the level beside the model, its menu, and what the message car
       [
         "task-notice warn",
         "模型不支援「高」，已改用「中」",
-        "點開右下角的推理強度重選後，這個警告就會消失。",
+        "點開左下角的推理強度重選後，這個警告就會消失。",
       ],
       [
         "task-notice warn",
@@ -1899,27 +1942,33 @@ describe("effort: the level beside the model, its menu, and what the message car
     ]);
     const card = root.querySelectorAll(".thread .task-notice")[1] as HTMLElement;
     await act(async () => button(card, "調整推理強度").click());
-    expect(menu()?.getAttribute("aria-label")).toBe("選擇推理強度");
-    await act(async () => button(menu() as HTMLElement, "低（low）回應最快，思考最少").click());
+    // The model's card, with the focus on the slider.
+    await frame();
+    expect(menu()).not.toBeNull();
+    expect(document.activeElement).toBe(thumb());
+    await slide("Home");
     // Picked again: the downgrade warning is done with; the truncation card stays.
     expect(cards().map((c) => c[1])).toEqual(["輸出上限被思考用完，請降低推理強度"]);
     unmount();
   });
 
-  test("a phone: the level is picked in a sheet", async () => {
+  test("a phone: the model sheet has the slider for the model in use, named, also when continuing", async () => {
     asPhone();
-    const { root, seg, menu, openConv, unmount } = await ready();
+    const { root, seg, level, menu, thumb, slide, openConv, unmount } = await ready();
     await openConv("甲");
     expect(seg()?.getAttribute("aria-expanded")).toBe("false");
     await act(async () => seg()?.click());
     expect(menu()).toBeNull();
     expect(seg()?.getAttribute("aria-expanded")).toBe("true");
-    const sheet = document.querySelector("[aria-labelledby=effort-sheet-title]") as HTMLElement;
-    expect(sheet.querySelector("h2")?.textContent).toBe("選擇推理強度（Model A）");
-    await act(async () => button(sheet, "低（low）回應最快，思考最少").click());
-    expect(document.querySelector("[aria-labelledby=effort-sheet-title]")).toBeNull();
-    expect(seg()?.getAttribute("aria-expanded")).toBe("false");
-    expect(seg()?.textContent).toBe("推理低");
+    const sheet = () =>
+      document.querySelector("[aria-labelledby=model-sheet-title]") as HTMLElement;
+    // 甲 has messages: another model continues it; its own level is still set here.
+    expect(sheet().querySelector("h2")?.textContent).toBe("以另一個模型接續對話");
+    expect(sheet().contains(thumb())).toBe(true);
+    expect(sheet().querySelector(".effort-slider-head")?.textContent).toBe("推理強度（Model A）高");
+    await slide("Home");
+    // The sheet stays: a level is not the model, which its own button confirms.
+    expect([level(), sheet() === null]).toEqual(["低", false]);
     expect((root.querySelector(".effort-toast") as HTMLElement).hidden).toBe(false);
     unmount();
   });
@@ -1952,7 +2001,7 @@ describe("effort: the level beside the model, its menu, and what the message car
   };
 
   test("/effort in the menu, with what goes after it; `/effort ` lists the levels, the one in use checked", async () => {
-    const { root, seg, openConv, send, submitted, unmount } = await ready();
+    const { root, level, openConv, send, submitted, unmount } = await ready();
     await openConv("甲");
     const b = box(root);
     await b.type("/");
@@ -1978,7 +2027,7 @@ describe("effort: the level beside the model, its menu, and what the message car
     expect(b.rows().map((r) => r.cmd)).toEqual(["/effort low"]);
     await b.press("Enter");
     expect(b.area.value).toBe("");
-    expect(seg()?.textContent).toBe("推理低");
+    expect(level()).toBe("低");
     const toast = root.querySelector(".effort-toast") as HTMLElement;
     expect([toast.hidden, toast.textContent]).toEqual([false, "下一則訊息起生效"]);
     await send("再想想");
@@ -1987,7 +2036,7 @@ describe("effort: the level beside the model, its menu, and what the message car
   });
 
   test("/effort with a level the model lacks says which it takes and keeps the line; with none it opens the control", async () => {
-    const { root, seg, menu, openConv, unmount } = await ready();
+    const { root, seg, level, thumb, openConv, unmount } = await ready();
     await openConv("甲");
     const b = box(root);
     await b.type("/effort max");
@@ -1995,13 +2044,13 @@ describe("effort: the level beside the model, its menu, and what the message car
     await b.press("Enter");
     expect(b.said()).toBe("不支援的推理強度「max」，此模型可選：low、medium、high");
     expect(b.area.value).toBe("/effort max");
-    expect(seg()?.textContent).toBe("推理高");
+    expect(level()).toBe("高");
     await b.type("/effort ");
     await b.press("Escape");
     await b.press("Enter");
     expect(b.area.value).toBe("");
     expect(seg()?.getAttribute("aria-expanded")).toBe("true");
-    expect(menu()?.querySelectorAll("[role=menuitemradio]")).toHaveLength(3);
+    expect(thumb()?.max).toBe("2");
     unmount();
   });
 
@@ -2020,7 +2069,7 @@ describe("effort: the level beside the model, its menu, and what the message car
   });
 
   test("while a turn runs, the levels are listed but cannot be picked, and say why", async () => {
-    const { h, root, seg, openConv, unmount } = await ready();
+    const { h, root, level, openConv, unmount } = await ready();
     await openConv("甲");
     await act(async () =>
       h.last().receive(server("turn", { turn: "t-1", state: "started" }, { conv: "conv-1" })),
@@ -2033,7 +2082,7 @@ describe("effort: the level beside the model, its menu, and what the message car
     await b.press("Escape");
     await b.press("Enter");
     expect(b.said()).toBe("回合結束後才能改");
-    expect(seg()?.textContent).toBe("推理高");
+    expect(level()).toBe("高");
     unmount();
   });
 
@@ -2127,7 +2176,7 @@ describe("the model menu: spending by provider, each model's window and levels, 
     });
     const seg = () => r.root.querySelector(".model-anchor .run-seg") as HTMLButtonElement;
     const menu = () =>
-      document.querySelector("[role=menu][aria-label=選擇模型]") as HTMLElement | null;
+      document.querySelector('[aria-label="選擇模型與推理強度"]') as HTMLElement | null;
     // Base UI moves a menu's focus by keys on the next frame.
     const key = async (k: string) => {
       await act(async () => {
@@ -2152,12 +2201,9 @@ describe("the model menu: spending by provider, each model's window and levels, 
     expect(menu()?.querySelector(".model-menu-head .sg-tag.error")?.textContent).toBe(
       "已達停用門檻（95%）",
     );
-    const options = [
-      ...(menu()?.querySelectorAll<HTMLButtonElement>("[role=menuitemradio]") ?? []),
-    ];
-    // Base UI marks a menu item off with aria-disabled; it keeps no native disabled.
+    const options = [...(menu()?.querySelectorAll<HTMLButtonElement>(".model-menu-option") ?? [])];
     const off = (o: HTMLElement) => o.getAttribute("aria-disabled") === "true";
-    expect(options.map((o) => [o.textContent, o.getAttribute("aria-checked"), off(o)])).toEqual([
+    expect(options.map((o) => [o.textContent, o.getAttribute("aria-pressed"), off(o)])).toEqual([
       ["Model Acontext 200K · 推理 低–高", "true", false],
       ["Model Ccontext 128K · 不支援推理強度", "false", false],
       ["Gcontext 1M · 推理 低–高", "false", true],
@@ -2166,16 +2212,15 @@ describe("the model menu: spending by provider, each model's window and levels, 
       "這個對話還沒有訊息，可以直接換模型。送出第一則訊息後，模型就綁在對話上。",
     );
     expect(document.activeElement).toBe(options[0]);
-    await key("ArrowDown");
-    expect(document.activeElement).toBe(options[1]);
-    // Base UI keeps an item that is off in the key order, as the WAI-ARIA menu pattern has it:
-    // reached, it says why it cannot be picked; Enter on it does nothing.
-    await key("ArrowDown");
-    expect(document.activeElement).toBe(options[2]);
-    await key("Enter");
-    expect(menu()).not.toBeNull();
-    await key("ArrowDown");
-    expect(document.activeElement).toBe(options[0]);
+    // A model that is off stays in the Tab order, as the menu had it: reached, it says why it
+    // cannot be picked; pressing it does nothing.
+    expect(options.map((o) => [o.disabled, o.tabIndex])).toEqual([
+      [false, 0],
+      [false, 0],
+      [false, 0],
+    ]);
+    await act(async () => options[2]?.click());
+    expect([menu() === null, seg().textContent]).toEqual([false, "Model A中"]);
     await key("Escape");
     expect(menu()).toBeNull();
     expect(document.activeElement).toBe(seg());

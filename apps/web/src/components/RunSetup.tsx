@@ -1,5 +1,5 @@
 import type { WireModel } from "@tars/protocol";
-import type { FocusEvent, Ref } from "react";
+import { type FocusEvent, type Ref, useRef } from "react";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -9,6 +9,14 @@ import {
   DropdownMenuRadioItem,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
+import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
+import {
+  Slider,
+  SliderControl,
+  SliderIndicator,
+  SliderThumb,
+  SliderTrack,
+} from "@/components/ui/slider";
 import { Icon } from "./Icon.tsx";
 import { type ModelRef, type Spend, SpendText, windowText } from "./ModelSheet.tsx";
 import { reasonText } from "../reasons.ts";
@@ -126,13 +134,101 @@ export interface ModeControl {
 
 const modeName = (m: ApprovalMode) => MODES.find((x) => x.mode === m)?.name ?? m;
 
-const optionsOf = (e: EffortControl) =>
-  e.levels.map((level) => ({ level, on: level === e.current }));
+/** The effort the button and the slider say: none for a model that takes no level. */
+const shownEffort = (e: EffortControl | undefined) =>
+  e === undefined || e.levels.length === 0 || e.current === undefined ? undefined : e.current;
+
+/** The model and the effort for a screen reader: the bars say it only to the eye. */
+const setupLabel = (model: string, e: EffortControl | undefined) => {
+  const level = shownEffort(e);
+  if (level === undefined) return `模型 ${model}`;
+  const moved =
+    e?.movedFrom === undefined
+      ? ""
+      : `（這個模型不支援推理 ${effortName(e.movedFrom)}，改用 ${effortName(level)}）`;
+  return `模型 ${model}，推理強度 ${effortName(level)}${moved}`;
+};
+
+/** The reference's signal bars: one a level the model takes, lit up to the one picked. */
+function EffortBars(props: { levels: readonly string[]; current: string }) {
+  const lit = props.levels.indexOf(props.current) + 1;
+  return (
+    <span className="effort-bars" aria-hidden="true">
+      {props.levels.map((l, i) => (
+        <i key={l} className={i < lit ? "on" : undefined} />
+      ))}
+    </span>
+  );
+}
 
 /**
- * The prototype's joined control beside the send button: the model, then the effort level. On a
- * desktop each drops a menu (shadcn's dropdown-menu, one choice) from its button; a phone gets a
- * sheet instead (ModelSheet, EffortSheet), so the buttons there are plain.
+ * The effort as a slider whose stops are the levels the model takes. Shown, not hidden, while it
+ * cannot be changed, with why.
+ */
+export function EffortSlider(props: {
+  effort: EffortControl;
+  thumb?: Ref<HTMLInputElement>;
+  /** Whose levels these are, where the model shown beside it may be another. */
+  title?: string;
+}) {
+  const e = props.effort;
+  const at = Math.max(0, e.levels.indexOf(e.current ?? ""));
+  const off = e.disabled !== undefined || e.levels.length < 2;
+  return (
+    <div className="effort-slider">
+      <div className="effort-slider-head">
+        <span>{props.title ?? "推理強度"}</span>
+        <span className="effort-slider-value">
+          {e.current === undefined ? "不適用" : effortName(e.current)}
+        </span>
+      </div>
+      <Slider
+        value={at}
+        min={0}
+        max={Math.max(1, e.levels.length - 1)}
+        step={1}
+        disabled={off}
+        onValueChange={(v: number) => {
+          const level = e.levels[v];
+          if (level !== undefined && level !== e.current) e.onPick(level);
+        }}
+      >
+        <SliderControl className="effort-slider-control">
+          <SliderTrack className="effort-slider-track">
+            <span className="effort-slider-ticks" aria-hidden="true">
+              {e.levels.map((l) => (
+                <i key={l} />
+              ))}
+            </span>
+            <SliderIndicator className="effort-slider-fill" />
+            <SliderThumb
+              className="effort-slider-thumb"
+              aria-label="推理強度"
+              getAriaValueText={(_t: string, v: number) => effortName(e.levels[v] ?? "")}
+              {...(props.thumb === undefined ? {} : { inputRef: props.thumb })}
+            />
+          </SliderTrack>
+        </SliderControl>
+      </Slider>
+      <div className="effort-slider-ends" aria-hidden="true">
+        <span>較快</span>
+        <span>思考較久</span>
+      </div>
+      {e.movedFrom === undefined || e.current === undefined ? null : (
+        <p className="effort-slider-note">
+          這個模型不支援推理 {effortName(e.movedFrom)}，改用 {effortName(e.current)}
+        </p>
+      )}
+      {e.disabled === undefined ? null : <p className="effort-slider-note">{e.disabled}</p>}
+    </div>
+  );
+}
+
+/**
+ * The composer's run setup, left of the send button: one button for the model and its effort,
+ * then the approval mode. On a desktop the first opens a card upward (the model list, then the
+ * effort slider) and the mode a menu; a phone gets sheets instead (ModelSheet, ModeSheet), so its
+ * buttons are plain.
  */
 export function RunSetup(props: {
   compact: boolean;
@@ -146,6 +242,10 @@ export function RunSetup(props: {
   const m = props.model;
   const e = props.effort;
   const a = props.mode;
+  const chosen = useRef<HTMLButtonElement>(null);
+  const thumb = useRef<HTMLInputElement>(null);
+  const level = shownEffort(e);
+  const slider = e !== undefined && e.levels.length > 0;
   const modeDropped = a !== undefined && a.open && !props.compact && a.disabled === undefined;
   // The shield and the name say it on a phone, where the word 核准 is left out for room; a
   // screen reader hears the whole of it.
@@ -162,49 +262,43 @@ export function RunSetup(props: {
               <Icon name="shield" size={14} />
               <span className="run-seg-label">核准</span>
               <span>{modeName(a.current)}</span>
-              <Icon name="chevron" />
+              <span className="chev-up">
+                <Icon name="chevron" />
+              </span>
             </>
           ),
         };
-  const none = e !== undefined && e.levels.length === 0;
-  const dropped = e !== undefined && e.open && !props.compact && !none && e.disabled === undefined;
-  const modelDropped = m.open && !props.compact && m.disabled === undefined;
+  // /effort opens the same card as the button, with the focus on the slider.
+  const fromEffort = e?.open === true && !m.open;
+  const dropped = (m.open || e?.open === true) && !props.compact && m.disabled === undefined;
+  const close = () => {
+    m.onOpen(false);
+    e?.onOpen(false);
+  };
   const providers = [...new Set(m.models.map((x) => x.provider))];
   const modelSeg = {
     className: "run-seg",
     disabled: m.disabled !== undefined,
-    title: m.disabled ?? "選擇模型",
+    title: m.disabled ?? "選擇模型與推理強度",
+    "aria-label": setupLabel(m.label, e),
     children: (
       <>
-        <span className="run-seg-label">模型</span>
-        <span>{m.label}</span>
-        <Icon name="chevron" />
+        <span className="run-model">{m.label}</span>
+        {level === undefined || e === undefined ? null : (
+          <>
+            <EffortBars levels={e.levels} current={level} />
+            <span className="run-effort">{effortName(level)}</span>
+          </>
+        )}
+        {e?.movedFrom === undefined || level === undefined ? null : (
+          <span className="status-dot warn" aria-hidden="true" />
+        )}
+        <span className="chev-up">
+          <Icon name="chevron" />
+        </span>
       </>
     ),
   };
-  const effortSeg =
-    e === undefined
-      ? undefined
-      : {
-          className: "run-seg",
-          disabled: none || e.disabled !== undefined,
-          title: none ? "這個模型不支援推理強度" : (e.disabled ?? "調整推理強度"),
-          children: (
-            <>
-              {e.movedFrom === undefined || e.current === undefined ? null : (
-                <>
-                  <span className="status-dot warn" aria-hidden="true" />
-                  <span className="sr-only">
-                    這個模型不支援推理 {effortName(e.movedFrom)}，改用 {effortName(e.current)}：
-                  </span>
-                </>
-              )}
-              <span className="run-seg-label">推理</span>
-              <span>{none || e.current === undefined ? "不適用" : effortName(e.current)}</span>
-              {none ? null : <Icon name="chevron" />}
-            </>
-          ),
-        };
   return (
     <>
       <span className="effort-toast" role="status" hidden={!props.toast}>
@@ -228,15 +322,20 @@ export function RunSetup(props: {
               {...modelSeg}
             />
           ) : (
-            <DropdownMenu open={modelDropped} onOpenChange={m.onOpen}>
-              <DropdownMenuTrigger ref={m.trigger} {...modelSeg} />
-              <DropdownMenuContent
+            // Modal, as the sheets: the page behind takes no presses, and Tab stays in the card.
+            <Popover
+              open={dropped}
+              modal
+              onOpenChange={(o: boolean) => (o ? m.onOpen(true) : close())}
+            >
+              <PopoverTrigger ref={m.trigger} {...modelSeg} />
+              <PopoverContent
                 className="model-popover sg-popover"
                 side="top"
-                align="end"
+                align="start"
                 sideOffset={8}
-                aria-label="選擇模型"
-                onFocus={toChecked}
+                aria-label="選擇模型與推理強度"
+                initialFocus={() => (fromEffort ? thumb.current : chosen.current) ?? true}
               >
                 {m.models.length === 0 ? (
                   <div className="task-notice warn">
@@ -248,111 +347,60 @@ export function RunSetup(props: {
                     </div>
                   </div>
                 ) : null}
-                <DropdownMenuRadioGroup
-                  className="model-menu-groups"
-                  value={m.current === undefined ? "" : keyOf(m.current)}
-                  onValueChange={(v: string) => {
-                    const x = m.models.find((y) => keyOf(y) === v);
-                    if (x !== undefined) m.onChoose({ provider: x.provider, id: x.id });
-                  }}
-                >
-                  {providers.map((p) => {
-                    const spend = m.spend(p);
-                    return (
-                      <DropdownMenuGroup className="model-menu-group" key={p}>
-                        <DropdownMenuLabel className="model-menu-head">
-                          <span>{providerName(p)}</span>
-                          <SpendText spend={spend} className="mono" />
-                        </DropdownMenuLabel>
-                        {m.models
-                          .filter((x) => x.provider === p)
-                          .map((x) => {
-                            const on = isModel(x, m.current);
-                            const sub = [
-                              x.window === undefined
-                                ? undefined
-                                : `context ${windowText(x.window)}`,
-                              x.unusable === undefined
-                                ? effortRange(x.effortLevels)
-                                : reasonText(x.unusable),
-                            ].filter((t) => t !== undefined);
-                            return (
-                              <DropdownMenuRadioItem
-                                key={x.id}
-                                value={keyOf(x)}
-                                className={on ? "model-menu-option active" : "model-menu-option"}
-                                nativeButton
-                                render={<button type="button" />}
-                                disabled={
-                                  !on && (x.unusable !== undefined || spend?.stopped === true)
-                                }
-                              >
-                                <span className="model-menu-main">
-                                  <span className="model-menu-name">{x.label}</span>
-                                  <span className="model-menu-sub">{sub.join(" · ")}</span>
-                                </span>
-                              </DropdownMenuRadioItem>
-                            );
-                          })}
-                      </DropdownMenuGroup>
-                    );
-                  })}
-                </DropdownMenuRadioGroup>
+                {providers.map((p) => {
+                  const spend = m.spend(p);
+                  return (
+                    <div
+                      className="model-menu-group"
+                      key={p}
+                      role="group"
+                      aria-label={providerName(p)}
+                    >
+                      <div className="model-menu-head">
+                        <span>{providerName(p)}</span>
+                        <SpendText spend={spend} className="mono" />
+                      </div>
+                      {m.models
+                        .filter((x) => x.provider === p)
+                        .map((x) => {
+                          const on = isModel(x, m.current);
+                          // Off, yet in the Tab order: reached, it says why it cannot be picked.
+                          const off = !on && (x.unusable !== undefined || spend?.stopped === true);
+                          const sub = [
+                            x.window === undefined ? undefined : `context ${windowText(x.window)}`,
+                            x.unusable === undefined
+                              ? effortRange(x.effortLevels)
+                              : reasonText(x.unusable),
+                          ].filter((t) => t !== undefined);
+                          return (
+                            <button
+                              key={x.id}
+                              ref={on ? chosen : undefined}
+                              type="button"
+                              className={on ? "model-menu-option active" : "model-menu-option"}
+                              aria-pressed={on}
+                              aria-disabled={off}
+                              onClick={() => {
+                                if (!off) m.onChoose({ provider: x.provider, id: x.id });
+                              }}
+                            >
+                              <span className="model-menu-main">
+                                <span className="model-menu-name">{x.label}</span>
+                                <span className="model-menu-sub">{sub.join(" · ")}</span>
+                              </span>
+                              {on ? <Icon name="check" /> : null}
+                            </button>
+                          );
+                        })}
+                    </div>
+                  );
+                })}
                 <p className="model-menu-note">{m.note}</p>
-              </DropdownMenuContent>
-            </DropdownMenu>
+                {!slider || e === undefined ? null : <EffortSlider effort={e} thumb={thumb} />}
+              </PopoverContent>
+            </Popover>
           )}
         </div>
-        {e === undefined || effortSeg === undefined ? null : (
-          <div className="effort-anchor">
-            {props.compact ? (
-              <button
-                type="button"
-                aria-haspopup="dialog"
-                aria-expanded={e.open}
-                onClick={() => e.onOpen(!e.open)}
-                {...effortSeg}
-              />
-            ) : (
-              <DropdownMenu open={dropped} onOpenChange={e.onOpen}>
-                <DropdownMenuTrigger {...effortSeg} />
-                <DropdownMenuContent
-                  className="effort-popover sg-popover"
-                  side="top"
-                  align="end"
-                  sideOffset={8}
-                  aria-label="選擇推理強度"
-                  onFocus={toChecked}
-                >
-                  <DropdownMenuRadioGroup
-                    className="effort-options"
-                    value={e.current ?? ""}
-                    onValueChange={e.onPick}
-                  >
-                    {optionsOf(e).map(({ level, on }) => (
-                      <DropdownMenuRadioItem
-                        key={level}
-                        value={level}
-                        className={on ? "effort-option active" : "effort-option"}
-                        nativeButton
-                        render={<button type="button" />}
-                      >
-                        <div>
-                          <div className="effort-option-title">
-                            {effortName(level)}（{level}）
-                          </div>
-                          {NOTES[level] === undefined ? null : (
-                            <div className="effort-option-note">{NOTES[level]}</div>
-                          )}
-                        </div>
-                      </DropdownMenuRadioItem>
-                    ))}
-                  </DropdownMenuRadioGroup>
-                </DropdownMenuContent>
-              </DropdownMenu>
-            )}
-          </div>
-        )}
         {a === undefined || modeSeg === undefined ? null : (
           <div className="mode-anchor">
             {props.compact ? (
@@ -367,17 +415,17 @@ export function RunSetup(props: {
               <DropdownMenu open={modeDropped} onOpenChange={a.onOpen}>
                 <DropdownMenuTrigger {...modeSeg} />
                 <DropdownMenuContent
-                  className="effort-popover mode-popover sg-popover"
+                  className="model-popover mode-popover sg-popover"
                   side="top"
-                  align="end"
+                  align="start"
                   sideOffset={8}
                   aria-label={MODE_TITLE}
                   onFocus={toChecked}
                 >
-                  <DropdownMenuGroup>
+                  <DropdownMenuGroup className="model-menu-group">
                     <DropdownMenuLabel className="model-menu-head">{MODE_TITLE}</DropdownMenuLabel>
                     <DropdownMenuRadioGroup
-                      className="effort-options"
+                      className="model-menu-group"
                       value={a.current}
                       onValueChange={(v: string) => {
                         if (v !== a.current) a.onPick(v as ApprovalMode);
@@ -388,14 +436,16 @@ export function RunSetup(props: {
                         <DropdownMenuRadioItem
                           key={mode}
                           value={mode}
-                          className={mode === a.current ? "effort-option active" : "effort-option"}
+                          className={
+                            mode === a.current ? "model-menu-option active" : "model-menu-option"
+                          }
                           nativeButton
                           render={<button type="button" />}
                         >
-                          <div>
-                            <div className="effort-option-title">{name}</div>
-                            <div className="effort-option-note">{rule}</div>
-                          </div>
+                          <span className="model-menu-main">
+                            <span className="model-menu-name">{name}</span>
+                            <span className="model-menu-sub">{rule}</span>
+                          </span>
                         </DropdownMenuRadioItem>
                       ))}
                     </DropdownMenuRadioGroup>
@@ -453,8 +503,6 @@ export function ModeSheet(props: { mode: ModeControl }) {
   );
 }
 
-const keyOf = (r: ModelRef) => `${r.provider}\u0000${r.id}`;
-
 /**
  * Base UI's menu takes the focus to its first item on opening; the prototype's starts on the
  * chosen one, as a select does. Once per opening: the popup is a new element each time.
@@ -471,7 +519,7 @@ function toChecked(e: FocusEvent<HTMLDivElement>) {
   if (chosen !== null && chosen !== e.target) chosen.focus();
 }
 
-/** The phone's effort sheet (the prototype's overlay "effort"). */
+/** The phone's effort sheet (the prototype's overlay "effort"), opened by /effort. */
 export function EffortSheet(props: { effort: EffortControl; modelLabel: string }) {
   const close = () => props.effort.onOpen(false);
   return (
@@ -489,25 +537,7 @@ export function EffortSheet(props: { effort: EffortControl; modelLabel: string }
         </>
       }
     >
-      {optionsOf(props.effort).map(({ level, on }) => (
-        <button
-          key={level}
-          className={on ? "model-option selected" : "model-option"}
-          type="button"
-          aria-pressed={on}
-          onClick={() => props.effort.onPick(level)}
-        >
-          <div>
-            <div className="model-option-name">
-              {effortName(level)}（{level}）
-            </div>
-            {NOTES[level] === undefined ? null : (
-              <div className="model-option-id">{NOTES[level]}</div>
-            )}
-          </div>
-          {on ? <Icon name="check" /> : null}
-        </button>
-      ))}
+      <EffortSlider effort={props.effort} />
     </Panel>
   );
 }
