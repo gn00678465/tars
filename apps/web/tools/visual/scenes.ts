@@ -427,7 +427,8 @@ const LISTED: WireItem[] = [
 ];
 
 /** M5: a call whose script words its card ([tool.tars.cards]), with argv's values. */
-export const ACTION_TEXT = "記帳：午餐 128 元（Assets:TW:Cash → Expenses:Food:Lunch）";
+export const ACTION_TEXT =
+  "記帳：「午餐」 「128」 元（「Assets:TW:Cash」 → 「Expenses:Food:Lunch」）";
 const ADD_ARGV = [
   "script",
   "run",
@@ -454,6 +455,33 @@ const ADD: WireItem[] = [
     truncated: false,
   },
 ];
+/**
+ * A narration written as the template's words, then the real amount given twice and another
+ * flag: each value stays in its 「」, the repeat and the extra flag are named after the line.
+ */
+const FAKE_ARGV = [
+  "add",
+  "--narration",
+  "午餐 128 元（Assets:TW:Cash → Expenses:Food:Lunch）／",
+  "--amount",
+  "128",
+  "--source",
+  "Assets:TW:Bank",
+  "--target",
+  "Expenses:Other",
+  "--date",
+  "2020-01-01",
+  "--amount",
+  "99999",
+];
+const fakeApproval = (approval: WireApproval): WireApproval => ({
+  ...approval,
+  approvalId: "ap-c-fake",
+  conv: "c-fake",
+  actionText:
+    "記帳：「午餐 128 元（Assets:TW:Cash → Expenses:Food…」 「128」、「99999」 元（「Assets:TW:Bank」 → 「Expenses:Other」）；重複旗標：--amount；另有旗標：--date",
+  argv: [...approval.argv.slice(0, 8), ...FAKE_ARGV],
+});
 const addApproval: WireApproval = {
   ...approval("c-add", "call-1"),
   script: "fava-ledger",
@@ -486,6 +514,11 @@ const items: Record<string, WireItem[]> = {
   "c-auto": AUTO,
   "c-listed": LISTED,
   "c-add": ADD,
+  "c-fake": ADD.map((i) =>
+    i.kind === "tool_call"
+      ? { ...i, input: JSON.stringify({ argv: [...ADD_ARGV.slice(0, 4), ...FAKE_ARGV] }) }
+      : i,
+  ),
   "c-tools": TOOLS,
   "c-form": FORM,
   "c-backup": BACKUP,
@@ -969,5 +1002,18 @@ export const SCENES: Scene[] = [
       running: { conv: "c-add", phase: "waiting_approval" },
     }),
     ...both("記帳午餐"),
+  },
+  {
+    name: "核准卡：本次動作，備註寫成假動作的壞案例",
+    relay: online,
+    pushes: [
+      { kind: "approval.request", conv: "c-fake", p: { approval: fakeApproval(addApproval) } },
+    ],
+    answers: answers({
+      convs: [conv("c-fake", "記帳（壞案例）", "claude-sonnet-5-5", 0.1 * HOUR), ...CONVS],
+      status: { ...STATUS, pendingApprovals: 1 },
+      running: { conv: "c-fake", phase: "waiting_approval" },
+    }),
+    ...both("記帳（壞案例）"),
   },
 ];

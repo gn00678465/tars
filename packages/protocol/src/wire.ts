@@ -2,6 +2,7 @@ import { z } from "zod";
 import { utf8Bytes } from "./bytes.ts";
 import { id } from "./envelope.ts";
 import {
+  ACTION_TEXT_CHARS,
   ARGV_CHARS,
   ARGV_ITEMS,
   DATA_KEYS,
@@ -189,7 +190,7 @@ export const wireApproval = z.strictObject({
    * script has no line for it, or from a local end older than the field; a page older than the
    * field refuses a card that has it, so the page is deployed first.
    */
-  actionText: z.string().max(200).optional(),
+  actionText: z.string().max(ACTION_TEXT_CHARS).optional(),
   effects: z.string().max(32),
   domains: z.array(z.string().max(256)).max(32),
   secret: z.string().max(128).nullable(),
