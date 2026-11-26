@@ -351,10 +351,18 @@ export interface ApprovalRecord {
   readonly expiresAt: number;
 }
 
+/** auto_basis of a run on the owner's list, not an approval id: the page tells them apart. */
+export const ALLOWLIST = "allowlist:";
+
 export interface ChatConfig {
   readonly effort: Effort;
   /** The provider tars chat uses without --model. */
   readonly provider: Provider;
   /** Archived this many days ago, tars chat --delete-archived deletes it; absent, it is off. */
   readonly delete_archived_after_days?: number;
+  /**
+   * The page's Auto runs these without a card: script name to the subcommands (the first word
+   * after --) the owner checked are read-only. Only config.toml sets it; empty is none.
+   */
+  readonly auto_subcommands: Readonly<Record<string, readonly string[]>>;
 }

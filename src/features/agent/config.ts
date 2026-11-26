@@ -1,9 +1,10 @@
+import { ID_CHARS } from "@tars/protocol";
 import { readFile } from "node:fs/promises";
 import { TarsError } from "../../core/exit.ts";
 import type { TarsPaths } from "../../core/paths.ts";
 import { PROVIDERS, type Provider } from "../../core/secrets.ts";
 import { isRecord, SLUG } from "../script/metadata.ts";
-import { EFFORTS, type CacheTtl, type ChatConfig } from "./types.ts";
+import { ALLOWLIST, EFFORTS, type CacheTtl, type ChatConfig } from "./types.ts";
 
 export interface ProviderConfig {
   readonly enabled: boolean;
@@ -101,7 +102,11 @@ export const DEFAULT_LIMITS: Limits = {
   cache_ttl: "5m",
 };
 
-export const DEFAULT_CHAT: ChatConfig = { effort: "medium", provider: "anthropic" };
+export const DEFAULT_CHAT: ChatConfig = {
+  effort: "medium",
+  provider: "anthropic",
+  auto_subcommands: {},
+};
 
 export const DEFAULT_WIKI: WikiConfig = { daily_cap_usd: 1, monthly_cap_usd: 10, model: "" };
 
@@ -153,6 +158,10 @@ cache_ttl = "5m"         # 或 "1h"
 effort = "medium"        # low | medium | high | xhigh | max
 provider = "anthropic"   # 不帶 --model 時用哪一家
 # delete_archived_after_days = 90   # 封存超過這麼多天的對話，tars chat --delete-archived 會刪掉內容（保留花費）；不設是關閉
+
+# 網頁的 Auto 不出卡就執行的唯讀子指令：腳本名 = [-- 後第一個詞]。先確認那些子指令沒有寫檔或上傳的旗標。
+# [chat.auto_subcommands]
+# 腳本名稱 = ["query"]
 
 [wiki]
 daily_cap_usd = 1        # 同步的每日上限（UTC 日）
@@ -237,6 +246,7 @@ export function parseConfig(toml: unknown): {
             Number.MAX_SAFE_INTEGER,
           ),
         }),
+    auto_subcommands: parseAutoSubcommands(fields.subtable("auto_subcommands"), problems),
   };
   fields.rejectUnknown();
   const wiki = parseWiki(section(top, "wiki", problems), problems);
@@ -494,10 +504,60 @@ class Fields {
     return this.read(key, fallback, fallback, rule, (v) => Array.isArray(v) && v.every(accept));
   }
 
+  /** A table under this one; {} when absent. */
+  subtable(key: string): Record<string, unknown> {
+    this.seen.add(key);
+    const value = this.table[key];
+    if (value === undefined) return {};
+    if (isRecord(value)) return value;
+    this.problems.push(`[${this.name}.${key}] must be a table`);
+    return {};
+  }
+
   rejectUnknown(): void {
     for (const key of Object.keys(this.table))
       if (!this.seen.has(key)) this.problems.push(`[${this.name}] has unknown key ${key}`);
   }
+}
+
+/**
+ * [chat.auto_subcommands]: each key an approved script's name, each value its subcommands, as the
+ * word after -- is matched exactly.
+ */
+function parseAutoSubcommands(
+  table: Record<string, unknown>,
+  problems: string[],
+): Record<string, readonly string[]> {
+  const out: Record<string, readonly string[]> = {};
+  for (const [name, value] of Object.entries(table)) {
+    const at = `[chat.auto_subcommands] ${name}`;
+    if (!SLUG.test(name)) {
+      problems.push(`${at} is not a script name`);
+      continue;
+    }
+    if (
+      !Array.isArray(value) ||
+      value.length === 0 ||
+      !value.every((v) => typeof v === "string" && v !== "" && !v.startsWith("-"))
+    ) {
+      problems.push(`${at} must be a list of subcommands, none empty or starting with -`);
+      continue;
+    }
+    if (new Set(value).size !== value.length) {
+      problems.push(`${at} lists a subcommand twice`);
+      continue;
+    }
+    // auto_basis is "allowlist:<name> <sub>" and travels as a protocol id.
+    const long = value.find((v) => `${ALLOWLIST}${name} ${v}`.length > ID_CHARS);
+    if (long !== undefined) {
+      problems.push(
+        `${at} with ${long} is over ${ID_CHARS - ALLOWLIST.length - 1} characters together`,
+      );
+      continue;
+    }
+    out[name] = value as string[];
+  }
+  return out;
 }
 
 const isFiniteNumber = (v: unknown): v is number => typeof v === "number" && Number.isFinite(v);

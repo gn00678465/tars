@@ -238,7 +238,7 @@ export const MODES: readonly { mode: ApprovalMode; name: string; rule: string }[
   {
     mode: "auto",
     name: "Auto",
-    rule: "同一對話內已核准過的相同動作不再詢問；寫到外部或使用金鑰的動作仍會詢問",
+    rule: "同一對話內已核准過的相同動作、以及你在設定檔列出的唯讀子指令不再詢問；其他寫到外部或使用金鑰的動作仍會詢問",
   },
 ];
 

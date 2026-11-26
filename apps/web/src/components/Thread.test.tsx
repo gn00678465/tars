@@ -650,6 +650,18 @@ test("M5 story 3: a call Auto let run says so in words, with the approval it rel
   expect(plain.root.textContent).not.toContain("自動核准");
 });
 
+test("M5: a call run on the owner's list says the subcommand, shield and words, no approval id", async () => {
+  const { root } = await render(
+    <Thread
+      state={result({ durationMs: 840, autoBasis: "allowlist:fava-ledger query" })}
+      after={() => null}
+    />,
+  );
+  const mark = root.querySelector(".tool-step-auto");
+  expect(mark?.textContent).toBe("自動核准（唯讀子指令 fava-ledger query）");
+  expect(mark?.querySelector("svg")).not.toBeNull();
+});
+
 test("a skill's message shows as typed; a sentence typed to look like one, as it is", async () => {
   const sent = (seq: number, text: string): WireItem => ({
     seq,
