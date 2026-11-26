@@ -386,8 +386,8 @@ export function App({ socket, now }: { socket: Socket; now: () => number }) {
     // click) is not sent. The second line: the time window below stays.
     if (dock.current.paged && dock.current.ids.has(approvalId) && dock.current.shown !== approvalId)
       return;
-    // A card put in the place of one that went was not chosen: it is held as another card's
-    // decision is, the wait starting again on each press.
+    // A card put in the place of one that went, or changed to by the pager, was not read yet:
+    // it is held as another card's decision is, the wait starting again on each press.
     const put = shownBy.current;
     if (put?.approvalId === approvalId && at - put.at < OTHER_CARD_MS) {
       shownBy.current = { ...put, at };
@@ -880,12 +880,15 @@ export function App({ socket, now }: { socket: Socket; now: () => number }) {
                 <PinnedDock
                   shown={shown}
                   settled={keepFocus}
-                  onShow={(id) =>
+                  onShow={(id) => {
+                    // A short card's buttons can come where the last one's were (細節 closed
+                    // since 2026-11-26): held as a card put there is.
+                    shownBy.current = { approvalId: id, at: now() };
                     setPicked({
                       id,
                       at: pinned.findIndex((c) => c.approval.approvalId === id),
-                    })
-                  }
+                    });
+                  }}
                   cards={pinned.map((card) => ({
                     id: card.approval.approvalId,
                     ...originOf(card.approval),
@@ -902,7 +905,10 @@ export function App({ socket, now }: { socket: Socket; now: () => number }) {
                         localNow={localNow(state, tick)}
                         onDecide={(d) => decide(card, d)}
                         focus={card.approval.approvalId === first}
-                        quiet={quiet}
+                        // Pinned, the dock stays at the card's top when it comes: its risk badge
+                        // and summary in sight, not scrolled away to reach deny (deny has the
+                        // focus all the same; the note below says the buttons are further down).
+                        quiet
                         pageNow={tick}
                         {...(blocked === undefined ? {} : { blocked })}
                         origin={{

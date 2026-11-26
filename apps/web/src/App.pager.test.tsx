@@ -434,6 +434,21 @@ describe("held: each way a card is put before a hand that was pressing (pager_re
     t.unmount();
   });
 
+  test("› with none decided: the card changed to is held 1000 ms, the wait restarting, then sent", async () => {
+    const t = await dock(1, 2);
+    await t.go("next");
+    expect(t.inPage()).toEqual(["s2"]);
+    await t.press("approve");
+    expect(t.decisions()).toEqual([]);
+    await act(async () => t.h.advance(999));
+    await t.press("deny");
+    expect(t.decisions()).toEqual([]);
+    await act(async () => t.h.advance(1_000));
+    await t.press("approve");
+    expect(t.decisions()).toEqual(["approved@approval-2"]);
+    t.unmount();
+  });
+
   test("a decision not sent (the connection gone) moves no focus (M10)", async () => {
     const t = await dock(1, 2);
     const approve = t.button("approve") as HTMLButtonElement;

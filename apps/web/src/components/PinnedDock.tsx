@@ -30,7 +30,7 @@ const stateOf = (c: DockCard) =>
 /**
  * The cards from other conversations, above the composer: set off from the thread so none is read
  * as this conversation's, and bounded so the composer always shows. Cut off by the bound, it says
- * there is more below.
+ * which way the rest is.
  *
  * Two or more go one at a time behind a pager (M4-P4b): only the one shown is in the page, so no
  * other card's button can be pressed, focused or clicked by a script. Which one is shown is App's
@@ -47,10 +47,13 @@ export function PinnedDock(props: {
 }) {
   const scroll = useRef<HTMLDivElement>(null);
   const box = useRef<HTMLDivElement>(null);
-  const [more, setMore] = useState(false);
+  // Where the rest is: below first (the buttons, at a card's arrival), else above.
+  const [more, setMore] = useState<"down" | "up" | undefined>(undefined);
   const check = () => {
     const el = scroll.current;
-    if (el !== null) setMore(el.scrollHeight - el.scrollTop - el.clientHeight > 1);
+    if (el === null) return;
+    const below = el.scrollHeight - el.scrollTop - el.clientHeight > 1;
+    setMore(below ? "down" : el.scrollTop > 1 ? "up" : undefined);
   };
   // After every render (a card came, went or changed) and whenever its size changes.
   useLayoutEffect(check);
@@ -104,11 +107,12 @@ export function PinnedDock(props: {
         `第 ${at + 1} 張，共 ${cards.length} 張：${shown.title}，${shown.script}，${stateOf(shown)}`,
       );
   }, [shown?.id]);
-  const moreNote = more ? (
-    <div className="pinned-more" aria-hidden="true">
-      還有內容，向下捲動
-    </div>
-  ) : null;
+  const moreNote =
+    more === undefined ? null : (
+      <div className="pinned-more" aria-hidden="true">
+        {more === "down" ? "還有內容，向下捲動" : "上方還有內容，向上捲動"}
+      </div>
+    );
   const waits = (cs: readonly DockCard[]) => cs.filter((c) => c.state === "wait").length;
   const before = waits(cards.slice(0, at));
   const after = waits(cards.slice(at + 1));

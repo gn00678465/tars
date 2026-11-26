@@ -188,7 +188,10 @@ export function ApprovalCard(props: {
   // M5 story 4: the script's own summary, fixed when it went in, never the model's words; none,
   // the action's name instead of a made-up question.
   const title = a.summary.trim() === "" ? `${action} ${a.script}` : seen(a.summary);
-  const [open, setOpen] = useState(false);
+  // Which card 細節 is open for: kept while this card re-renders (countdown, ack), closed again
+  // when the pager shows another card in this place.
+  const [openFor, setOpenFor] = useState<string | undefined>(undefined);
+  const open = openFor === a.approvalId;
   const detailsId = useId();
   const cls = ["approval-card", `risk-${risk}`];
   if (resolved !== undefined) cls.push("state-resolved");
@@ -294,37 +297,39 @@ export function ApprovalCard(props: {
               金鑰 <span className="mono">{a.secret ?? "無"}</span>
             </span>
           </p>
-          <div className="approval-section">
-            <div className="approval-section-label">這次 TARS 要帶的參數（純文字原樣顯示）</div>
-            <dl>
-              <dt className="sr-only">內容</dt>
-              <dd className="approval-argv-wrap">
-                {/* Safari drops a list's role when its markers are off (app.css draws the numbers). */}
-                <ol className="argv approval-argv" role="list">
-                  {a.argv.map((arg, i) => (
-                    <li key={i}>
-                      <code>{argText(arg)}</code>
-                    </li>
-                  ))}
-                </ol>
-              </dd>
-            </dl>
-          </div>
           {/* Above the buttons, never under them: a thread that follows its end keeps them in
               place, one read from the top moves them down, and either way no button comes to
               where 細節 was pressed. Closed, its content is hidden: out of the tab order. */}
           <div className="approval-details">
+            {/* The owner's accepted risk (2026-11-26): the argv is behind 細節, closed at first,
+                with nothing said in its place. */}
             <button
               type="button"
               className="approval-details-toggle"
               aria-expanded={open}
               aria-controls={detailsId}
-              onClick={() => setOpen((o) => !o)}
+              onClick={() => setOpenFor(open ? undefined : a.approvalId)}
             >
               <Icon name="chevron" size={14} />
               細節
             </button>
             <div id={detailsId} className="approval-details-body" hidden={!open}>
+              <div className="approval-section approval-args">
+                <div className="approval-section-label">這次 TARS 要帶的參數（純文字原樣顯示）</div>
+                <dl>
+                  <dt className="sr-only">內容</dt>
+                  <dd className="approval-argv-wrap">
+                    {/* Safari drops a list's role when its markers are off (app.css draws the numbers). */}
+                    <ol className="argv approval-argv" role="list">
+                      {a.argv.map((arg, i) => (
+                        <li key={i}>
+                          <code>{argText(arg)}</code>
+                        </li>
+                      ))}
+                    </ol>
+                  </dd>
+                </dl>
+              </div>
               {a.summary.trim() === "" ? null : (
                 <dl className="approval-purpose">
                   <dt className="approval-field-key">目的（入庫時的腳本說明）</dt>

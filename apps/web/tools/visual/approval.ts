@@ -464,11 +464,18 @@ async function details(width: Width, where: string) {
     );
   const summary = page.locator(`${CARD} .approval-summary`).first();
   const text = (await summary.isVisible()) ? ((await summary.textContent()) ?? "") : "";
+  // A high-risk card's summary is whole: nothing cut off or scrolled sideways.
+  const whole = await summary.evaluate((e) => e.scrollWidth <= e.clientWidth + 1);
   const argv = await page.locator(`${CARD} ol.argv`).first().isVisible();
   const grid = await page.locator(`${CARD} .approval-grid`).first().isVisible();
   check(
-    text.includes("影響") && text.includes("連線") && text.includes("金鑰") && argv && !grid,
-    `${where} 細節收合時：摘要看得到「${text}」，argv 看得到 ${argv}，屬性格子看得到 ${grid}`,
+    text.includes("影響") &&
+      text.includes("連線") &&
+      text.includes("金鑰") &&
+      whole &&
+      !argv &&
+      !grid,
+    `${where} 細節收合時：摘要看得到且完整「${text}」（${whole}），argv 看得到 ${argv}，屬性格子看得到 ${grid}`,
   );
   const toggle = page.locator(`${CARD} .approval-details-toggle`).first();
   /** Presses 細節 where it is; then, is that point on a deciding button? */
@@ -486,20 +493,22 @@ async function details(width: Width, where: string) {
   };
   const before = await rects();
   const opened_ = await press();
-  const shown = await page.locator(`${CARD} .approval-grid`).first().isVisible();
+  const shown =
+    (await page.locator(`${CARD} .approval-grid`).first().isVisible()) &&
+    (await page.locator(`${CARD} ol.argv`).first().isVisible());
   const closed = await press();
   const trail = `${JSON.stringify(before)} → ${JSON.stringify(opened_.r)} → ${JSON.stringify(closed.r)}`;
   check(
     !opened_.under && !closed.under && shown && before.every((r) => r !== null),
-    `${where} 開關細節後，按下細節的那一點不在拒絕或核准上：${trail}；展開後屬性格子看得到 ${shown}`,
+    `${where} 開關細節後，按下細節的那一點不在拒絕或核准上：${trail}；展開後 argv 與屬性格子看得到 ${shown}`,
   );
-  // A thread that follows its end keeps the buttons where they were (the desktop scene does).
-  if (width === "desktop")
-    check(
-      JSON.stringify(before) === JSON.stringify(opened_.r) &&
-        JSON.stringify(before) === JSON.stringify(closed.r),
-      `${where} 展開與收合細節，拒絕與核准的位置不變：${trail}`,
-    );
+  // 細節 is above the buttons: they stay or move down, never up toward where it was pressed.
+  const tops = [before, opened_.r, closed.r].map((r) => r.map((b) => b?.[1] ?? 0));
+  check(
+    tops[1]!.every((t, i) => t >= tops[0]![i]! - 1) &&
+      tops[2]!.every((t, i) => t >= tops[0]![i]! - 1),
+    `${where} 開關細節，拒絕與核准不往上移：${trail}`,
+  );
   const sent = await decisions(page);
   check(sent.length === 0, `${where} 開關細節沒有送出決定：${JSON.stringify(sent)}`);
   await violations(page, where);

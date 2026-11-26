@@ -1594,7 +1594,7 @@ describe("cards from other conversations: set off, and told apart", () => {
     unmount();
   });
 
-  test("cut off by its bound, the dock says there is more; scrolled to the end, it does not", async () => {
+  test("cut off by its bound, the dock says which way the rest is: down at first, up at the end", async () => {
     const { h, root, unmount } = await onConv3();
     await act(async () => h.last().receive(request("approval-00000001", "conv-1", "a".repeat(64))));
     const scroll = root.querySelector(".pinned-scroll") as HTMLElement;
@@ -1604,6 +1604,11 @@ describe("cards from other conversations: set off, and told apart", () => {
     await act(async () => void scroll.dispatchEvent(new Event("scroll")));
     expect(root.querySelector(".pinned-more")?.textContent).toBe("還有內容，向下捲動");
     scroll.scrollTop = 580;
+    await act(async () => void scroll.dispatchEvent(new Event("scroll")));
+    // The risk badge and the summary are above now: the note points there, not down.
+    expect(root.querySelector(".pinned-more")?.textContent).toBe("上方還有內容，向上捲動");
+    Object.defineProperty(scroll, "scrollHeight", { value: 320, configurable: true });
+    scroll.scrollTop = 0;
     await act(async () => void scroll.dispatchEvent(new Event("scroll")));
     expect(root.querySelector(".pinned-more")).toBeNull();
     unmount();

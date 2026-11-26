@@ -1182,6 +1182,10 @@ button:disabled:not(:where([data-slot])) {
   padding: 0 14px 12px;
 }
 
+.approval-details-body .approval-args {
+  padding: 0;
+}
+
 .approval-details-toggle {
   display: inline-flex;
   align-items: center;

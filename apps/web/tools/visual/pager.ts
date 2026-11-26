@@ -68,7 +68,13 @@ const push = (page: Page, a: object & { conv: string }) =>
     p: { approval: a },
   });
 
-async function open(w: (typeof WIDTHS)[number], more: (object & { conv: string })[]) {
+type Width = {
+  name: string;
+  viewport: { width: number; height: number };
+  isMobile: boolean;
+  hasTouch: boolean;
+};
+async function open(w: Width, more: (object & { conv: string })[]) {
   const context = await browser.newContext({
     viewport: w.viewport,
     deviceScaleFactor: 1,
@@ -182,6 +188,16 @@ type Box = { x: number; y: number; width: number; height: number };
 const overlap = (a: Box, b: Box) =>
   a.x < b.x + b.width && b.x < a.x + a.width && a.y < b.y + b.height && b.y < a.y + a.height;
 
+const sent = (page: Page) =>
+  page.evaluate(() =>
+    ((globalThis as { visualSent?: { kind: string; p: unknown }[] }).visualSent ?? [])
+      .filter((m) => m.kind === "approval.decide")
+      .map((m) => {
+        const p = m.p as { approvalId: string; decision: string };
+        return `${p.decision}@${p.approvalId}`;
+      }),
+  );
+
 const pressAt = async (page: Page, touch: boolean, spot: [number, number]) => {
   if (touch) await page.touchscreen.tap(...spot);
   else await page.mouse.click(...spot);
@@ -196,6 +212,27 @@ for (const w of WIDTHS) {
     check(`${w.name} one card: no pager header`, pager === 0 && paged === 0, { pager, paged });
     await page.screenshot({ path: join(shots, `${w.name}-1-one.png`) });
     for (const p of [...problems, ...(await violations(page))]) bad.push(`${w.name} one: ${p}`);
+    await context.close();
+  }
+
+  // Changed to by ›, card 2 is held 1000 ms: pressed at once, nothing; 1000 ms on, it is sent.
+  {
+    const { context, page, problems } = await open(w, [EXTRA["c-other"]]);
+    await page.locator(".pager-next").click();
+    const approve = page.locator(".pinned-approvals .approval-actions button").nth(1);
+    await approve.scrollIntoViewIfNeeded();
+    await approve.click();
+    const atOnce = await sent(page);
+    await page.clock.runFor(1_000);
+    await approve.click();
+    const later = await sent(page);
+    const want = `approved@${approval("c-other").approvalId}`;
+    check(
+      `${w.name} changed to: approve at once is held, 1000 ms on it is sent`,
+      atOnce.length === 0 && later.length === 1 && later[0] === want,
+      { atOnce, later },
+    );
+    for (const p of [...problems, ...(await violations(page))]) bad.push(`${w.name} held: ${p}`);
     await context.close();
   }
 
@@ -236,6 +273,8 @@ for (const w of WIDTHS) {
 
     // Scrolled to the first card's buttons, then changed: the second starts at its top, and where
     // the first's buttons were is none of the second's.
+    // 細節 opened (the argv behind it since 2026-11-26), so the first card is taller than the dock.
+    await page.locator(".pinned-approvals .approval-details-toggle").click();
     const approve = page.locator(".pinned-approvals .approval-actions button").nth(1);
     await approve.scrollIntoViewIfNeeded();
     const was = await approve.boundingBox();
@@ -245,19 +284,13 @@ for (const w of WIDTHS) {
     await page.clock.runFor(100);
     const top = await page.locator(".pinned-scroll").evaluate((e) => e.scrollTop);
     check(`${w.name} two: changed to, the card starts at its top`, top === 0, top);
-    const there = await under(page, spot);
-    const now = await page
-      .locator(".pinned-approvals .approval-actions button")
-      .nth(1)
-      .boundingBox();
-    const moved =
-      now === null ||
-      Math.abs(now.x + now.width / 2 - spot[0]) > now.width / 2 ||
-      Math.abs(now.y + now.height / 2 - spot[1]) > now.height / 2;
+    // Card 2 may fit the dock, its buttons where card 1's were: a press there at once is held.
+    await pressAt(page, w.hasTouch, spot);
+    const held = await sent(page);
     check(
-      `${w.name} two: where card 1's approve was, no button of card 2`,
-      moved && !/核准執行|拒絕/.test(there),
-      { there, now: now === null ? null : [now.x, now.y], was: spot },
+      `${w.name} two: pressed where card 1's approve was, at once: nothing sent`,
+      held.length === 0,
+      { there: await under(page, spot), held },
     );
     check(
       `${w.name} two: at the last, › off`,
@@ -274,6 +307,8 @@ for (const w of WIDTHS) {
 
     // Back to the first, decide it at its buttons, and its result comes: it stays shown.
     await page.locator(".pager-prev").click();
+    // Changed to, it is held 1000 ms like any card changed to.
+    await page.clock.runFor(1_000);
     const first = page.locator(".pinned-approvals .approval-actions button").nth(1);
     await first.scrollIntoViewIfNeeded();
     const at = await first.boundingBox();
@@ -496,11 +531,72 @@ for (const w of WIDTHS) {
   }
 }
 
+// A card from another conversation comes (one, so no pager; its own sticky bar): the dock is not
+// scrolled to reach deny, so the risk badge and the summary line are inside what the dock shows.
+for (const w of [
+  ...WIDTHS,
+  { name: "phone320", viewport: { width: 320, height: 700 }, isMobile: true, hasTouch: true },
+]) {
+  const { context, page, problems } = await open(w, []);
+  const seen = await page.locator(".pinned-scroll").evaluate((dock) => {
+    const d = dock.getBoundingClientRect();
+    const bar = dock.querySelector(".approval-origin-bar")?.getBoundingClientRect();
+    const top = Math.max(d.top, bar?.bottom ?? d.top);
+    // What the fade of the 「還有內容」 note covers is not in sight either.
+    const more = dock.parentElement?.querySelector(".pinned-more")?.getBoundingClientRect();
+    const bottom = Math.min(d.bottom, more?.top ?? d.bottom);
+    const inside = (sel: string) => {
+      const r = dock.querySelector(sel)?.getBoundingClientRect();
+      return r !== undefined && r.height > 0 && r.top >= top - 1 && r.bottom <= bottom + 1;
+    };
+    return {
+      badge: inside(".approval-risk"),
+      summary: inside(".approval-summary"),
+      scrollTop: dock.scrollTop,
+      sight: [Math.round(top), Math.round(bottom)],
+      summaryAt: [".approval-risk", ".approval-summary"].map((sel) => {
+        const r = dock.querySelector(sel)?.getBoundingClientRect();
+        return r === undefined ? null : [Math.round(r.top), Math.round(r.bottom)];
+      }),
+      focus: document.activeElement?.textContent ?? "",
+    };
+  });
+  const [note, below] = await page.evaluate(() => {
+    const d = document.querySelector(".pinned-scroll");
+    return [
+      document.querySelector(".pinned-more")?.textContent ?? null,
+      d !== null && d.scrollHeight - d.clientHeight > 1,
+    ] as const;
+  });
+  if (w.name === "phone320")
+    // Known limit (2026-11-26): at 320 px the sticky bar takes three lines, and the dock's 40dvh
+    // has no room left for them; the note says the rest is below.
+    console.log(`KNOWN ${w.name} arrival: badge and summary below the dock's sight`, seen, note);
+  else
+    check(
+      `${w.name} arrival: risk badge and summary in the dock's sight, deny has the focus`,
+      seen.badge && seen.summary && seen.focus === "拒絕（預設）",
+      seen,
+    );
+  check(
+    `${w.name} arrival: the note says the rest is below, and only when it is`,
+    note === (below ? "還有內容，向下捲動" : null),
+    { note, below },
+  );
+
+  await page.screenshot({ path: join(shots, `${w.name}-7-arrival.png`) });
+  for (const p of [...problems, ...(await violations(page))]) bad.push(`${w.name} arrival: ${p}`);
+  await context.close();
+}
+
 // A phone, the card taller than the dock.
 {
   const w = WIDTHS[1];
   const { context, page, problems } = await open(w, [TALL]);
   await page.locator(".pager-next").click();
+  // The argv is behind 細節 (owner, 2026-11-26): opened, its forty arguments make the card tall.
+  await page.locator(".pinned-approvals .approval-details-toggle").click();
+  await page.clock.runFor(100);
   const sizes = await page
     .locator(".pinned-scroll")
     .evaluate((e) => ({ scroll: e.scrollHeight, client: e.clientHeight }));

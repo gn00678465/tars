@@ -86,14 +86,36 @@ test("closed 細節: the summary line still says effect, hosts and secret, as te
   expect(shown(root.querySelector(".approval-grid"))).toBe(false);
 });
 
-test("the argv is never behind 細節: whole, in order, shown while it is closed", async () => {
+test("owner's accepted risk: the argv is behind 細節, closed at first: not shown, not in the tab order", async () => {
   const { root } = await render(
     <ApprovalCard card={card()} localNow={undefined} onDecide={() => undefined} />,
   );
   const argv = root.querySelector("ol.argv");
-  expect(shown(argv)).toBe(true);
-  expect(argv?.closest(".approval-details")).toBeNull();
+  expect(shown(argv)).toBe(false);
+  expect(argv?.closest("[hidden]")).not.toBeNull();
+  // Nothing stands in for it while closed (no count, no warning): the risk is accepted as is.
+  expect(root.querySelector(".approval-args-hint")).toBeNull();
+  // Still whole and in order once opened.
+  await act(async () => button(root, "細節").click());
+  expect(shown(root.querySelector("ol.argv"))).toBe(true);
   expect(args(root)).toEqual(['"--text"', '"<script>alert(1)</script>"']);
+});
+
+test("opened stays open while the card re-renders; another card in its place starts closed", async () => {
+  const view = (approvalId: string, localNow: number) => (
+    <ApprovalCard
+      card={card({ approval: { ...approval, approvalId } })}
+      localNow={localNow}
+      onDecide={() => undefined}
+    />
+  );
+  const { root, rerender } = await render(view("a1", 1_800_000_000_000));
+  await act(async () => button(root, "細節").click());
+  await rerender(view("a1", 1_800_000_001_000));
+  expect(button(root, "細節").getAttribute("aria-expanded")).toBe("true");
+  await rerender(view("a2", 1_800_000_002_000));
+  expect(button(root, "細節").getAttribute("aria-expanded")).toBe("false");
+  expect(shown(root.querySelector("ol.argv"))).toBe(false);
 });
 
 test("細節 is a disclosure above the buttons: closed, its content is out of the tab order", async () => {
