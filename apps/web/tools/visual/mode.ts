@@ -33,7 +33,7 @@ const failures: string[] = [];
 const results: string[] = [];
 const check = (ok: boolean, what: string) => (ok ? results : failures).push(what);
 
-const RULE = "Auto：同一對話內已核准過的相同動作不再詢問；寫到外部的動作仍會詢問";
+const RULE = "Auto：同一對話內已核准過的相同動作不再詢問；寫到外部或使用金鑰的動作仍會詢問";
 const MARK = ".composer-mode";
 const SWITCH = ".approval-mode button";
 const DESKTOP_STATUS = "header .sg-btn.desktop-only";

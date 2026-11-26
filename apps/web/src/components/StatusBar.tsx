@@ -135,7 +135,8 @@ function spendButton(state: State): {
 }
 
 /** The Auto rule, said beside the switch (M5 story 3). */
-export const AUTO_RULE = "Auto：同一對話內已核准過的相同動作不再詢問；寫到外部的動作仍會詢問";
+export const AUTO_RULE =
+  "Auto：同一對話內已核准過的相同動作不再詢問；寫到外部或使用金鑰的動作仍會詢問";
 
 export function TopBar(props: {
   state: State;

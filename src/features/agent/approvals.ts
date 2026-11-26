@@ -160,19 +160,23 @@ export const actionHash = (f: { script: string; version: string; argv: readonly 
   sha256(canonicalJson({ tool: "tars", script: f.script, version: f.version, argv: f.argv }));
 
 /**
- * The owner's own approval of the same action in this conversation, the one Auto may rely on:
- * decided by a person (not by Auto, not denied, expired or cancelled). The first such one.
+ * The approval Auto may rely on: of this action in this conversation, the last one not Auto's own
+ * and no longer pending, when that one is a person's approval. A denial, an expiry or a
+ * cancellation after an approval takes it back, until the owner approves the action again.
  */
 export function basisFor(db: Database, convId: string, fields: ScriptFields): string | undefined {
   const want = actionHash(fields);
   const rows = db
     .query(
-      `SELECT id, fields FROM approvals
-       WHERE conv_id = ? AND state = 'approved' AND decided_via IN ('tty', 'remote')
-       ORDER BY decided_at, id`,
+      `SELECT id, fields, state, decided_via FROM approvals
+       WHERE conv_id = ? AND state != 'pending' AND decided_via IS NOT 'auto'
+       ORDER BY created_at DESC, rowid DESC`,
     )
-    .all(convId) as { id: string; fields: string }[];
-  return rows.find((r) => actionHash(JSON.parse(r.fields) as ApprovalFields) === want)?.id;
+    .all(convId) as { id: string; fields: string; state: string; decided_via: string | null }[];
+  const last = rows.find((r) => actionHash(JSON.parse(r.fields) as ApprovalFields) === want);
+  return last?.state === "approved" && (last.decided_via === "tty" || last.decided_via === "remote")
+    ? last.id
+    : undefined;
 }
 
 /**

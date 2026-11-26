@@ -71,7 +71,9 @@ test("Auto is said in words beside the composer, and the sheet says the rule: wr
     ["Manual", "false"],
     ["Auto", "true"],
   ]);
-  expect(AUTO_RULE).toBe("Auto：同一對話內已核准過的相同動作不再詢問；寫到外部的動作仍會詢問");
+  expect(AUTO_RULE).toBe(
+    "Auto：同一對話內已核准過的相同動作不再詢問；寫到外部或使用金鑰的動作仍會詢問",
+  );
   expect(document.body.textContent).toContain(AUTO_RULE);
   p.unmount();
 });

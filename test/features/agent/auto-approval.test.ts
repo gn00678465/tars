@@ -29,9 +29,12 @@ async function harness(via: "remote" | "tty" = "remote"): Promise<EngineHarness>
   harnesses.push(h);
   Object.assign(h.frontend, { via });
   h.frontend.answer = async () => "approved";
-  for (const [name, effects] of [
-    ["note", "local-write"],
-    ["push", "external-write"],
+  for (const [name, effects, secret, domains] of [
+    ["note", "local-write", undefined, '["api.example.com"]'],
+    ["push", "external-write", undefined, '["api.example.com"]'],
+    ["fetch", "local-write", "demo-key", '["api.example.com"]'],
+    // Two hosts: a read-only script with one exact host runs with no card at all.
+    ["lookup", "read-only", "demo-key", '["api.example.com", "maps.example.com"]'],
   ] as const)
     installSample(
       h.paths.scripts,
@@ -41,7 +44,8 @@ async function harness(via: "remote" | "tty" = "remote"): Promise<EngineHarness>
         tarsLines: [
           `name = "${name}"`,
           'summary = "記一筆"',
-          'domains = ["api.example.com"]',
+          ...(secret === undefined ? [] : [`secret = "${secret}"`]),
+          `domains = ${domains}`,
           `effects = "${effects}"`,
           'args = "--city <名稱>"',
           'outputs = "一行 JSON"',
@@ -129,6 +133,62 @@ describe("Auto mode (M5 story 3)", () => {
     await call(h, run("push"), convId);
     expect(h.frontend.approvals).toHaveLength(2);
     expect(rows(h.db).map((r) => r.decided_via)).toEqual(["remote", "remote"]);
+  });
+
+  test.each(["fetch", "lookup"])(
+    "Auto: %s uses a key (it may spend money): the same argv hash still asks",
+    async (name) => {
+      const h = await harness();
+      auto(h);
+      const { convId } = await call(h, run(name));
+      await call(h, run(name), convId);
+      expect(h.frontend.approvals).toHaveLength(2);
+      expect(h.frontend.approvals[0]?.fields.secret).toBe("demo-key");
+      expect(rows(h.db).map((r) => r.decided_via)).toEqual(["remote", "remote"]);
+    },
+  );
+
+  // The decisions are made in Manual (in Auto the second same action would not ask), then Auto.
+  test.each([
+    [["approved", "denied"], 3],
+    [["denied", "approved"], 2],
+    [["approved", "denied", "approved"], 3],
+  ] as const)(
+    "Auto: the last decision counts: after %j in Manual, the same action in Auto makes %i cards in all",
+    async (answers, cards) => {
+      const h = await harness();
+      let convId: string | undefined;
+      for (const a of answers) {
+        h.frontend.answer = async () => a;
+        convId = (await call(h, run("note"), convId)).convId;
+      }
+      auto(h);
+      h.frontend.answer = async () => "approved";
+      await call(h, run("note"), convId);
+      expect(h.frontend.approvals).toHaveLength(cards);
+      const all = rows(h.db);
+      const last = all.at(-1);
+      if (cards === answers.length) {
+        // Auto's row relies on the latest approval, not on one a denial took back.
+        const approved = all.filter((r) => r.decided_via === "remote" && r.state === "approved");
+        expect(last).toMatchObject({ decided_via: "auto", auto_basis: approved.at(-1)?.id });
+      } else expect(last?.decided_via).toBe("remote");
+    },
+  );
+
+  test("Auto: an approval that expired after one approved takes it back", async () => {
+    const h = await harness();
+    const { convId } = await call(h, run("note"));
+    h.frontend.answer = async () => {
+      h.clock.advance(601_000);
+      return "approved";
+    };
+    await call(h, run("note"), convId);
+    expect(rows(h.db).map((r) => r.state)).toEqual(["approved", "expired"]);
+    auto(h);
+    h.frontend.answer = async () => "approved";
+    await call(h, run("note"), convId);
+    expect(h.frontend.approvals).toHaveLength(3);
   });
 
   test("Auto: an action refused (off the whitelist) is refused every time, no approval made", async () => {
