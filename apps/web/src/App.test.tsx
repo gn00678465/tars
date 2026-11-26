@@ -368,27 +368,51 @@ describe("the sidebar and the open conversation", () => {
     unmount();
   });
 
-  test("decided on another device, a card from another conversation stays with its result until closed", async () => {
+  // Owner, 2026-11-26: nothing waiting, no dock; before, the decided cards stayed until closed.
+  test("decided in its own conversation, then a new one: no dock, nothing waits", async () => {
     const { h, root, unmount } = await listed();
     await act(async () => entry(root, "對話 1").click());
-    await act(async () => h.last().receive(request("conv-2")));
-    await act(async () => h.last().receive(resolved("denied")));
-    const card = pinnedCard(root) as HTMLElement;
-    expect(card.textContent).toContain("已拒絕（在別處決定）");
-    expect(card.querySelector(".approval-origin-bar")?.textContent).toContain("對話 2");
-    await act(async () =>
-      buttons(card)
-        .find((b) => b.textContent === "關閉")
-        ?.click(),
-    );
-    expect(pinnedCard(root)).toBeNull();
+    await act(async () => h.last().receive(request("conv-1")));
+    await act(async () => h.last().receive(resolved("approved")));
+    await act(async () => (root.querySelector(".new-chat-btn") as HTMLButtonElement).click());
+    expect(root.querySelector(".pinned-approvals")).toBeNull();
+    await act(async () => entry(root, "對話 2").click());
+    expect(root.querySelector(".pinned-approvals")).toBeNull();
     unmount();
   });
 
-  test("decided here, it stays too, saying it was this device", async () => {
+  test("decided on another device, the only one from another conversation: the dock goes", async () => {
     const { h, root, unmount } = await listed();
     await act(async () => entry(root, "對話 1").click());
     await act(async () => h.last().receive(request("conv-2")));
+    expect(pinnedCard(root)).not.toBeNull();
+    await act(async () => h.last().receive(resolved("denied")));
+    expect(root.querySelector(".pinned-approvals")).toBeNull();
+    unmount();
+  });
+
+  test("decided on another device while another waits: it stays with its result until closed", async () => {
+    const { h, root, unmount } = await listed();
+    await act(async () => entry(root, "對話 1").click());
+    await act(async () => h.last().receive(request("conv-2")));
+    await act(async () => h.last().receive(requestN(3, "conv-3")));
+    await act(async () => h.last().receive(resolved("denied")));
+    const card = pinnedCard(root) as HTMLElement;
+    expect(card.textContent).toContain("已拒絕（在別處決定）");
+    // Behind the pager, its header names the conversation; the bar keeps 關閉 as ×.
+    expect(root.querySelector(".pager-name")?.textContent).toContain("對話 2");
+    await act(async () =>
+      root.querySelector<HTMLButtonElement>('.pinned-approvals button[aria-label="關閉"]')?.click(),
+    );
+    expect(pinnedCard(root)?.textContent).toContain("s3 @ v1");
+    unmount();
+  });
+
+  test("decided here while another waits, it stays too, saying it was this device", async () => {
+    const { h, root, unmount } = await listed();
+    await act(async () => entry(root, "對話 1").click());
+    await act(async () => h.last().receive(request("conv-2")));
+    await act(async () => h.last().receive(requestN(3, "conv-3")));
     await act(async () =>
       buttons(pinnedCard(root) as HTMLElement)
         .find((b) => b.textContent === "確認核准寫外部")
@@ -882,7 +906,9 @@ describe("the sidebar and the open conversation", () => {
   test("four decided elsewhere: the one decided last stays though it came first", async () => {
     const { h, root, unmount } = await listed();
     await act(async () => entry(root, "對話 1").click());
-    for (const n of [2, 3, 4, 5]) await act(async () => h.last().receive(requestN(n, `conv-${n}`)));
+    // One still waits (6), so the dock is there (owner, 2026-11-26).
+    for (const n of [2, 3, 4, 5, 6])
+      await act(async () => h.last().receive(requestN(n, `conv-${n}`)));
     for (const n of [3, 4, 5, 2])
       await act(async () =>
         h.last().receive(
@@ -894,6 +920,11 @@ describe("the sidebar and the open conversation", () => {
         ),
       );
     // Behind the pager, in the order they came: the first, then each with the next arrow.
+    for (;;) {
+      const prev = root.querySelector<HTMLButtonElement>(".pager-prev");
+      if (prev === null || prev.getAttribute("aria-disabled") === "true") break;
+      await act(async () => prev.click());
+    }
     const shown = [];
     for (;;) {
       const cards = root.querySelectorAll(".composer-dock .approval-card");
@@ -903,7 +934,7 @@ describe("the sidebar and the open conversation", () => {
       if (next === null || next.getAttribute("aria-disabled") === "true") break;
       await act(async () => next.click());
     }
-    expect(shown).toEqual(["s2 @ v1", "s4 @ v1", "s5 @ v1"]);
+    expect(shown).toEqual(["s2 @ v1", "s4 @ v1", "s5 @ v1", "s6 @ v1"]);
     unmount();
   });
 

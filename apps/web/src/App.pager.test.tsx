@@ -96,17 +96,18 @@ async function dock(...ns: number[]) {
 }
 
 describe("one card from another conversation", () => {
-  test("no pager: the card as before, its bar with the title and 關閉 after 跳至該對話", async () => {
+  test("no pager: the card as before; decided, it goes with its result", async () => {
     const t = await dock(1);
     expect(t.q(".pager")).toBeNull();
     expect(t.q(".pinned-approvals")?.classList.contains("paged")).toBe(false);
     expect(t.q(".approval-origin-title")?.textContent).toBe("對話 1");
     await t.press("deny");
+    // Waiting for its result, the card and its bar stay.
+    expect(t.q(".approval-origin-actions")?.textContent).toBe("跳至該對話");
+    // Until 2026-11-26 it then stayed decided, with 關閉 after 跳至該對話; the owner: nothing
+    // waiting, no dock. One decided is shown only beside one waiting, so behind the pager.
     await t.resolve(1, "denied");
-    const labels = [...t.cards()[0]!.querySelectorAll(".approval-origin-actions button")].map(
-      (b) => b.textContent,
-    );
-    expect(labels).toEqual(["跳至該對話", "關閉"]);
+    expect(t.q(".pinned-approvals")).toBeNull();
     t.unmount();
   });
 });
@@ -150,7 +151,8 @@ describe("two or more: behind the pager", () => {
     expect(t.q(".pinned-head [aria-live], .pinned-head[aria-live]")).toBeNull();
     expect(t.root.querySelectorAll(".pinned-approvals [aria-live]")).toHaveLength(1);
     for (const n of [1, 3]) await t.resolve(n);
-    expect(head()).toBe("其他對話的核准（3）");
+    // Nothing waiting, no dock and no head (owner, 2026-11-26).
+    expect(head()).toBeUndefined();
     t.unmount();
   });
 
@@ -360,11 +362,14 @@ describe("the card shown goes: which takes its place (15)", () => {
     t.unmount();
   });
 
-  test("none waiting at all: the last one left", async () => {
+  // Before 2026-11-26 the decided ones stayed, the last shown; the owner: nothing waiting, no dock.
+  test("none waiting at all: no dock, and one that comes after is shown", async () => {
     const t = await dock(1, 2, 3);
     for (const n of [1, 2, 3]) await t.resolve(n);
-    await t.close();
-    expect(t.inPage()).toEqual(["s3"]);
+    expect(t.q(".pinned-approvals")).toBeNull();
+    await act(async () => t.h.last().receive(request(4, "conv-4")));
+    expect(t.q(".pinned-head")?.textContent).toBe("其他對話的核准（4） · 共 1 張待核准");
+    expect(t.inPage()).toEqual(["s4"]);
     t.unmount();
   });
 
