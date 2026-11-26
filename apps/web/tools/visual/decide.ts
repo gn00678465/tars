@@ -80,9 +80,14 @@ const button = (page: Page, layout: Layout, card: number, press: Press) =>
     .nth(layout === "pager" ? 0 : card)
     .locator(".approval-actions button")
     .nth(press === "deny" ? 0 : 1);
-/** Shows the second card: behind the pager, its arrow; in the thread it is there already. */
+/**
+ * Shows the second card: behind the pager, its arrow, then the 1000 ms a card changed to is held;
+ * in the thread it is there already.
+ */
 const second = async (page: Page, layout: Layout) => {
-  if (layout === "pager") await page.locator(".pager-next").click();
+  if (layout !== "pager") return;
+  await page.locator(".pager-next").click();
+  await page.clock.runFor(1_000);
 };
 
 /** CSP violations other than zod's eval probe, as csp.ts counts them. */

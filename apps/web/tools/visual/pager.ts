@@ -221,10 +221,13 @@ for (const w of WIDTHS) {
     await page.locator(".pager-next").click();
     const approve = page.locator(".pinned-approvals .approval-actions button").nth(1);
     await approve.scrollIntoViewIfNeeded();
-    await approve.click();
+    const b = await approve.boundingBox();
+    if (b === null) throw new Error("no approve button");
+    const at: [number, number] = [b.x + b.width / 2, b.y + b.height / 2];
+    await pressAt(page, w.hasTouch, at);
     const atOnce = await sent(page);
     await page.clock.runFor(1_000);
-    await approve.click();
+    await pressAt(page, w.hasTouch, at);
     const later = await sent(page);
     const want = `approved@${approval("c-other").approvalId}`;
     check(
