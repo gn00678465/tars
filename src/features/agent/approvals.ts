@@ -135,3 +135,65 @@ const settlePending = (db: Database, id: string, state: "cancelled" | "expired")
 
 export const cancel = (db: Database, id: string) => settlePending(db, id, "cancelled");
 export const expire = (db: Database, id: string) => settlePending(db, id, "expired");
+
+export type ApprovalMode = "manual" | "auto";
+
+/** The page's approval mode: the last switch recorded, Manual before any. */
+export const mode = (db: Database): ApprovalMode =>
+  (
+    db.query("SELECT mode FROM approval_modes ORDER BY id DESC LIMIT 1").get() as {
+      mode: ApprovalMode;
+    } | null
+  )?.mode ?? "manual";
+
+/** Records a switch; switching to the mode already on records nothing. */
+export function setMode(db: Database, next: ApprovalMode, now: number): boolean {
+  return db.transaction(() => {
+    if (mode(db) === next) return false;
+    db.run("INSERT INTO approval_modes (at, mode, via) VALUES (?, ?, 'remote')", [now, next]);
+    return true;
+  })();
+}
+
+/** The action an approval lets run, without who asked or when: the same argv is the same hash. */
+export const actionHash = (f: { script: string; version: string; argv: readonly string[] }) =>
+  sha256(canonicalJson({ tool: "tars", script: f.script, version: f.version, argv: f.argv }));
+
+/**
+ * The owner's own approval of the same action in this conversation, the one Auto may rely on:
+ * decided by a person (not by Auto, not denied, expired or cancelled). The first such one.
+ */
+export function basisFor(db: Database, convId: string, fields: ScriptFields): string | undefined {
+  const want = actionHash(fields);
+  const rows = db
+    .query(
+      `SELECT id, fields FROM approvals
+       WHERE conv_id = ? AND state = 'approved' AND decided_via IN ('tty', 'remote')
+       ORDER BY decided_at, id`,
+    )
+    .all(convId) as { id: string; fields: string }[];
+  return rows.find((r) => actionHash(JSON.parse(r.fields) as ApprovalFields) === want)?.id;
+}
+
+/**
+ * An approval Auto settles itself: written approved, by 'auto', with the approval it relied on,
+ * and the call moved to approved in the same transaction.
+ */
+export function createAuto(
+  db: Database,
+  a: { toolCallId: string; convId: string; fields: ScriptFields; basis: string; now: number },
+): string {
+  const id = newId();
+  const fields: ApprovalFields = { ...a.fields, approvalId: id, expiresAt: a.now };
+  const hash = approvalHash({ convId: a.convId, ...fields });
+  db.transaction(() => {
+    db.run(
+      `INSERT INTO approvals (id, tool_call_id, conv_id, hash, fields, state, created_at,
+         expires_at, decided_at, decided_via, auto_basis)
+       VALUES (?, ?, ?, ?, ?, 'approved', ?, ?, ?, 'auto', ?)`,
+      [id, a.toolCallId, a.convId, hash, JSON.stringify(fields), a.now, a.now, a.now, a.basis],
+    );
+    db.run("UPDATE tool_calls SET state = 'approved' WHERE id = ?", [a.toolCallId]);
+  })();
+  return id;
+}

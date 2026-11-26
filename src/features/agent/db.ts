@@ -156,6 +156,19 @@ CREATE TABLE deletions (
   bytes INTEGER NOT NULL
 );
 `,
+  // M5 story 3. auto_basis: an approval the page's Auto mode settled itself, and the owner's
+  // approval of the same action it relied on; NULL for every one a person decided. approval_modes
+  // is every switch of that mode, the last row the mode now; none is Manual. auto_basis has no
+  // REFERENCES: SQLite cannot drop such a column, and only createAuto writes it, from a row it read.
+  `
+ALTER TABLE approvals ADD COLUMN auto_basis TEXT;
+CREATE TABLE approval_modes (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  at INTEGER NOT NULL,
+  mode TEXT NOT NULL CHECK (mode IN ('manual', 'auto')),
+  via TEXT NOT NULL
+);
+`,
 ];
 
 export interface LockInfo {

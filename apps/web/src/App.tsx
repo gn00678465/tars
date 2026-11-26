@@ -947,6 +947,19 @@ export function App({ socket, now }: { socket: Socket; now: () => number }) {
                 canAbort={running && state.connection === "open"}
                 error={state.error}
                 skills={state.status?.skills}
+                // Auto is said in words, not only by color (M5 story 3); it opens the switch.
+                mode={
+                  state.status?.approvalMode === "auto" ? (
+                    <button
+                      className="sg-tag warn composer-mode"
+                      type="button"
+                      aria-label="核准模式：Auto，開啟系統狀態與花費面板切換"
+                      onClick={() => setSheet(true)}
+                    >
+                      核准模式：Auto
+                    </button>
+                  ) : undefined
+                }
                 onSend={(text) => {
                   // The reply comes in the thread: the page goes back to it.
                   toWiki({ type: "view", view: "chat" });
@@ -1054,6 +1067,7 @@ export function App({ socket, now }: { socket: Socket; now: () => number }) {
             state={state}
             phone={phone}
             onClose={() => setSheet(false)}
+            onApprovalMode={(mode) => socket.send("approval.mode", { mode })}
             {...(canCompact
               ? {
                   onCompact: () => {

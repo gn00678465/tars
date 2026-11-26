@@ -653,6 +653,8 @@ test("upgrade backups still hold the text: listed before and after, never delete
   write(h, (db) => {
     db.exec("ALTER TABLE conversations DROP COLUMN content_deleted_at");
     db.exec("DROP TABLE deletions");
+    db.exec("ALTER TABLE approvals DROP COLUMN auto_basis");
+    db.exec("DROP TABLE approval_modes");
     db.run("UPDATE meta SET value = '6' WHERE key = 'schema_version'");
   });
   const dry = await tars(h, ["chat", "--delete-archived", "--dry-run"]);

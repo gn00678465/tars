@@ -15,6 +15,7 @@ import { SUMMARY_HEADINGS } from "../../../src/features/agent/compaction.ts";
 import { estimateTokens, utf8Bytes } from "../../../src/features/agent/bytes.ts";
 import { loadConfig } from "../../../src/features/agent/config.ts";
 import { adjust } from "../../../src/features/agent/ledger.ts";
+import * as approvals from "../../../src/features/agent/approvals.ts";
 import * as store from "../../../src/features/agent/store.ts";
 import { Dispatch, DROP } from "../../../src/features/serve/dispatch.ts";
 import { wireLookup } from "../../../src/features/serve/wire.ts";
@@ -1731,5 +1732,45 @@ describe("ui.submit: a form shown by ui_show, sent from a page", () => {
     await s.msg(CONN_B, "ui.submit", { requestId: "r-4", callId, context: values }, { conv });
     expect(s.frames.at(-1)).toEqual({ t: "drop", conn: CONN_B, code: DROP.auth });
     expect(store.findTurnByRequest(s.db, "r-4")).toBeUndefined();
+  });
+});
+
+describe("approval.mode: the page's Auto/Manual switch (M5 story 3)", () => {
+  const mode = (s: Setup, conn: string) =>
+    (s.hub.to(conn, "status").at(-1) as { p: WireStatus } | undefined)?.p.approvalMode;
+
+  test("Manual until switched; a switch is acked, recorded, and every device's status says it", async () => {
+    const s = await setup();
+    await s.ready(CONN_A);
+    await s.ready(CONN_B);
+    expect(mode(s, CONN_A)).toBe("manual");
+    const id = await s.msg(CONN_A, "approval.mode", { mode: "auto" });
+    expect(reply(s, CONN_A, id)?.kind).toBe("ack");
+    expect(mode(s, CONN_A)).toBe("auto");
+    expect(mode(s, CONN_B)).toBe("auto");
+    expect(approvals.mode(s.db)).toBe("auto");
+    expect(s.db.query("SELECT mode, via FROM approval_modes").all()).toEqual([
+      { mode: "auto", via: "remote" },
+    ]);
+    expect(s.log.lines.filter((e) => e.event === "approval_mode")).toMatchObject([
+      { fields: { mode: "auto" } },
+    ]);
+    allValid(s);
+  });
+
+  test("the mode is agent.db's, not the process's: what an earlier tars serve left is what status says", async () => {
+    const s = await setup();
+    approvals.setMode(s.db, "auto", 1);
+    await s.ready(CONN_A);
+    expect(mode(s, CONN_A)).toBe("auto");
+  });
+
+  test("an expired login switches nothing", async () => {
+    const s = await setup();
+    await s.ready(CONN_A);
+    spyOn(s.hub.registry, "valid").mockReturnValueOnce(false);
+    const id = await s.msg(CONN_A, "approval.mode", { mode: "auto" });
+    expect(reason(reply(s, CONN_A, id))).toBe("auth_expired");
+    expect(approvals.mode(s.db)).toBe("manual");
   });
 });

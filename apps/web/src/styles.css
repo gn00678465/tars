@@ -1086,6 +1086,34 @@ button:disabled:not(:where([data-slot])) {
   white-space: nowrap;
 }
 
+.approval-mode {
+  display: flex;
+  gap: 8px;
+  padding: 4px 0;
+}
+
+.approval-mode .sg-btn {
+  gap: 6px;
+}
+
+.approval-mode .sg-btn[aria-pressed="true"] {
+  font-weight: 600;
+  border-color: var(--foreground);
+}
+
+.approval-mode-note {
+  margin: 0;
+  font-size: 12.5px;
+  line-height: 1.5;
+  color: var(--muted-foreground);
+}
+
+.composer-mode {
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+
 .approval-purpose {
   margin: 0;
   padding: 12px 14px;

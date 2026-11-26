@@ -327,6 +327,8 @@ export class Dispatch {
           );
         }
         return this.current.frontend.decide(conn, m, (out) => this.d.hub.send(conn, out));
+      case "approval.mode":
+        return this.approvalMode(conn, m);
       case "status.get":
         return this.d.hub.send(conn, await this.status(m.id));
       case "models.get":
@@ -594,6 +596,17 @@ export class Dispatch {
     this.ack(conn, m.id);
     const convs = store.listConversations(this.d.db).slice(0, CONV_LIST).map(wireConv);
     broadcast(this.d.hub, () => message(this.d.hub, "conv.list.result", { convs }));
+  }
+
+  /** The switch is recorded (approval_modes) and every page is told the mode in status. */
+  private async approvalMode(conn: string, m: Of<"approval.mode">): Promise<void> {
+    if (!this.registry.valid(conn)) return this.reply(conn, "nack", "auth_expired", m.id);
+    if (approvals.setMode(this.d.db, m.p.mode, this.d.now()))
+      this.d.log.log("approval_mode", { connId: store.shortId(conn), mode: m.p.mode });
+    this.ack(conn, m.id);
+    const status = await this.status().catch(() => undefined);
+    if (status !== undefined)
+      broadcast(this.d.hub, () => ({ ...status, id: this.d.hub.newId() }) as ServerMessage);
   }
 
   /** With the turn and its conversation once it exists: enough for a page that missed its start. */
@@ -917,6 +930,7 @@ export class Dispatch {
       notify: this.d.hub.notifier.configured ? "ok" : "not_configured",
       skills: await this.skills(),
       archive: true,
+      approvalMode: approvals.mode(this.d.db),
       ...(this.d.certExpiresAt?.() === undefined
         ? {}
         : { certExpiresAt: this.d.certExpiresAt() as number }),

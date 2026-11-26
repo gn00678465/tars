@@ -319,6 +319,11 @@ export const wireStatus = z.strictObject({
   certExpiresAt: z.number().optional(),
   /** The local end takes conv.archive: a page offers archiving only when this is here. */
   archive: z.literal(true).optional(),
+  /**
+   * The page's approval mode (M5 story 3). Optional: a local end older than it sends none, and a
+   * page older than it refuses a status that has it (strictObject): the page is deployed first.
+   */
+  approvalMode: z.enum(["manual", "auto"]).optional(),
 });
 
 export type WireItem = z.infer<typeof wireItem>;

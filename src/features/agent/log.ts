@@ -21,6 +21,8 @@ export type LogEvent =
   | "retry"
   | "tool"
   | "approval"
+  /** tars serve: the page's approval mode switched (M5 story 3). */
+  | "approval_mode"
   | "reconcile"
   | "warning"
   /** A model's tool call whose arguments were not JSON: how the stream sent it (M4-G). */
@@ -73,6 +75,10 @@ export interface LogFields {
   readonly reconnects?: number;
   /** The last 8 characters of a browser connection's id. */
   readonly connId?: string;
+  /** An approval Auto settled, and the id of the owner's approval it relied on. */
+  readonly auto?: true;
+  readonly basis?: string;
+  readonly mode?: "manual" | "auto";
   readonly notifyKind?: "approval" | "connect" | "replaced";
   /** Where a tars serve handler failed: the link frame, and the browser message's kind. */
   readonly frame?: "open" | "close" | "msg";

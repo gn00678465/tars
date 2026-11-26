@@ -857,6 +857,27 @@ export function createEngine(deps: EngineDeps) {
     const budget = budgetHalt(t, call);
     if (budget !== undefined) return budget;
     const now = deps.now().getTime();
+    // M5 story 3: the page's Auto mode lets an action the owner already approved in this
+    // conversation run again without a card. Never one that writes outside (it may spend money),
+    // never from the terminal, and only on a person's approval, not on Auto's own.
+    if (
+      t.frontend.via === "remote" &&
+      c.fields.effects !== "external-write" &&
+      approvals.mode(db) === "auto"
+    ) {
+      const basis = approvals.basisFor(db, t.convId, c.fields);
+      if (basis !== undefined) {
+        approvals.createAuto(db, {
+          toolCallId: call.body.callId,
+          convId: t.convId,
+          fields: c.fields,
+          basis,
+          now,
+        });
+        deps.log.log("approval", { turn: t.turnId, state: "approved", auto: true, basis });
+        return undefined;
+      }
+    }
     const record = approvals.create(db, {
       toolCallId: call.body.callId,
       convId: t.convId,

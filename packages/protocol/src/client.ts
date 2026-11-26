@@ -91,6 +91,12 @@ export const clientMessage = z.discriminatedUnion("kind", [
       hash: z.string().length(64),
     }),
   ),
+  /**
+   * Switches the page's approval mode (M5 story 3), one for every device; the local end keeps it
+   * and says it in status. A local end older than it answers bad_message, so the page offers the
+   * switch only when status has approvalMode.
+   */
+  envelope("approval.mode", z.strictObject({ mode: z.enum(["manual", "auto"]) })),
   envelope("status.get", empty),
   /** The models a new conversation can be started on; answered by models.result. */
   envelope("models.get", empty),

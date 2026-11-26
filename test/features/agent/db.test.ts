@@ -122,11 +122,11 @@ describe("openSqlite", () => {
 });
 
 describe("openDb", () => {
-  test("an empty database migrates to version 7 with every table", async () => {
+  test("an empty database migrates to version 8 with every table", async () => {
     const { db } = await agentDb();
-    expect(MIGRATIONS.length).toBe(7);
+    expect(MIGRATIONS.length).toBe(8);
     expect(db.query("SELECT value FROM meta WHERE key = 'schema_version'").get()).toEqual({
-      value: "7",
+      value: "8",
     });
     const tables = (
       db.query("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name").all() as {
@@ -137,6 +137,7 @@ describe("openDb", () => {
       .filter((n) => !n.startsWith("sqlite_"));
     expect(tables).toEqual([
       "adjustments",
+      "approval_modes",
       "approvals",
       "conversations",
       "deletions",
@@ -215,7 +216,7 @@ describe("openDb", () => {
     },
   );
 
-  test("version 2 to 7 adds parent_id, request_id and its index, the epoch, and the deletion columns", async () => {
+  test("version 2 to 8 adds parent_id, request_id and its index, the epoch, the deletion columns and Auto's", async () => {
     const paths = isolatedPaths();
     mkdirSync(paths.agent, { recursive: true });
     const v2 = new Database(paths.agentDb, { create: true });
@@ -228,8 +229,13 @@ describe("openDb", () => {
     const dump = (db: Database) =>
       ["conversations", "turns"].map((t) => db.query(`SELECT * FROM ${t} ORDER BY 1, 2`).all());
     const changed = (m: Master) =>
-      m.type === "table" && (m.name === "conversations" || m.name === "turns");
-    const added = new Set(["turns_request_id", "conversations_active", "deletions"]);
+      m.type === "table" && ["conversations", "turns", "approvals"].includes(m.name);
+    const added = new Set([
+      "turns_request_id",
+      "conversations_active",
+      "deletions",
+      "approval_modes",
+    ]);
     const before = { master: master(v2), rows: dump(v2) };
     v2.close();
     const db = await openDb(paths);
@@ -248,6 +254,9 @@ describe("openDb", () => {
       ).replace(/\)$/, ", content_deleted_at INTEGER)"),
     );
     expect(sqlOf(after, "turns")).toBe(plus(sqlOf(before.master, "turns"), "request_id TEXT"));
+    expect(sqlOf(after, "approvals")).toBe(
+      plus(sqlOf(before.master, "approvals"), "auto_basis TEXT"),
+    );
     expect(after.find((m) => m.name === "turns_request_id")?.type).toBe("index");
     expect(dump(db)).toEqual(
       before.rows.map((rows, i) =>
@@ -260,9 +269,30 @@ describe("openDb", () => {
       ),
     );
     expect(db.query("SELECT value FROM meta WHERE key = 'schema_version'").get()).toEqual({
-      value: "7",
+      value: "8",
     });
     expect(readEpoch(db)).toMatch(/^[0-9a-f]{32}$/);
+    db.close();
+  });
+
+  test("version 7 to 8 (M5 story 3): every approval keeps its row, none is Auto's, the mode is Manual", async () => {
+    const paths = isolatedPaths();
+    mkdirSync(paths.agent, { recursive: true });
+    const v7 = new Database(paths.agentDb, { create: true });
+    // Migration 3 is a comment only, which bun:sqlite refuses to run alone.
+    for (const sql of MIGRATIONS.slice(0, 7)) if (!sql.startsWith("--")) v7.exec(sql);
+    v7.run("INSERT INTO meta (key, value) VALUES ('schema_version', '7')");
+    v7.run(
+      `INSERT INTO approvals (id, tool_call_id, conv_id, hash, fields, state, created_at, expires_at,
+         decided_at, decided_via) VALUES ('a1', 'c1', 'v1', 'h', '{}', 'approved', 1, 2, 1, 'remote')`,
+    );
+    const before = v7.query("SELECT * FROM approvals").all();
+    v7.close();
+    const db = await openDb(paths);
+    expect(db.query("SELECT * FROM approvals").all()).toEqual(
+      before.map((r) => ({ ...(r as object), auto_basis: null })),
+    );
+    expect(db.query("SELECT COUNT(*) AS n FROM approval_modes").get()).toEqual({ n: 0 });
     db.close();
   });
 
