@@ -119,14 +119,54 @@ describe("actionText: the card line from the args after --", () => {
     );
   });
 
-  test("F2: a flag the line does not name shows by name only, after the line", () => {
-    const line = actionText(
-      CARDS,
-      add("--token", "s3cr3t", "--date=2020-01-01", "--dry-run"),
-    ) as string;
-    expect(line).toBe(`${BASE}；另有旗標：--token、--date、--dry-run`);
+  test("F2: up to two flags the line does not name show by name only, after the line", () => {
+    const line = actionText(CARDS, add("--token", "s3cr3t", "--date=2020-01-01")) as string;
+    expect(line).toBe(`${BASE}；另有旗標：--token、--date`);
     expect(line).not.toContain("s3cr3t");
     expect(line).not.toContain("2020");
+  });
+
+  // The owner's add line (2026-11-26): the accounts go to 細節, so they are flags it leaves out.
+  const SHORT = { add: "記帳：{narration} {amount} 元" };
+  const lunch = ["add", "--narration", "午餐", "--amount", "128"];
+  test.each([
+    [[], "記帳：「午餐」 「128」 元"],
+    [["--source", "Cash"], "記帳：「午餐」 「128」 元；另有旗標：--source"],
+    [
+      ["--source", "Cash", "--target", "Food"],
+      "記帳：「午餐」 「128」 元；另有旗標：--source、--target",
+    ],
+    [
+      ["--source", "Cash", "--target", "Food", "--time", "12:00"],
+      "記帳：「午餐」 「128」 元；另有 3 個旗標，見細節",
+    ],
+    [
+      ["--source", "Cash", "--target", "Food", "--time", "12:00", "--key", "k1"],
+      "記帳：「午餐」 「128」 元；另有 4 個旗標，見細節",
+    ],
+  ])("F2: other flags %j: names up to two, then only the count", (more, want) => {
+    expect(actionText(SHORT, [...lunch, ...more])).toBe(want);
+  });
+
+  test("F2: the count counts each flag once, odd names too; a repeat is still named", () => {
+    expect(
+      actionText(SHORT, [
+        ...lunch,
+        "--source",
+        "a",
+        "--source",
+        "b",
+        "--假「名",
+        "x",
+        "--key",
+        "k",
+        "--amount",
+        "9",
+      ]),
+    ).toBe("記帳：「午餐」 「128」、「9」 元；重複旗標：--amount；另有 3 個旗標，見細節");
+    expect(actionText(SHORT, [...lunch, "--source", "a", "--source", "b"])).toBe(
+      "記帳：「午餐」 「128」 元；另有旗標：--source",
+    );
   });
 
   test("F2: a flag name that is not plain is counted, not shown", () => {

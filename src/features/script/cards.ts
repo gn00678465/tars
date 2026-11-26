@@ -50,6 +50,8 @@ export function parseCards(
 // What would break the line or print as nothing becomes a space: controls, format characters,
 // separators, every space, and the fillers outside those classes (Hangul, Mongolian, Braille).
 const UNSEEN = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Zs}ᅟᅠ᠎⠀ㅤﾠ]+/gu;
+/** Flags the line does not name, listed by name up to this many; more are only counted. */
+export const NAMED_OTHERS = 2;
 /** A flag name shown as it is; any other is only counted. */
 const PLAIN_FLAG = /^[A-Za-z0-9][A-Za-z0-9_-]{0,39}$/;
 
@@ -66,7 +68,8 @@ function shown(v: string): string {
  * The card's line for this call, from the args after -- as the script gets them: the first word
  * is the subcommand, --flag value and --flag=value give values, a bare -- ends the flags. Each
  * value sits in 「」 and is cut on its own. After the line: the template's flags given more than
- * once (all values shown; argparse keeps the last), and the flags it does not name, by name only.
+ * once (all values shown; argparse keeps the last), and the flags it does not name: by name only,
+ * or, past NAMED_OTHERS of them, their count.
  * Undefined when the subcommand has no line, or the line is over the protocol's limit: the card
  * then shows the script's summary rather than a line cut short.
  */
@@ -107,7 +110,10 @@ export function actionText(
   const others = given.filter((k) => !named.has(k));
   const plain = others.filter((k) => PLAIN_FLAG.test(k));
   const odd = others.length - plain.length;
-  if (others.length > 0)
+  // Past NAMED_OTHERS only the count: a template that leaves the accounts to 細節 would
+  // otherwise end every card in the same list of names (owner, 2026-11-26).
+  if (others.length > NAMED_OTHERS) line += `；另有 ${others.length} 個旗標，見細節`;
+  else if (others.length > 0)
     line += `；另有旗標：${[...plain.map((k) => `--${k}`), ...(odd === 0 ? [] : [`${odd} 個名稱特殊的旗標`])].join("、")}`;
   return line.length > ACTION_TEXT_CHARS ? undefined : line;
 }

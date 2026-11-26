@@ -426,9 +426,9 @@ const LISTED: WireItem[] = [
   },
 ];
 
-/** M5: a call whose script words its card ([tool.tars.cards]), with argv's values. */
-export const ACTION_TEXT =
-  "記帳：「午餐」 「128」 元（「Assets:TW:Cash」 → 「Expenses:Food:Lunch」）";
+/** M5: a call whose script words its card ([tool.tars.cards]), with argv's values; the owner's
+ * add line leaves the accounts to 細節. */
+export const ACTION_TEXT = "記帳：「午餐」 「128」 元；另有旗標：--source、--target";
 const ADD_ARGV = [
   "script",
   "run",
@@ -479,7 +479,7 @@ const fakeApproval = (approval: WireApproval): WireApproval => ({
   approvalId: "ap-c-fake",
   conv: "c-fake",
   actionText:
-    "記帳：「午餐 128 元（Assets:TW:Cash → Expenses:Food…」 「128」、「99999」 元（「Assets:TW:Bank」 → 「Expenses:Other」）；重複旗標：--amount；另有旗標：--date",
+    "記帳：「午餐 128 元（Assets:TW:Cash → Expenses:Food…」 「128」、「99999」 元；重複旗標：--amount；另有 3 個旗標，見細節",
   argv: [...approval.argv.slice(0, 8), ...FAKE_ARGV],
 });
 const addApproval: WireApproval = {
