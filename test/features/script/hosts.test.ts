@@ -76,11 +76,31 @@ describe("config.toml [hosts]", () => {
     ["memos", "http://localhost:5230", "never reaches localhost"],
     ["memos", "http://[::1]:5230", "IPv6 is not supported"],
     ["memos", "https://*.example.com/", "must name one host, not a wildcard"],
+    ["memos", "http://memos.example.org", "must be https"],
+    ["memos", "http://8.8.8.8", "must be https"],
+    ["memos", "http://172.32.0.1", "must be https"],
+    ["memos", "http://100.64.0.1", "must be https"],
+    ["memos", "http://169.254.1.1", "must be https"],
+    ["memos", "http://nas.home.arpa", "must be https"],
+    ["memos", "http://example.local.evil.org", "must be https"],
   ])("[hosts] %s = %p is a problem", (name, value, said) => {
     const { problems } = parse({ [name]: value });
     expect(problems).toHaveLength(1);
     expect(problems[0]).toStartWith(`[hosts] ${name} `);
     expect(problems[0]).toContain(said);
+  });
+
+  test.each([
+    "http://127.0.0.1:5230",
+    "http://10.0.0.5",
+    "http://172.16.0.1",
+    "http://172.31.255.1",
+    "http://192.168.1.10:5000/beancount",
+    "http://nas.local",
+    "http://fava.lan:5000",
+    "http://nas",
+  ])("http is accepted on a home or office network: %s", (value) => {
+    expect(parseConfig({ hosts: { memos: value } }).problems).toEqual([]);
   });
 
   test("[hosts] that is not a table is a problem", () => {

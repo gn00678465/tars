@@ -183,7 +183,8 @@ model = ""               # 空字串：Anthropic 在 models.json 的預設模型
 # args = ["--title", "{title}", "--body", "{body}"]
 # on_connect = true                              # 新的瀏覽器連線通過驗證時也推播
 
-# 腳本用 domains = ["host:<名稱>"] 連的服務：名稱 = 網址（http 或 https，可帶 port 與路徑）。
+# 腳本用 domains = ["host:<名稱>"] 連的服務：名稱 = 網址（https，可帶 port 與路徑）。
+# http 只收家裡或公司內網的位址：127／10／172.16–31／192.168 開頭、.local、.lan 或不含點的主機名。
 # 腳本從 TARS_URL_<名稱> 讀到網址；金鑰另用 tars secret set <名稱> 存，不放在網址裡。
 # [hosts]
 # memos = "https://<你的主機>"

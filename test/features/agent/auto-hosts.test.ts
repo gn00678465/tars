@@ -28,7 +28,7 @@ const RAN = (() => {
 
 const FAVA = "fava.example.org";
 const MEMOS = "192.168.1.10:5230";
-const MOVED = "memos-moved.example.org";
+const MOVED = "memos-moved.lan";
 // What the card and actionHash hold: host[:port] and path, without the scheme.
 const FAVA_SHOWN = `${FAVA}/beancount`;
 const MEMOS_SHOWN = `${MEMOS}/base`;

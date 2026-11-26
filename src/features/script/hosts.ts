@@ -35,8 +35,21 @@ export function parseHostUrl(
   if (typeof host === "string") return host;
   // parseHost allows *. for a script's domains; here it would open every subdomain.
   if (host.host.startsWith("*.")) return "must name one host, not a wildcard";
+  if (url.protocol === "http:" && !onPrivateNetwork(host.host))
+    return "must be https; http is only for a home or office network address";
   const path = url.pathname.replace(/\/+$/, "");
   return { url: `${url.origin}${path}`, host: hostText(host), shown: `${hostText(host)}${path}` };
+}
+
+const PRIVATE_IPV4 = /^(?:127\.|10\.|192\.168\.|172\.(?:1[6-9]|2\d|3[01])\.)/;
+
+/**
+ * Where plain http can only be read on the owner's own network: the key travels in the clear
+ * otherwise. Tailscale's 100.64/10, link-local, .home.arpa and IPv6 are not on the list.
+ */
+function onPrivateNetwork(host: string): boolean {
+  if (/^[\d.]+$/.test(host)) return PRIVATE_IPV4.test(host);
+  return !host.includes(".") || host.endsWith(".local") || host.endsWith(".lan");
 }
 
 /** A plain object's prototype answers hosts["constructor"]; only names config.toml wrote count. */
