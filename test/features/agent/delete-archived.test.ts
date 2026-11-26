@@ -404,13 +404,26 @@ describe("tars chat --delete-archived", () => {
     );
     // Started at the same instant, both can lose the lock (it does not wait): that is safe too.
     const deleted = done.filter((d) => d.code === 0 && d.out.includes("刪除了 2 個對話的內容"));
-    expect(deleted.length).toBeLessThanOrEqual(1);
-    for (const d of done.filter((x) => !deleted.includes(x)))
-      expect(
-        (d.code === 1 && d.err.includes("對話資料庫正由 tars")) ||
-          (d.code === 0 && d.out.includes("沒有可以刪除的對話")),
-      ).toBe(true);
-    expect(rows(h, "SELECT 1 FROM deletions")).toHaveLength(deleted.length);
+    // A third ending (a busy database, another error) fails below: say what each process did.
+    try {
+      expect(deleted.length).toBeLessThanOrEqual(1);
+      for (const d of done.filter((x) => !deleted.includes(x)))
+        expect(
+          (d.code === 1 && d.err.includes("對話資料庫正由 tars")) ||
+            (d.code === 0 && d.out.includes("沒有可以刪除的對話")),
+        ).toBe(true);
+      expect(rows(h, "SELECT 1 FROM deletions")).toHaveLength(deleted.length);
+    } catch (e) {
+      console.error(
+        "two processes at once:",
+        JSON.stringify(
+          { done, deletions: rows(h, "SELECT 1 FROM deletions").length },
+          undefined,
+          2,
+        ),
+      );
+      throw e;
+    }
     expect((await tars(h, ["chat", "--delete-archived", "--yes"])).code).toBe(0);
     expect(rows(h, "SELECT 1 FROM deletions")).toHaveLength(1);
     expect(rows(h, "SELECT 1 FROM conversations WHERE content_deleted_at IS NULL")).toEqual([]);
