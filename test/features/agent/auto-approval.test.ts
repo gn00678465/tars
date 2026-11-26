@@ -2,11 +2,12 @@
 // conversation (the same argv hash) run without a card; an action that writes outside still asks.
 import type { Database } from "bun:sqlite";
 import { afterEach, describe, expect, test } from "bun:test";
-import { writeFileSync } from "node:fs";
+import { mkdirSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import * as approvals from "../../../src/features/agent/approvals.ts";
 import type { TurnOutcome } from "../../../src/features/agent/engine.ts";
 import { readItems } from "../../../src/features/agent/store.ts";
+import { wireLookup } from "../../../src/features/serve/wire.ts";
 import { tarsCall, text } from "../../fakes/anthropic.ts";
 import { TEST_NOW, tempHome } from "../../helpers.ts";
 import { installSample, sampleScript } from "../script/sample.ts";
@@ -115,6 +116,53 @@ describe("Auto mode (M5 story 3)", () => {
       ["approved", "auto", first.id],
       ["approved", "auto", first.id],
     ]);
+  });
+
+  test("Auto: the same words for another version of the script are a new action and ask", async () => {
+    const h = await harness();
+    auto(h);
+    const { convId } = await call(h, run("note"));
+    // The script approved again, as an update makes it: current points at a new version.
+    const dir = join(h.paths.scripts, "library", "note");
+    const next = "fedcba9876543210";
+    mkdirSync(join(dir, "versions", next), { recursive: true });
+    writeFileSync(
+      join(dir, "versions", next, "script.py"),
+      sampleScript({
+        name: "note",
+        tarsLines: [
+          'name = "note"',
+          'summary = "記一筆"',
+          'domains = ["api.example.com"]',
+          'effects = "local-write"',
+          'args = "--city <名稱>"',
+          'outputs = "一行 JSON"',
+          'exit = { 0 = "成功" }',
+        ],
+      }),
+    );
+    unlinkSync(join(dir, "current"));
+    symlinkSync(join("versions", next), join(dir, "current"));
+    await call(h, run("note"), convId);
+    expect(h.frontend.approvals.map((a) => a.fields.version)).toEqual([VERSION, next]);
+    expect(rows(h.db).map((r) => r.decided_via)).toEqual(["remote", "remote"]);
+  });
+
+  test("the page is told which call Auto let run, and on which approval; a card's call says nothing", async () => {
+    const h = await harness();
+    auto(h);
+    const { convId } = await call(h, run("note"));
+    await call(h, run("note"), convId);
+    const [first, second] = rows(h.db);
+    const callOf = (id: string | undefined) =>
+      (
+        h.db.query("SELECT tool_call_id AS c FROM approvals WHERE id = ?").get(id ?? "") as {
+          c: string;
+        }
+      ).c;
+    const lookup = wireLookup(h.db);
+    expect(lookup.autoBasis(callOf(second?.id))).toBe(first?.id);
+    expect(lookup.autoBasis(callOf(first?.id))).toBeUndefined();
   });
 
   test("Auto: other arguments are a new action and ask", async () => {

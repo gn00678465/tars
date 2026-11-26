@@ -829,6 +829,17 @@ th[aria-sort="descending"] .md-sort-mark::after {
 .tool-step-result.error {
   color: var(--status-error);
 }
+/* Under the summary, from where its title starts (the 16 px icon and the line's gap). */
+.tool-step-auto {
+  margin: 2px 0 0 24px;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 12px;
+  line-height: 1.4;
+  color: var(--muted-foreground);
+}
+
 .tool-step-body {
   display: flex;
   flex-direction: column;

@@ -3,6 +3,7 @@
 // 200% (desktop at half its CSS width, twice the pixels; a phone at 320 CSS px, WCAG's reflow).
 //   Auto is said in words (核准模式：Auto), whole and on the screen; Manual has no mark;
 //   the switch's aria-pressed follows status; the rule is said whole;
+//   the tool step Auto let run says 自動核准（依 #…） in words, whole, not hidden from a reader;
 //   the mark takes no width from the toolbar: the model's button is as wide as in Manual;
 //   by keyboard: Shift+Tab from the text box reaches the mark (a line above the box), Enter opens the sheet with the focus in
 //   it, Tab reaches Manual before Auto, and Space on Manual sends approval.mode manual.
@@ -15,7 +16,7 @@ import { parseArgs } from "node:util";
 import { chromium, type BrowserContextOptions, type Page } from "playwright-core";
 import { conv, drawer, sceneOf, STATUS_PHONE, WIDTHS } from "./overlays.ts";
 import { buildTree, COLLECT, serve, type Violation, zodProbe } from "./page.ts";
-import { NOW } from "./scenes.ts";
+import { AUTO_BASIS, NOW } from "./scenes.ts";
 
 const { values: args } = parseArgs({ options: { out: { type: "string" } } });
 const web = resolve(import.meta.dirname, "../..");
@@ -121,6 +122,10 @@ for (const scheme of ["dark", "light"] as const) {
       const { context, page } = await opened("核准模式 Manual", look, scheme);
       await openBackup(page, look);
       check((await page.locator(MARK).count()) === 0, `${at} Manual：輸入列沒有標示`);
+      check(
+        (await page.locator(".tool-step-auto").count()) === 0,
+        `${at} Manual：工具卡沒有自動核准標示`,
+      );
       manualModel = await modelWidth(page);
       await openSheet(page, look);
       check(
@@ -150,6 +155,33 @@ for (const scheme of ["dark", "light"] as const) {
       check((await wider(page)) <= 0, `${at} Auto：頁面沒有比畫面寬（${await wider(page)}px）`);
       await page.screenshot({ path: join(shots, `auto-composer-${scheme}-${look}.png`) });
       await violations(page, `${at} Auto composer`);
+      await context.close();
+    }
+    // The tool step Auto let run: said in words, whole, read by a screen reader.
+    {
+      const { context, page } = await opened("核准模式 Auto：自動核准的工具卡", look, scheme);
+      if (phoneLike(look)) await page.locator(drawer).click();
+      await page.locator(conv("NAS 備份正式跑")).first().click();
+      await page.waitForTimeout(400);
+      const step = page.locator(".tool-step-auto");
+      await step.scrollIntoViewIfNeeded();
+      check(
+        (await step.textContent()) === `自動核准（依 #${AUTO_BASIS.slice(-8)}）`,
+        `${at} 工具卡：「${await step.textContent()}」`,
+      );
+      check(await whole(page, ".tool-step-auto"), `${at} 工具卡：標示完整、在畫面內`);
+      check(
+        await step.evaluate((e) => e.closest('[aria-hidden="true"], [inert]') === null),
+        `${at} 工具卡：標示不在 aria-hidden 或 inert 裡`,
+      );
+      check(
+        (await page.locator(".tool-step").count()) === 2 &&
+          (await page.locator(".tool-step-auto").count()) === 1,
+        `${at} 工具卡：只有自動放行的那一張有標示`,
+      );
+      check((await wider(page)) <= 0, `${at} 工具卡：頁面沒有比畫面寬`);
+      await page.screenshot({ path: join(shots, `auto-step-${scheme}-${look}.png`) });
+      await violations(page, `${at} Auto step`);
       await context.close();
     }
     {

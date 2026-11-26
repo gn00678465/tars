@@ -19,6 +19,7 @@ const lookup: WireLookup = {
   duration: () => undefined,
   compaction: () => undefined,
   decided: () => undefined,
+  autoBasis: () => undefined,
 };
 const wire = (item: Item, l: WireLookup = lookup) => toWire(item, l);
 
@@ -128,6 +129,14 @@ describe("toWire: the allow-list", () => {
       thinkingTokens: 12,
       effort: "medium",
     });
+  });
+
+  test("tool_result: a call Auto let run names the approval it relied on (M5 story 3)", () => {
+    const body = { callId: "c1", status: "done", text: "ok", truncated: false };
+    const basis = "01a1fd71-be41-71e7-809a-4bb1e56800aa";
+    const l = { ...lookup, autoBasis: (c: string) => (c === "c1" ? basis : undefined) };
+    expect(wire(it("tool_result", body), l)).toMatchObject({ autoBasis: basis });
+    expect(wire(it("tool_result", { ...body, callId: "c2" }), l)).not.toHaveProperty("autoBasis");
   });
 
   test("tool_result: how long it ran, and why it was refused", () => {

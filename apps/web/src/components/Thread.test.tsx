@@ -634,3 +634,18 @@ test("P3b: an open step's argv and output are not tab stops: they wrap, nothing 
     ["-1", true],
   ]);
 });
+
+test("M5 story 3: a call Auto let run says so in words, with the approval it relied on; others say nothing", async () => {
+  const basis = "01a1fd71-be41-71e7-809a-4bb1e56800aa";
+  const { root } = await render(
+    <Thread state={result({ durationMs: 840, autoBasis: basis })} after={() => null} />,
+  );
+  const mark = root.querySelector(".tool-step-auto");
+  expect(mark?.textContent).toBe("自動核准（依 #e56800aa）");
+  // In the reading order right after the summary, outside the collapsed output.
+  expect(mark?.previousElementSibling?.classList.contains("tool-step-summary")).toBe(true);
+  document.body.innerHTML = "";
+  const plain = await render(<Thread state={result({ durationMs: 840 })} after={() => null} />);
+  expect(plain.root.querySelector(".tool-step-auto")).toBeNull();
+  expect(plain.root.textContent).not.toContain("自動核准");
+});

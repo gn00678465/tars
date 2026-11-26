@@ -34,6 +34,8 @@ export interface WireLookup {
   compaction(usageId: number): { costUsd: number; at: number } | undefined;
   /** An approval's settled state; undefined while pending or when there is no such approval. */
   decided(approvalId: string): Exclude<ApprovalState, "pending"> | undefined;
+  /** The approval Auto relied on to let this call run; undefined when no Auto approval did. */
+  autoBasis(callId: string): string | undefined;
 }
 
 export function wireLookup(db: Database): WireLookup {
@@ -47,6 +49,9 @@ export function wireLookup(db: Database): WireLookup {
   const times = db.query("SELECT started_at AS s, ended_at AS e FROM tool_calls WHERE id = ?");
   const approval = db.query("SELECT state FROM approvals WHERE id = ?");
   const request = db.query("SELECT cost_usd AS costUsd, at FROM usage WHERE id = ?");
+  const auto = db.query(
+    "SELECT auto_basis AS basis FROM approvals WHERE tool_call_id = ? AND decided_via = 'auto'",
+  );
   return {
     usage: (usageId) => {
       const row = usage.get(usageId) as (UsageFigures & { effort: string | null }) | null;
@@ -64,6 +69,7 @@ export function wireLookup(db: Database): WireLookup {
       const state = (approval.get(approvalId) as { state: ApprovalState } | null)?.state;
       return state === undefined || state === "pending" ? undefined : state;
     },
+    autoBasis: (callId) => (auto.get(callId) as { basis: string } | null)?.basis ?? undefined,
   };
 }
 
@@ -175,6 +181,9 @@ export function toWire(item: Item, lookup: WireLookup): WireItem | undefined {
           lookup.duration(item.body.callId),
         ),
         ...(item.body.refusal === undefined ? {} : { refusal: item.body.refusal }),
+        ...((basis) => (basis === undefined ? {} : { autoBasis: basis }))(
+          lookup.autoBasis(item.body.callId),
+        ),
       };
     case "usage": {
       const u = lookup.usage(item.body.usageId);
