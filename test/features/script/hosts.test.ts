@@ -76,6 +76,7 @@ describe("config.toml [hosts]", () => {
     ["memos", "http://localhost:5230", "never reaches localhost"],
     ["memos", "http://[::1]:5230", "IPv6 is not supported"],
     ["memos", "https://*.example.com/", "must name one host, not a wildcard"],
+    ["memos", `https://m.example.org/${"a".repeat(243)}`, "is too long"],
     ["memos", "http://memos.example.org", "must be https"],
     ["memos", "http://8.8.8.8", "must be https"],
     ["memos", "http://172.32.0.1", "must be https"],
@@ -100,6 +101,11 @@ describe("config.toml [hosts]", () => {
     "http://fava.lan:5000",
     "http://nas",
   ])("http is accepted on a home or office network: %s", (value) => {
+    expect(parseConfig({ hosts: { memos: value } }).problems).toEqual([]);
+  });
+
+  test("host and path of 256 characters fit the relay's limit", () => {
+    const value = `https://m.example.org/${"a".repeat(242)}`;
     expect(parseConfig({ hosts: { memos: value } }).problems).toEqual([]);
   });
 

@@ -38,6 +38,9 @@ export function parseHostUrl(
   if (url.protocol === "http:" && !onPrivateNetwork(host.host))
     return "must be https; http is only for a home or office network address";
   const path = url.pathname.replace(/\/+$/, "");
+  // The card's entry crosses the relay, whose protocol caps one entry at 256.
+  if (hostText(host).length + path.length > 256)
+    return "is too long: host and path over 256 characters";
   return { url: `${url.origin}${path}`, host: hostText(host), shown: `${hostText(host)}${path}` };
 }
 
