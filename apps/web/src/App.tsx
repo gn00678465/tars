@@ -566,6 +566,12 @@ export function App({ socket, now }: { socket: Socket; now: () => number }) {
     picking !== undefined &&
     models !== undefined &&
     !(picking === "continue" && sourceConv === undefined);
+  // The desktop's model card open as the window narrows to a phone's: the phone's sheet instead.
+  useEffect(() => {
+    if (!phone || !modelOpen) return;
+    setModelOpen(false);
+    setPicking(source === undefined ? "new" : "continue");
+  }, [phone, modelOpen, source]);
   const levels = target?.effortLevels ?? [];
   const wanted =
     effortPick ??

@@ -1613,6 +1613,22 @@ button:disabled:not(:where([data-slot])) {
 .mode-popover {
   width: 300px;
 }
+.model-card-close:not(:focus-visible) {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+.model-card-close:focus-visible {
+  align-self: flex-end;
+  padding: 4px 10px;
+  border-radius: var(--radius-control);
+  font-size: 12px;
+  color: var(--foreground);
+  background: var(--hover);
+}
 
 /* The effort slider: its stops are the model's levels. Base UI places the thumb and the fill. */
 .effort-slider {

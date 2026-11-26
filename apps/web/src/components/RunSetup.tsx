@@ -9,7 +9,7 @@ import {
   DropdownMenuRadioItem,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
-import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
+import { Popover, PopoverClose, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import {
   Slider,
   SliderControl,
@@ -394,6 +394,9 @@ export function RunSetup(props: {
                 })}
                 <p className="model-menu-note">{m.note}</p>
                 {!slider || e === undefined ? null : <EffortSlider effort={e} thumb={thumb} />}
+                {/* Base UI keeps the focus in a popover only with a close part; it shows when
+                    the keyboard reaches it, after the slider. */}
+                <PopoverClose className="model-card-close">關閉</PopoverClose>
               </PopoverContent>
             </Popover>
           )}
