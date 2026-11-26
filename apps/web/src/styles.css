@@ -1343,11 +1343,12 @@ button:disabled:not(:where([data-slot])) {
   color: var(--subtle-foreground);
 }
 
+/* 12px between deny and approve (the owner, 2026-11-26): deny first, its focus and the 1 s guard
+   keep a quick second press off approve. */
 .approval-actions {
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 32px;
+  gap: 12px;
 }
 
 .approval-actions .sg-btn {

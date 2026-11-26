@@ -442,6 +442,23 @@ async function looks(width: Width, where: string) {
     order,
     `${where} 看到的順序：拒絕 ${Math.round(deny.left)},${Math.round(deny.top)}、核准 ${Math.round(approve.left)},${Math.round(approve.top)}（${width === "desktop" ? "拒絕在左" : "拒絕在上"}）`,
   );
+  // Apart by 12px on a desktop (the owner, 2026-11-26), 14px stacked on a phone; a press at
+  // each one's middle lands on that one.
+  const gap = width === "desktop" ? approve.left - deny.right : approve.top - deny.bottom;
+  const hit = await page.evaluate(
+    ([d, a]) =>
+      [d, a].map((sel) => {
+        const b = document.querySelector(sel as string) as HTMLElement;
+        const r = b.getBoundingClientRect();
+        const at = document.elementFromPoint((r.left + r.right) / 2, (r.top + r.bottom) / 2);
+        return at !== null && b.contains(at);
+      }),
+    [DENY, APPROVE],
+  );
+  check(
+    Math.round(gap) === (width === "desktop" ? 12 : 14) && hit.every(Boolean),
+    `${where} 拒絕與核准相隔 ${gap.toFixed(1)}px，按在中間各自落在自己身上：${JSON.stringify(hit)}`,
+  );
   await context.close();
 }
 
