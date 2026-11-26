@@ -30,13 +30,16 @@ upstream_sha256: 1aab9877072e443311db70f7b360abe972ea2213e955edaf0e088665e6ed02c
 1. 確認日期、金額、付款帳戶（`source`）、品項（`target`）、摘要都有。缺的就問，不猜。
    - 在遠端網頁欄位不齊時，先 `file_read tars-mode/reference/ledger-form.md`，照它呼叫 `ui_show` 顯示表單。顯示後這一輪就結束。
    - 在終端的 tars chat 沒有表單，用一個問題問完缺的欄位。
-2. 用 `query` 查同一天、同金額的交易，例如 `SELECT date, flag, narration, account, position, links WHERE date = 2026-09-24 AND number = 190`。查到時列出那筆並問擁有者是否仍要新增，不要寫入。
-3. 欄位齊全、查過重複後，直接執行 `add` 寫入。`add` 的核准卡會列出完整的指令與參數，擁有者在那張卡確認，不另外預覽。只有擁有者要求預覽時才帶 `--dry-run`。
+2. 決定帳戶：先用 wiki 的帳戶對應頁（`<wiki-index>` 裡記帳帳戶的那一頁，還沒讀過就 `file_read` 讀一次）。wiki 頁已經能決定 `source` 與 `target` 時，不要用 `query` 查帳戶。只有 wiki 頁沒有那個帳戶、或對到不只一個時，才查一次帳戶，而且要用的東西放在同一個 BQL 裡，不分開查。
+3. 用 `query` 查同一天、同金額的交易，例如 `SELECT date, flag, narration, account, position, links WHERE date = 2026-09-24 AND number = 190`。查到時列出那筆並問擁有者是否仍要新增，不要寫入。
+   - 擁有者沒給日期、只說今天或只給時刻時，不要另外查今天的日期：在這一次查詢裡用 `today()`，例如 `SELECT today() AS today, date, flag, narration, account, position, links WHERE date = today() AND number = 128`，`add` 的日期用回應裡的 `today`。
+   - 欄位齊全、wiki 頁能決定帳戶時，這一筆總共兩張核准卡：查重複與 `add`。要查帳戶時最多三張。
+4. 欄位齊全、查過重複後，直接執行 `add` 寫入。`add` 的核准卡會列出完整的指令與參數，擁有者在那張卡確認，不另外預覽。只有擁有者要求預覽時才帶 `--dry-run`。
    - 帳戶可以寫全名或中文名稱。照擁有者的用詞送出，不要自己換成別的帳戶。
    - 日期寫 `YYYY-MM-DD`，擁有者沒寫年份時用今年。擁有者給了時刻時改用時刻（RFC 3339，帶 `+08:00`），兩者只給一個。
    - `payee`、標籤、`meta` 只有擁有者提到時才帶。標籤只能用英數字與 `- _ / .`，中文放 `meta`，例如 `note=還代墊`。
    - 每筆交易用一個新的 key，只用英數字與 `- _ / .`，例如 `20260924-dinner-190-k3f9`。
-4. 把回應中的 `entry` 原文給擁有者看，說明交易是 `!`，要由擁有者核准。
+5. 把回應中的 `entry` 原文給擁有者看，說明交易是 `!`，要由擁有者核准。
 
 一次記多筆時，每筆各自一個 key。查重複只查一次，條件涵蓋所有日期。
 

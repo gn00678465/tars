@@ -326,6 +326,22 @@ describe("ledger-chat.md (beancount-ledger for tars chat and the web page)", () 
       expect(text).toContain(part);
   });
 
+  test("accounts from the wiki's account page; queried only when it cannot tell, once; two cards", () => {
+    const text = ledgerChat();
+    for (const part of [
+      "先用 wiki 的帳戶對應頁",
+      "wiki 頁已經能決定 `source` 與 `target` 時，不要用 `query` 查帳戶",
+      "才查一次帳戶，而且要用的東西放在同一個 BQL 裡",
+      "不要另外查今天的日期：在這一次查詢裡用 `today()`",
+      "這一筆總共兩張核准卡：查重複與 `add`。要查帳戶時最多三張",
+    ])
+      expect(text).toContain(part);
+    // The order the cards come in: the account page, then the duplicate check, then add.
+    const at = (s: string) => text.indexOf(s);
+    expect(at("先用 wiki 的帳戶對應頁")).toBeLessThan(at("查同一天、同金額的交易"));
+    expect(at("查同一天、同金額的交易")).toBeLessThan(at("直接執行 `add` 寫入"));
+  });
+
   test("writes with add straight after the duplicate check: --dry-run only when the owner asks for a preview", () => {
     for (const file of ["ledger-chat.md", "ledger-form.md"]) {
       const text = readFileSync(join(REPO_SKILLS, "tars-mode/reference", file), "utf8");
