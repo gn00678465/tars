@@ -193,6 +193,7 @@ export function ApprovalCard(props: {
   const [openFor, setOpenFor] = useState<string | undefined>(undefined);
   const open = openFor === a.approvalId;
   const detailsId = useId();
+  const ids = `核准 #${shortId(a.approvalId)} · sha256: ${a.hash.slice(0, 8)}`;
   const cls = ["approval-card", `risk-${risk}`];
   if (resolved !== undefined) cls.push("state-resolved");
   const hosts =
@@ -277,7 +278,7 @@ export function ApprovalCard(props: {
         // Decided: folded to the result, what it did, and the ids the notification carried.
         <div className="approval-foot">
           <span className="compaction-meta">{OUTCOME[resolved.state] ?? ""}</span>
-          <span className="approval-ids">{`核准 #${shortId(a.approvalId)} · sha256: ${a.hash.slice(0, 8)}`}</span>
+          <span className="approval-ids">{ids}</span>
         </div>
       ) : (
         <>
@@ -286,7 +287,7 @@ export function ApprovalCard(props: {
           <p className="approval-summary">
             <span className="approval-summary-item">
               影響{" "}
-              <span className={a.effects === "external-write" ? "sg-tag warn" : "sg-tag"}>
+              <span className={external ? "sg-tag warn" : "sg-tag"}>
                 {EFFECTS[a.effects] ?? a.effects}
               </span>
             </span>
@@ -369,7 +370,7 @@ export function ApprovalCard(props: {
                 <dd className="approval-countdown">{leftText(left)}</dd>
               )}
               <dt className="sr-only">核准編號、雜湊前 8 碼</dt>
-              <dd className="approval-ids">{`核准 #${shortId(a.approvalId)} · sha256: ${a.hash.slice(0, 8)}`}</dd>
+              <dd className="approval-ids">{ids}</dd>
             </dl>
             <div className="approval-actions">
               {/* Deny comes first and has the focus; there are no keyboard shortcuts (A14). Base UI's
