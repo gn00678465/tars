@@ -265,24 +265,18 @@ export function Composer(props: {
           {/* The far right: the send button, and room left of it for a later microphone. */}
           <div className="composer-actions">
             {props.canAbort ? (
-              <button
-                className="sg-btn sg-btn-danger composer-send"
-                type="button"
-                onClick={props.onAbort}
-              >
+              <button className="composer-send" type="button" onClick={props.onAbort}>
                 <span className="stop-glyph" aria-hidden="true" />
                 <span className="sr-only">停止</span>
               </button>
             ) : (
               <button
-                className="sg-btn sg-btn-primary composer-send"
+                className="composer-send"
                 type="submit"
                 disabled={off || props.busy !== undefined || text.trim() === ""}
               >
-                {/* The chevron the menus use, turned up: one icon fewer in the first load. */}
-                <span className="chev-up send-glyph">
-                  <Icon name="chevron" size={18} />
-                </span>
+                {/* An arrow, not the menus' chevron: this sends, it opens nothing. */}
+                <Icon name="send" size={16} />
                 <span className="sr-only">送出</span>
               </button>
             )}

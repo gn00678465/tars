@@ -1,5 +1,6 @@
 import {
   Archive,
+  ArrowUp,
   Check,
   ChevronDown,
   ChevronLeft,
@@ -21,6 +22,7 @@ import {
  */
 const ICONS = {
   chevron: ChevronDown,
+  send: ArrowUp,
   back: ChevronLeft,
   check: Check,
   copy: Copy,

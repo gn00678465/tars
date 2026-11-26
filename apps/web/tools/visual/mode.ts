@@ -115,7 +115,7 @@ const sentModes = (page: Page) =>
       .map((m) => JSON.stringify(m.p)),
   );
 
-/** The bottom row: order, whole, send round and at the right, nothing squeezed. */
+/** The bottom row: order, whole, send square and at the right, nothing squeezed. */
 async function row(page: Page, look: string, at: string) {
   const model = await box(page, MODEL_BUTTON);
   const mode = await box(page, MODE_BUTTON);
@@ -129,11 +129,27 @@ async function row(page: Page, look: string, at: string) {
   const size = phoneLike(look) ? 44 : 32;
   check(
     Math.round(send.w) === size && Math.round(send.h) === size,
-    `${at} 送出鈕圓形 ${Math.round(send.w)}×${Math.round(send.h)}（要 ${size}）`,
+    `${at} 送出鈕 ${Math.round(send.w)}×${Math.round(send.h)}（要 ${size}）`,
   );
+  // The same frame as the model button beside it: corner, border, background.
+  const frameOf = (sel: string) =>
+    page.locator(sel).evaluate((e) => {
+      const c = getComputedStyle(e);
+      return [c.borderRadius, c.borderTopWidth, c.borderTopColor, c.backgroundColor].join(" ");
+    });
+  // Ready to send (a draft typed, then cleared again): off, it is greyed as an off menu button is.
+  const draft = page.locator(".composer-input");
+  const before = await draft.inputValue();
+  await draft.fill("x");
+  // Past the background's transition from the off look.
+  await page.waitForTimeout(400);
+  const [sendLook, modelLook] = [await frameOf(SEND), await frameOf(".model-anchor")];
+  await draft.fill(before);
+  check(sendLook === modelLook, `${at} 送出鈕的框與模型鈕相同：${sendLook}｜${modelLook}`);
+  const frame = await box(page, ".model-anchor");
   check(
-    (await page.locator(SEND).evaluate((e) => getComputedStyle(e).borderRadius)) === "50%",
-    `${at} 送出鈕是圓的`,
+    Math.abs(send.h - frame.h) <= 1 && Math.abs(send.t - frame.t) <= 1,
+    `${at} 送出鈕與模型鈕同高、同一列（${Math.round(send.h)}／${Math.round(frame.h)}）`,
   );
   for (const [sel, what] of [
     [`${MODEL_BUTTON} .run-model`, "模型名稱"],

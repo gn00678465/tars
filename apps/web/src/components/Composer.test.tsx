@@ -95,8 +95,8 @@ test("a turn running: typing goes on; our own turn's button is 停止, another's
   // Not sent, not lost.
   expect([sent, area.value]).toEqual([[], "下一則"]);
   const stop = button(ours.root, "停止");
-  // Round, as the send button it stands in for: its name is said in words, not by the icon.
-  expect(stop.className).toBe("sg-btn sg-btn-danger composer-send");
+  // As the send button it stands in for: its name is said in words, not by the icon.
+  expect(stop.className).toBe("composer-send");
   expect([stop.type, stop.textContent]).toEqual(["button", "停止"]);
   await act(async () => stop.click());
   expect(aborted).toBe(1);

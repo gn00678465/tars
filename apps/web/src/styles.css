@@ -1475,13 +1475,29 @@ button:disabled:not(:where([data-slot])) {
   gap: 6px;
   flex-shrink: 0;
 }
+/* Send and stop look as the model and mode buttons beside them: their frame, their hover. Ready
+   to send, its arrow is the foreground's; off, the subtle one. */
 .composer-send {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   width: 32px;
+  height: 32px;
   padding: 0;
-  border-radius: 50%;
+  border-radius: var(--radius-control);
+  background: var(--glass-control);
+  border: 1px solid var(--glass-edge);
+  box-shadow: inset 0 1px 0 var(--glass-control-rim);
+  color: var(--foreground);
+  transition: background var(--t-fast) var(--ease-out);
 }
-.send-glyph {
-  color: inherit;
+.composer-send:hover:not(:disabled) {
+  background: linear-gradient(var(--glass-state), var(--glass-state)), var(--glass-control);
+}
+.composer-send:disabled {
+  background: var(--surface-sub);
+  color: var(--subtle-foreground);
+  box-shadow: none;
 }
 /* The stop button's square, drawn: one icon fewer in the first load. */
 .stop-glyph {
@@ -2578,6 +2594,7 @@ button:disabled:not(:where([data-slot])) {
   }
   .composer-send {
     width: 44px;
+    height: 44px;
   }
   /* A thumb wide enough for a finger, and a sheet's slider with room around it. */
   .effort-slider-control {

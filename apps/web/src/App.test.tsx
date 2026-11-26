@@ -1778,11 +1778,7 @@ describe("effort: the level beside the model, its menu, and what the message car
       ...(root.querySelector(".composer-toolbar")?.querySelectorAll("button") ?? []),
     ];
     expect(toolbar.at(-1)).toBe(stop);
-    expect([stop.disabled, stop.tabIndex, stop.className]).toEqual([
-      false,
-      0,
-      "sg-btn sg-btn-danger composer-send",
-    ]);
+    expect([stop.disabled, stop.tabIndex, stop.className]).toEqual([false, 0, "composer-send"]);
     await act(async () => stop.click());
     expect(
       h
