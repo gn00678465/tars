@@ -35,7 +35,7 @@ const LISTED = '\n[chat.auto_subcommands]\nfava-ledger = ["query", "spending"]\n
 const config = (memos = MEMOS) =>
   `${CONFIG_TEMPLATE.replace("\n[wiki]", `${LISTED}\n[wiki]`)}${hostsTable(memos)}`;
 
-function install(h: EngineHarness, name: string, lines: string[]) {
+function install(h: EngineHarness, name: string, lines: string[], args = 'args = "a"') {
   installSample(
     h.paths.scripts,
     name,
@@ -45,9 +45,10 @@ function install(h: EngineHarness, name: string, lines: string[]) {
         `name = "${name}"`,
         'summary = "s"',
         ...lines,
-        'args = "a"',
+        args,
         'outputs = "JSON"',
         'exit = { 0 = "成功" }',
+        ...(name === "memos-cards" ? ["", "[tool.tars.cards]", 'list = "列出 {limit} 筆"'] : []),
       ],
     }),
     VERSION,
@@ -67,6 +68,12 @@ async function harness(): Promise<EngineHarness> {
   // No key and no outside write: Auto may reuse an approval of the same action.
   install(h, "memos-read", ['domains = ["host:memos"]', 'effects = "read-only"']);
   install(h, "unlisted", ['domains = ["host:nowhere"]', 'effects = "read-only"']);
+  install(
+    h,
+    "memos-cards",
+    ['domains = ["host:memos"]', 'effects = "read-only"'],
+    'args = "list --limit <數>"',
+  );
   approvals.setMode(h.db, "auto", TEST_NOW);
   return h;
 }
@@ -205,5 +212,32 @@ describe("a problem in [hosts]", () => {
     writeFileSync(h.paths.configFile, config());
     await call(h, memos);
     expect(h.frontend.approvals).toHaveLength(1);
+  });
+});
+
+describe("a card with both 本次動作 and a host: name (m5-card-action with [hosts])", () => {
+  const listed = ["script", "run", "memos-cards", "--", "list", "--limit", "5"];
+
+  test("fields keep both; Auto reuses it for the same host and asks again for a new one", async () => {
+    const h = await harness();
+    const { convId } = await call(h, listed);
+    await call(h, listed, convId);
+    writeFileSync(h.paths.configFile, config(MOVED));
+    await call(h, listed, convId);
+    expect(h.frontend.approvals.map((a) => [a.fields.actionText, a.fields.domains])).toEqual([
+      ["列出 「5」 筆", [MEMOS]],
+      ["列出 「5」 筆", [MOVED]],
+    ]);
+    expect(rows(h.db).map((r) => r.decided_via)).toEqual(["remote", "auto", "remote"]);
+    const stored = rows(h.db).map((r) => JSON.parse(r.fields));
+    expect(stored.map((f) => [f.actionText, f.domains])).toEqual([
+      ["列出 「5」 筆", [MEMOS]],
+      ["列出 「5」 筆", [MEMOS]],
+      ["列出 「5」 筆", [MOVED]],
+    ]);
+    // actionHash: the same argv and 本次動作, a different host, a different action.
+    const [first, , moved] = stored;
+    expect(approvals.actionHash(first)).not.toBe(approvals.actionHash(moved));
+    expect(approvals.actionHash(first)).toBe(approvals.actionHash({ ...moved, domains: [MEMOS] }));
   });
 });
