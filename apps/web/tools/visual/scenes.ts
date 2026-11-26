@@ -358,7 +358,41 @@ const TOOLS: WireItem[] = [
   },
 ];
 
+/** M5 story 3: the backup run again in the same conversation, on the page's Auto mode. */
+export const AUTO_BASIS = "01a1fd71-be41-71e7-809a-4bb1e56800aa";
+const AUTO: WireItem[] = [
+  ...BACKUP,
+  { ...at(7, "t2"), kind: "user", text: "再預覽一次，確認沒變", truncated: false },
+  {
+    ...at(8, "t2"),
+    kind: "tool_call",
+    callId: "call-2",
+    name: "tars",
+    input: JSON.stringify({ argv: ["script", "run", "nas-backup", "--dry-run"] }),
+    truncated: false,
+  },
+  {
+    ...at(9, "t2"),
+    kind: "tool_result",
+    callId: "call-2",
+    status: "done",
+    exit: 0,
+    text: "sending incremental file list\n\nsent 1,204 bytes  received 88 bytes",
+    truncated: false,
+    durationMs: 2_100,
+    autoBasis: AUTO_BASIS,
+  },
+  {
+    ...at(10, "t2"),
+    kind: "assistant",
+    text: "和剛才一樣，沒有變動。",
+    truncated: false,
+    state: "complete",
+  },
+];
+
 const items: Record<string, WireItem[]> = {
+  "c-auto": AUTO,
   "c-tools": TOOLS,
   "c-form": FORM,
   "c-backup": BACKUP,
@@ -796,5 +830,14 @@ export const SCENES: Scene[] = [
     answers: answers({ status: { ...STATUS, approvalMode: "auto" } }),
     steps: [...backup, sheet],
     phone: [sheet],
+  },
+  {
+    name: "核准模式 Auto：自動核准的工具卡",
+    relay: online,
+    answers: answers({
+      convs: [conv("c-auto", "NAS 備份正式跑", "claude-sonnet-5-5", 0.1 * HOUR), ...CONVS],
+      status: { ...STATUS, approvalMode: "auto" },
+    }),
+    ...both("NAS 備份正式跑"),
   },
 ];

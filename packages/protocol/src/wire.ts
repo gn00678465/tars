@@ -82,6 +82,12 @@ export const wireItem = z.discriminatedUnion("kind", [
     durationMs: count.optional(),
     /** With status refused: why. Absent from a local end older than it, and from older rows. */
     refusal: z.enum(REFUSALS).optional(),
+    /**
+     * The call ran on the page's Auto mode (M5 story 3), not on a card: the id of the owner's
+     * approval it relied on. A page older than it refuses an item that has it (strictObject):
+     * the page is deployed first.
+     */
+    autoBasis: id.optional(),
   }),
   z.strictObject({
     ...base,

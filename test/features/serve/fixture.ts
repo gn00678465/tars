@@ -99,6 +99,7 @@ export function testHub(opts: {
       duration: () => undefined,
       compaction: () => undefined,
       decided: () => undefined,
+      autoBasis: () => undefined,
     },
     sent,
     drops,
