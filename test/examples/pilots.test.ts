@@ -24,14 +24,28 @@ async function python(args: string[], env: Record<string, string>) {
 }
 
 describe("bark-push", () => {
-  test.skipIf(!existsSync(PYTHON)).each(["", "ftp://127.0.0.1:9/", "not a url", "http://[::1"])(
-    "a secret url %p that is not http or https ends with the declared 3 and no traceback",
-    async (url) => {
-      const run = await python(
-        [PYTHON, "-I", join(EXAMPLES, "bark-push", "script.py"), "--body", "b"],
-        { TARS_SECRET: JSON.stringify({ url, key: "k" }) },
-      );
+  const bark = (env: Record<string, string>) =>
+    python([PYTHON, "-I", join(EXAMPLES, "bark-push", "script.py"), "--body", "b"], env);
+
+  // tars hands over [hosts] bark as TARS_URL_BARK, already checked to be http or https.
+  test
+    .skipIf(!existsSync(PYTHON))
+    .each<Record<string, string>>([{}, { TARS_SECRET: "" }, { TARS_SECRET: "  \n" }])(
+    "no key (%p) ends with the declared 3 and no traceback",
+    async (secret) => {
+      const run = await bark({ TARS_URL_BARK: "http://127.0.0.1:9", ...secret });
       expect(run.exitCode).toBe(3);
+      expect(run.stderr.trim().split("\n")).toHaveLength(1);
+      expect(run.stderr).toContain("tars secret set bark");
+      expect(run.stderr).not.toContain("JSON");
+    },
+  );
+
+  test.skipIf(!existsSync(PYTHON))(
+    "a server it cannot reach ends with the declared 1 and no traceback",
+    async () => {
+      const run = await bark({ TARS_URL_BARK: "http://127.0.0.1:9", TARS_SECRET: "k" });
+      expect(run.exitCode).toBe(1);
       expect(run.stderr.trim().split("\n")).toHaveLength(1);
       expect(run.stderr).not.toContain("Traceback");
     },

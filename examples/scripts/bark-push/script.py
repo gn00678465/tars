@@ -6,13 +6,13 @@
 # name = "bark-push"
 # summary = "用 Bark 推播一則通知到使用者的 iPhone"
 # secret = "bark"
-# domains = ["secret:url"]
+# domains = ["host:bark"]
 # effects = "external-write"
 # args = "--body <內文> [--title <標題>]"
 # outputs = "成功時 stdout 印一行 JSON：{\"sent\": true}"
-# exit = { 0 = "送出", 1 = "連不上 Bark 伺服器或伺服器出錯", 2 = "參數錯", 3 = "沒有金鑰、金鑰格式不符或 device key 被拒" }
+# exit = { 0 = "送出", 1 = "連不上 Bark 伺服器或伺服器出錯", 2 = "參數錯", 3 = "沒有金鑰或 device key 被拒" }
 # ///
-import argparse, http.client, json, os, sys, urllib.error, urllib.parse, urllib.request
+import argparse, http.client, json, os, sys, urllib.error, urllib.request
 
 
 def main() -> int:
@@ -23,27 +23,19 @@ def main() -> int:
     if not a.body.strip():
         p.error("--body 不能是空的")
 
-    secret = os.environ.get("TARS_SECRET")
-    if secret is None:
+    key = (os.environ.get("TARS_SECRET") or "").strip()
+    if not key:
         print("沒有金鑰：請使用者執行 tars secret set bark", file=sys.stderr)
         return 3
-    try:
-        s = json.loads(secret)
-        url, key = s["url"], s["key"]
-        if not isinstance(url, str) or not isinstance(key, str) or not key:
-            raise ValueError
-        if urllib.parse.urlsplit(url).scheme.lower() not in ("http", "https"):
-            raise ValueError
-    except (ValueError, TypeError, KeyError):
-        print('金鑰格式不符，要是 {"url": "<Bark 伺服器的 http 或 https 網址>", "key": "<device key>"}', file=sys.stderr)
-        return 3
+    # tars 從 config.toml 的 [hosts] bark 取出網址；沙盒只放行它的主機。
+    url = os.environ["TARS_URL_BARK"]
 
     # bark-server 的 POST /push 收 JSON 時讀 body 裡的 device_key，key 不會出現在 URL 與紀錄裡。
     payload = {"device_key": key, "body": a.body}
     if a.title:
         payload["title"] = a.title
     req = urllib.request.Request(
-        url.rstrip("/") + "/push",
+        url + "/push",
         data=json.dumps(payload).encode(),
         headers={"Content-Type": "application/json; charset=utf-8"},
         method="POST",

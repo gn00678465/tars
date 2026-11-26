@@ -90,6 +90,36 @@ hosts = ["127.0.0.1", "localhost", "localhost.", "LOCALHOST", "127.0.0.2", "127.
 print(json.dumps({h: get(f"http://{h}:${ALLOWED_PORT}/") for h in hosts}))
 `;
 
+/** A host: script: the address comes from config.toml [hosts], the key is a plain string. */
+const HOST_PROBE = `# /// script
+# requires-python = ">=3.12"
+# dependencies = []
+#
+# [tool.tars]
+# name = "host-probe"
+# summary = "e2e host: probe"
+# secret = "fake-host"
+# domains = ["host:fake"]
+# effects = "read-only"
+# args = ""
+# outputs = "JSON"
+# exit = { 0 = "ok" }
+# ///
+import json, os, urllib.request
+def get(url):
+    try: return urllib.request.urlopen(url, timeout=5).status
+    except Exception as e: return "DENIED " + type(e).__name__
+base = os.environ.get("TARS_URL_FAKE", "")
+print(base); print(base.split("//")[-1].split(":")[0])
+print(json.dumps({
+  "key": os.environ.get("TARS_SECRET") == ${JSON.stringify(KEY)},
+  "base": base == "http://127.0.0.1:${ALLOWED_PORT}/base",
+  "allowed": get(base + "/push"),
+  "other": get("http://127.0.0.1:${OTHER_PORT}/"),
+  "env": sorted(k for k in os.environ if k.startswith("TARS")),
+}))
+`;
+
 const ZERO_DEP = `# /// script
 # requires-python = ">=3.12"
 # dependencies = []
@@ -296,6 +326,68 @@ async function inner(): Promise<number> {
       !run.stderr.includes(KEY) && run.stderr.includes(`stderr ${"[REDACTED]"}`),
       run.stderr.trim().slice(0, 200),
     );
+    install(host, "host-probe", HOST_PROBE);
+    const registered = `mkdir -p ~/.config/tars && printf '[hosts]\\nfake = "http://127.0.0.1:${ALLOWED_PORT}/base/"\\n' > ~/.config/tars/config.toml`;
+    const hostSet = await step(
+      "host-set",
+      `python3 -m venv --without-pip ~/.local/share/tars/scripts/library/host-probe/versions/v1/venv-${python} && ${registered} && tars secret set fake-host`,
+      {},
+      KEY,
+    );
+    const hostRun = await step("host-run", "tars script run host-probe");
+    const hostReport = lastJson(hostRun.stdout);
+    const hostAll = hostRun.stdout + hostRun.stderr;
+    check(
+      "host-run",
+      "a host: script gets the address from config.toml [hosts] as TARS_URL_FAKE and the bare key as TARS_SECRET, reaches that host and no other port",
+      hostSet.exitCode === 0 &&
+        hostRun.exitCode === 0 &&
+        hostReport.key === true &&
+        hostReport.base === true &&
+        hostReport.allowed === 200 &&
+        String(hostReport.other).startsWith("DENIED") &&
+        JSON.stringify(hostReport.env) === '["TARS_SECRET","TARS_URL_FAKE"]',
+      `exit ${hostRun.exitCode}: ${hostRun.stdout.trim().replaceAll("\n", " | ")} ${hostRun.stderr.slice(0, 200)}`,
+    );
+    check(
+      "host-redact",
+      "the address and its host name are masked in the script's output",
+      !hostAll.includes(`127.0.0.1:${ALLOWED_PORT}`) &&
+        hostRun.stdout
+          .split("\n")
+          .slice(0, 2)
+          .every((l) => l === "[REDACTED]"),
+      hostRun.stdout.split("\n").slice(0, 2).join(" | "),
+    );
+    const oldJson = await step(
+      "host-old-json",
+      "tars secret set fake-host && tars script run host-probe",
+      {},
+      JSON.stringify({ url: `http://127.0.0.1:${ALLOWED_PORT}`, key: KEY }),
+    );
+    check(
+      "host-old-json",
+      "a key stored as JSON is refused before the sandbox, and the message names only tars secret set",
+      oldJson.exitCode === 1 &&
+        oldJson.stderr.includes("tars secret set fake-host") &&
+        !oldJson.stderr.includes("JSON") &&
+        !(oldJson.stdout + oldJson.stderr).includes(KEY) &&
+        !oldJson.stdout.includes("{"),
+      `exit ${oldJson.exitCode}: ${oldJson.stderr.trim().slice(0, 300)}`,
+    );
+    const unregistered = await step(
+      "host-unregistered",
+      `printf '[hosts]\\n' > ~/.config/tars/config.toml && printf %s ${KEY} | tars secret set fake-host && tars script run host-probe`,
+    );
+    check(
+      "host-unregistered",
+      "a name config.toml does not register is refused with the line to add there",
+      unregistered.exitCode === 1 &&
+        unregistered.stderr.includes('加：[hosts] fake = "https://<你的主機>"') &&
+        !unregistered.stdout.includes("{"),
+      `exit ${unregistered.exitCode}: ${unregistered.stderr.trim().slice(0, 300)}`,
+    );
+
     const versionDir = join(host.home, ".local/share/tars/scripts/library/probe/versions/v1");
     check(
       "cwd",

@@ -113,12 +113,9 @@ async function inner(): Promise<number> {
   const listEvidence = (name: string) =>
     existsSync(evidence(name)) ? readdirSync(evidence(name)).toSorted() : [];
   try {
-    const set = await step(
-      "bark-secret",
-      "tars secret set bark",
-      {},
-      JSON.stringify({ url: BARK, key: KEY }),
-    );
+    const hosts = (bark: string) =>
+      `mkdir -p ~/.config/tars && printf '[hosts]\\nbark = "%s"\\n' '${bark}' > ~/.config/tars/config.toml`;
+    const set = await step("bark-secret", `${hosts(BARK)} && tars secret set bark`, {}, KEY);
     if (set.exitCode !== 0) throw new Error(`tars secret set bark failed: ${set.stderr}`);
 
     writeFileSync(join(host.fakeHome, "bark-review.md"), "BARK-REVIEW: trial without a secret\n");
@@ -164,11 +161,12 @@ async function inner(): Promise<number> {
     const live = bark[0];
     check(
       "bark-approve",
-      "in a pty the user's live run of bark-push sends one push with the real device key, then the name approves it",
+      "in a pty the dossier shows where host:bark points, the user's live run of bark-push sends one push with the real device key, then the name approves it",
       barkApprove.exitCode === 0 &&
         barkApprove.missed === undefined &&
         /^approved bark-push [0-9a-f]{16}$/.test(barkApprove.stdout.trim()) &&
         barkApprove.transcript.includes('  | {"sent": true}') &&
+        barkApprove.transcript.includes(`domains:  host:bark → ${BARK}`) &&
         bark.length === 1 &&
         live?.body.device_key === KEY &&
         live.body.title === "E2E title" &&
@@ -205,7 +203,7 @@ async function inner(): Promise<number> {
       "bark-rejected",
       "tars secret set bark && tars script run bark-push -- --body x",
       {},
-      JSON.stringify({ url: BARK, key: WRONG_KEY }),
+      WRONG_KEY,
     );
     check(
       "bark-rejected",
@@ -219,13 +217,13 @@ async function inner(): Promise<number> {
 
     const cut = await step(
       "bark-cut",
-      "tars secret set bark && tars script run bark-push -- --body x",
+      `${hosts(RAW)} && tars secret set bark && tars script run bark-push -- --body x`,
       {},
-      JSON.stringify({ url: RAW, key: KEY }),
+      KEY,
     );
     check(
       "bark-cut",
-      "a Bark reply cut off mid-body ends bark-push with its declared 1 and no traceback",
+      "with [hosts] bark moved to another server and no new approval, a Bark reply cut off mid-body ends bark-push with its declared 1 and no traceback",
       cut.exitCode === 1 &&
         raw.hits.includes("/push") &&
         cut.stderr.trim() !== "" &&

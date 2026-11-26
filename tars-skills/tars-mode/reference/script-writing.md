@@ -13,7 +13,7 @@
 # name = "<名稱>"
 # summary = "<一句話：這支腳本做什麼>"
 # secret = "<金鑰種類>"        # 不用金鑰就刪掉這行
-# domains = ["<網域>"]          # 只寫要連的網域；不連網路就寫 []
+# domains = ["<網域>"]          # 只寫要連的網域；自架的服務寫 "host:<名稱>"；不連網路就寫 []
 # effects = "external-write"    # read-only | external-write | local-write
 # args = "--title <文字> --body <文字>"
 # outputs = "成功時 stdout 印一行 JSON：{...}"
@@ -26,9 +26,9 @@ def main() -> int:
     p = argparse.ArgumentParser()
     # 參數
     a = p.parse_args()
-    secret = os.environ.get("TARS_SECRET")
-    if secret is None:
-        print("沒有金鑰", file=sys.stderr)
+    key = (os.environ.get("TARS_SECRET") or "").strip()
+    if not key:
+        print("沒有金鑰：請使用者執行 tars secret set <金鑰種類>", file=sys.stderr)
         return 3
     # 做事；結果印成一行 JSON 到 stdout
     return 0
@@ -46,15 +46,18 @@ sys.exit(main())
   - 選 OSV 沒有公告的版本。
 - **網路。** 沙盒只能經過 tars 給的 proxy 連外，proxy 位址在 `HTTP_PROXY`、`HTTPS_PROXY`、`ALL_PROXY`。HTTP 用會讀這些變數的 `urllib.request` 或 `httpx`，不讀的客戶端連不上。`domains` 只寫要連的主機：
   - 寫小寫的主機名稱，可以加 port，例如 `"api.example.com:8443"`；子網域寫 `"*.example.com"`。不支援 IPv6。
-  - 主機是私人資訊（自架的服務）時寫 `"secret:url"`，金鑰存成 `{"url": …, "key": …}`，tars 從 `url` 取出主機與 port 放行。
+  - 自架或私人的服務寫 `"host:<名稱>"`，例如 `"host:memos"`。網址由使用者登記在 config.toml 的 `[hosts]`，tars 放行它的主機，並把網址放進環境變數 `TARS_URL_<名稱>`（名稱轉大寫、`-` 換成 `_`，例如 `TARS_URL_MEMOS`），結尾沒有 `/`，可以帶 port 與路徑。不要把網址寫進腳本，不要問使用者網址，不要讀 config.toml。
+  - 名稱沒登記時，`submit` 與 `run` 的訊息寫著要在 config.toml 加的那一行，照原樣請使用者自己加。
+  - 舊腳本的 `"secret:url"`（網址和金鑰一起存成 JSON）不再用於新腳本。更新這類腳本時改成 `"host:<名稱>"`，兩者不能一起寫，金鑰請使用者重新 `tars secret set` 存成單純字串。
+  - 機器名稱剛好是 `host` 時，不能寫成 `"host:<port>"`，那會被當成登記的名稱。
   - 連本機服務時寫 IP 加 port，例如 `"127.0.0.1:5000"`。寫 `localhost` 時 gate 1 會拒絕。
   - 只有不用金鑰的腳本能寫 `"*"`，而且它要是唯一的一項。`"*"` 只放行主機名稱，IP 位址、loopback 與私有網段都連不到。
-- **金鑰。** 從環境變數 `TARS_SECRET` 讀，值是使用者用 `tars secret set` 存的原文，JSON 要自己解析。沒有就以宣告的結束碼結束。送審試跑（`trial`）時一定沒有金鑰，也連不到 `"secret:url"` 的主機；`external-write` 的腳本完全沒有網路。腳本要能乾淨地結束。不要印出金鑰，也不要印出含金鑰的 URL。
+- **金鑰。** 從環境變數 `TARS_SECRET` 讀，值是使用者用 `tars secret set` 貼上的一個字串，去掉頭尾空白直接用。不要請使用者貼 JSON；存成 JSON 的舊值 tars 會擋下，不交給腳本。沒有就以宣告的結束碼結束。送審試跑（`trial`）時一定沒有金鑰，也沒有 `TARS_URL_<名稱>`、連不到 `"host:"` 的主機；`external-write` 的腳本完全沒有網路。腳本要能乾淨地結束。不要印出金鑰，也不要印出含金鑰的 URL。
 - **Google 的服務。** `secret` 寫使用者登入時用的種類，例如 `gcal`。`TARS_SECRET` 是 access token 原文，不是 JSON，放進 `Authorization: Bearer <token>` 標頭，不放進 URL。
-  - `domains` 寫 API 的主機，行事曆是 `"www.googleapis.com"`。不能寫 `"secret:url"`，gate 1 會拒絕。
+  - `domains` 寫 API 的主機，行事曆是 `"www.googleapis.com"`。
   - token 的權限是使用者登入時同意的 scope，約一小時後失效。腳本拿不到 refresh token，不自己換 token。
   - API 回 401 時以宣告的「金鑰被拒」結束碼結束；回 403 通常是 scope 不夠，或專案沒有啟用那個 API，在 stderr 說明。
-- **私人資訊。** 網址、帳號、ID 不寫死在腳本裡，從參數或金鑰取得。
+- **私人資訊。** 網址、帳號、ID 不寫死在腳本裡。自架服務的網址從 `TARS_URL_<名稱>` 取得，其他從參數或金鑰取得。不要印出 `TARS_URL_<名稱>` 的網址；tars 會遮掉，但遮掉的輸出對使用者沒有用。
 - **輸出。** 結果寫 stdout，錯誤與進度寫 stderr。給 agent 讀的結果用一行 JSON。
 - **檔案。** 只寫到環境變數 `TARS_OUT` 指的目錄，呼叫時加了 `--out` 才有。沒有 `TARS_OUT` 時，只能用 `tempfile` 寫暫存檔，執行結束就消失。其他地方都寫不進去。
 - **結束碼。** 只用 0 到 123，`exit` 一定要有 0，每個用到的都寫進去。124 與 128 以上留給 tars。
