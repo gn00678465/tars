@@ -297,7 +297,7 @@ describe("ledger-chat.md (beancount-ledger for tars chat and the web page)", () 
       expect(text).not.toMatch(banned);
   });
 
-  test("goes through the fava-ledger script and the ledger form, previewing before it writes", () => {
+  test("goes through the fava-ledger script and the ledger form, writing with add once fields are complete", () => {
     const text = ledgerChat();
     expect(frontMatter(text)?.name).toBe("beancount-ledger");
     for (const part of [
