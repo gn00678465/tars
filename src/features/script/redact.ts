@@ -7,6 +7,17 @@ export function secretNeedles(secret: string): string[] {
   try {
     collect(JSON.parse(secret), parts);
   } catch {}
+  return withEncodings(parts);
+}
+
+/** A registered address and its host name: the script's output must not carry where it went. */
+export function urlNeedles(url: string): string[] {
+  const parts = new Set<string>();
+  collect(url, parts);
+  return withEncodings(parts);
+}
+
+function withEncodings(parts: Iterable<string>): string[] {
   const needles = new Set<string>();
   for (const part of parts) for (const form of encodings(part)) if (form !== "") needles.add(form);
   return [...needles];

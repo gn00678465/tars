@@ -7,6 +7,8 @@ export interface OutDirRules {
   readonly launchDir: string;
   readonly realHome: string;
   readonly data: string;
+  /** tars's config directory, refused even where XDG_CONFIG_HOME puts it outside realHome. */
+  readonly config: string;
   readonly bins: readonly string[];
   /**
    * tars chat's child: only a subdirectory of workspace/out, never .evidence, and `requested` is
@@ -62,7 +64,7 @@ export async function prepareOutDir(requested: string, rules: OutDirRules): Prom
   const workspaceRoots = rules.outRootOnly ? [realOutRoot] : [realOutRoot, realEvidence];
   const allowed = rules.outRootOnly ? workspaceRoots : [realLaunch, ...workspaceRoots];
   const carvedOut = (path: string) => workspaceRoots.some((root) => within(path, root));
-  const forbidden = [realData, ...(await Promise.all(rules.bins.map(real)))];
+  const forbidden = [realData, ...(await Promise.all([rules.config, ...rules.bins].map(real)))];
   const check = (path: string) => {
     const roots = allowed.filter((root) => within(path, root));
     if (roots.length === 0)

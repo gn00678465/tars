@@ -8,7 +8,15 @@ import { parseScriptMeta, ScriptMetaError, type ScriptMeta } from "./metadata.ts
 import type { OsvEndpoint } from "./osv.ts";
 import { publishSubmission, type Submission } from "./pending.ts";
 import { parseGoogleCredential } from "./google.ts";
-import { obtainCommand, readSecretType, secretName, secretUrlHost } from "./secret.ts";
+import { missingHostText, registeredNames, type HostRegistry } from "./hosts.ts";
+import {
+  isOldFormat,
+  obtainCommand,
+  oldFormatText,
+  readSecretType,
+  secretName,
+  secretUrlHost,
+} from "./secret.ts";
 import {
   ensureVenv,
   problemText,
@@ -35,6 +43,15 @@ export type Gate1Problem =
     }
   /** A google-oauth secret has no url for "secret:url" to take a host from. */
   | { readonly kind: "secret-oauth-url"; readonly secret: string }
+  /** A JSON value from before host:, which a script without "secret:url" would send whole. */
+  | { readonly kind: "secret-old-format"; readonly secret: string }
+  /** A host: name config.toml's [hosts] does not have; `file` is where to add it. */
+  | {
+      readonly kind: "host-missing";
+      readonly script: string;
+      readonly name: string;
+      readonly file: string;
+    }
   | { readonly kind: "supply"; readonly problem: SupplyProblem };
 
 export type Gate1 =
@@ -53,6 +70,8 @@ export interface Gate1Context {
   readonly toolchain: Toolchain;
   readonly osv: OsvEndpoint;
   readonly now: Date;
+  /** Read only for a script that declares host:. */
+  hosts(): Promise<HostRegistry>;
 }
 
 /**
@@ -75,7 +94,11 @@ export async function submit(draftDir: string, ctx: Gate1Context): Promise<Gate1
     return { ok: false, problems: err.problems.map((detail) => ({ kind: "metadata", detail })) };
   }
   const python = pythonProblems(meta, ctx.toolchain.python.version);
-  const problems: Gate1Problem[] = [...python, ...(await secretProblems(meta, ctx))];
+  const problems: Gate1Problem[] = [
+    ...python,
+    ...(await hostProblems(meta, ctx)),
+    ...(await secretProblems(meta, ctx)),
+  ];
   // uv lock fails for want of an interpreter when the system Python is excluded (measured on
   // uv 0.13.8), which would only repeat the Python problem as a dependency one.
   if (python.length > 0) return { ok: false, problems };
@@ -112,6 +135,15 @@ export function pythonProblems(meta: ScriptMeta, system: PythonVersion): Gate1Pr
   ];
 }
 
+async function hostProblems(meta: ScriptMeta, ctx: Gate1Context): Promise<Gate1Problem[]> {
+  const names = registeredNames(meta);
+  if (names.length === 0) return [];
+  const { file, hosts } = await ctx.hosts();
+  return names
+    .filter((name) => hosts[name] === undefined)
+    .map((name) => ({ kind: "host-missing", script: meta.name, name, file }));
+}
+
 // The store has no `has`, and the shape checks need the value anyway. The value goes to the two
 // parsers and nowhere else. No token is requested: gate 1 needs no network for the secret.
 async function secretProblems(
@@ -135,6 +167,8 @@ async function secretProblems(
         obtain: `${obtain} (or tars secret login ${secret} for a Google account)`,
       },
     ];
+  if (type !== "google-oauth" && !wantsUrl && isOldFormat(value))
+    return [{ kind: "secret-old-format", secret }];
   const shape =
     type === "google-oauth"
       ? parseGoogleCredential(value)
@@ -200,6 +234,10 @@ export function gate1ProblemText(problem: Gate1Problem): string {
       return `no ${secretName(problem.secret)} in the keyring. Ask the user to run, in their own terminal: ${problem.obtain}`;
     case "secret-shape":
       return `${secretName(problem.secret)}: ${problem.detail}. Ask the user to reset it: ${problem.obtain}`;
+    case "secret-old-format":
+      return oldFormatText(problem.secret);
+    case "host-missing":
+      return missingHostText(problem.script, problem.name, problem.file);
     case "secret-oauth-url":
       return `${problem.secret} is a google-oauth secret, which has no url for "secret:url"; list the hosts in domains, e.g. "www.googleapis.com"`;
     case "supply":

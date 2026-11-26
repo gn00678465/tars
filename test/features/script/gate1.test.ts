@@ -39,6 +39,7 @@ const context = (scriptsDir: string, over: Partial<Gate1Context> = {}): Gate1Con
   toolchain: testToolchain(pypi.index),
   osv: osv.endpoint,
   now: new Date(),
+  hosts: async () => ({ file: "/nowhere/config.toml", hosts: {} }),
   ...over,
 });
 
@@ -177,6 +178,59 @@ describe("submit", () => {
       }),
     );
     expect(ok.ok).toBe(true);
+  });
+
+  describe("a host: script", () => {
+    const hostScript = (domains = '["host:memos"]') =>
+      sampleScript({
+        dependencies: [],
+        tarsLines: [
+          'name = "probe"',
+          'summary = "s"',
+          'secret = "memos"',
+          `domains = ${domains}`,
+          'effects = "external-write"',
+          'args = "a"',
+          'outputs = "o"',
+          'exit = { 0 = "ok" }',
+        ],
+      });
+    const registry = (hosts: Record<string, string>) => async () => ({
+      file: "/home/u/.config/tars/config.toml",
+      hosts,
+    });
+    function stored(value: string) {
+      const scripts = tempHome();
+      mkdirSync(join(scripts, "secrets"), { recursive: true });
+      writeFileSync(join(scripts, "secrets", "memos.json"), '{"type":"static"}');
+      return { scripts, secrets: fakeSecrets({ "script:memos": value }) };
+    }
+
+    test("passes with the name registered and a bare key", async () => {
+      const { scripts, secrets } = stored("memos_pat_k");
+      const ctx = context(scripts, { secrets, hosts: registry({ memos: "https://m.example" }) });
+      expect((await submit(draftDir(hostScript()), ctx)).ok).toBe(true);
+    });
+
+    test("an unregistered name is refused with the line to add", async () => {
+      const { scripts, secrets } = stored("memos_pat_k");
+      const result = await submit(draftDir(hostScript()), context(scripts, { secrets }));
+      expect(kinds(result)).toEqual(["host-missing"]);
+      expect(texts(result)).toContain(
+        '請使用者在 /nowhere/config.toml 加：[hosts] memos = "https://<你的主機>"',
+      );
+    });
+
+    test("an old JSON value is refused, and the message names only the command", async () => {
+      const { scripts, secrets } = stored('{"url": "https://m.example", "key": "memos_pat_k"}');
+      const ctx = context(scripts, { secrets, hosts: registry({ memos: "https://m.example" }) });
+      const result = await submit(draftDir(hostScript()), ctx);
+      expect(kinds(result)).toEqual(["secret-old-format"]);
+      expect(texts(result)).toContain("tars secret set memos");
+      expect(texts(result)).not.toContain("JSON");
+      expect(texts(result)).not.toContain("m.example");
+      expect(texts(result)).not.toContain("memos_pat_k");
+    });
   });
 
   test("a secret whose type file is gone is refused, so a Google credential never passes as static", async () => {

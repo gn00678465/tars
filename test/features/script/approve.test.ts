@@ -137,9 +137,11 @@ function world(over: Partial<ApproveContext> = {}) {
         launchDir: launch,
         realHome: home,
         data: join(home, "data"),
+        config: join(home, "config"),
         bins: [],
       }),
       now: () => new Date(),
+      hosts: async () => ({ file: "/nowhere/config.toml", hosts: {} }),
       runLive: async (dir, _meta, opts) => {
         live.push({
           dir,
@@ -606,6 +608,7 @@ describe("approve with locked packages", () => {
       toolchain,
       osv: osv.endpoint,
       now: new Date(),
+      hosts: async () => ({ file: "/nowhere/config.toml", hosts: {} }),
     });
     if (!result.ok) throw new Error(result.problems.map(gate1ProblemText).join("\n"));
     const later = fakeOsv(advisories, status === undefined ? {} : { status });

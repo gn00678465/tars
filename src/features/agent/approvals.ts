@@ -160,9 +160,26 @@ export function setMode(db: Database, next: ApprovalMode, now: number): boolean 
   })();
 }
 
-/** The action an approval lets run, without who asked or when: the same argv is the same hash. */
-export const actionHash = (f: { script: string; version: string; argv: readonly string[] }) =>
-  sha256(canonicalJson({ tool: "tars", script: f.script, version: f.version, argv: f.argv }));
+/**
+ * The action an approval lets run, without who asked or when: the same argv to the same hosts is
+ * the same hash. The hosts count because a host: name resolves through config.toml, which can
+ * point the same argv somewhere else without a new version.
+ */
+export const actionHash = (f: {
+  script: string;
+  version: string;
+  argv: readonly string[];
+  domains: readonly string[];
+}) =>
+  sha256(
+    canonicalJson({
+      tool: "tars",
+      script: f.script,
+      version: f.version,
+      argv: f.argv,
+      domains: f.domains,
+    }),
+  );
 
 /**
  * The approval Auto may rely on: of this action in this conversation, the last one not Auto's own

@@ -1,3 +1,4 @@
+import type { Hosts } from "../script/hosts.ts";
 import type { Database } from "bun:sqlite";
 import type { Env, TarsPaths } from "../../core/paths.ts";
 import type { Provider, SecretStore } from "../../core/secrets.ts";
@@ -60,6 +61,8 @@ export interface Setup {
   readonly pricesWarn: boolean;
   /** config.toml's [chat.auto_subcommands], read with the rest each turn. */
   readonly autoSubcommands: ChatConfig["auto_subcommands"];
+  /** config.toml's [hosts], read with the rest each turn. */
+  readonly hosts: Hosts;
 }
 
 /** Why a continuation's text could not be carried; reason is conv_too_long with each. */
@@ -137,6 +140,7 @@ export async function prepareModel(
     priceAgeDays: r.priceAgeDays,
     pricesWarn: r.warn === "prices_warn",
     autoSubcommands: config.chat.auto_subcommands,
+    hosts: config.hosts,
   };
 }
 

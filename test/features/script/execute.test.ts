@@ -57,11 +57,21 @@ describe("tars script run refuses before the sandbox", () => {
   });
 
   test('a "secret:url" secret without a url', async () => {
+    const { deps } = setup(fakeSecrets({ "script:bark": '{"key":"just-a-token"}' }));
+    typeFile(deps, '{"type":"static"}');
+    expect(await run(["script", "run", "bark-push"], deps)).toBe(1);
+    expect(deps.io.stderr.join("\n")).toContain('string fields "url" and "key"');
+    expect(deps.io.stderr.join("\n")).not.toContain("just-a-token");
+  });
+
+  test('a "secret:url" script whose key was already stored for its host: version', async () => {
     const { deps } = setup(fakeSecrets({ "script:bark": "just-a-token" }));
     typeFile(deps, '{"type":"static"}');
     expect(await run(["script", "run", "bark-push"], deps)).toBe(1);
-    expect(deps.io.stderr.join("\n")).toContain("must be JSON");
-    expect(deps.io.stderr.join("\n")).not.toContain("just-a-token");
+    const err = deps.io.stderr.join("\n");
+    expect(err).toContain('approve the version of bark-push that uses "host:"');
+    expect(err).not.toContain("JSON");
+    expect(err).not.toContain("just-a-token");
   });
 
   test("an approval.json that is not an object", async () => {

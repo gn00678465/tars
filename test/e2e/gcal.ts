@@ -512,9 +512,11 @@ async function tokenTrade(
     host: {
       realHome: toolchain.realHome,
       data,
+      config: join(data, "config"),
       bins: [],
       seccomp: await seccompHelper(data, []),
     },
+    hosts: async () => ({ file: join(data, "config.toml"), hosts: {} }),
   };
   const gate = { ...ctx, osv: { url: "http://127.0.0.1:9", timeoutMs: 1000 }, now: new Date() };
   try {

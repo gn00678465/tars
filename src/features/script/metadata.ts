@@ -8,6 +8,8 @@ export type Effects = (typeof EFFECTS)[number];
 export type Domain =
   | { readonly kind: "host"; readonly host: string; readonly port?: number }
   | { readonly kind: "secret-url" }
+  /** A name in config.toml's [hosts]; tars resolves it when the script runs. */
+  | { readonly kind: "registered"; readonly name: string }
   | { readonly kind: "any" };
 
 export interface ScriptMeta {
@@ -43,8 +45,16 @@ export const parseSlug = (example: string) => (value: string) => {
 export const hostText = (d: { readonly host: string; readonly port?: number }) =>
   d.port === undefined ? d.host : `${d.host}:${d.port}`;
 
+export const HOST_PREFIX = "host:";
+
 export const domainText = (d: Domain) =>
-  d.kind === "any" ? "*" : d.kind === "secret-url" ? "secret:url" : hostText(d);
+  d.kind === "any"
+    ? "*"
+    : d.kind === "secret-url"
+      ? "secret:url"
+      : d.kind === "registered"
+        ? `${HOST_PREFIX}${d.name}`
+        : hostText(d);
 
 // The reference regex from PEP 723.
 const BLOCK = /^# \/\/\/ (?<type>[a-zA-Z0-9-]+)$\s(?<content>(?:^#(?:| .*)$\s)+)^# \/\/\/$/gm;
@@ -178,6 +188,16 @@ function parseDomains(
     } else if (entry === "secret:url") {
       if (secret === undefined) problems.push('domains "secret:url" needs a secret');
       domains.push({ kind: "secret-url" });
+    } else if (entry.startsWith(HOST_PREFIX)) {
+      // Before parseHost, which would read host:8080 as the host "host" on port 8080.
+      const name = entry.slice(HOST_PREFIX.length);
+      if (!SLUG.test(name))
+        problems.push(
+          `domain "${entry}": the name after host: must be lowercase letters, digits and -`,
+        );
+      else if (domains.some((d) => d.kind === "registered" && d.name === name))
+        problems.push(`domain "${entry}" is listed twice`);
+      else domains.push({ kind: "registered", name });
     } else {
       const domain = parseHost(entry);
       if (typeof domain === "string") problems.push(domain);
@@ -186,10 +206,12 @@ function parseDomains(
   }
   if (domains.some((d) => d.kind === "any") && domains.length > 1)
     problems.push('domains "*" must be the only entry');
+  if (domains.some((d) => d.kind === "secret-url") && domains.some((d) => d.kind === "registered"))
+    problems.push('domains "secret:url" and "host:<name>" cannot be used together; keep "host:"');
   return domains;
 }
 
-function parseHost(entry: string): Domain | string {
+export function parseHost(entry: string): Extract<Domain, { kind: "host" }> | string {
   const [host = "", port, ...rest] = entry.split(":");
   if (rest.length > 0) return `domain "${entry}": IPv6 is not supported; use a name or IPv4`;
   if (host === "localhost" || host.endsWith(".localhost"))

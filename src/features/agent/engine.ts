@@ -1,6 +1,7 @@
 import type { Database } from "bun:sqlite";
 import type { Env, TarsPaths } from "../../core/paths.ts";
 import type { Provider, SecretStore } from "../../core/secrets.ts";
+import type { HostRegistry } from "../script/hosts.ts";
 import { isRecord } from "../script/metadata.ts";
 import { loadBoot } from "../session/boot.ts";
 import * as approvals from "./approvals.ts";
@@ -21,7 +22,7 @@ import {
   PENDING_SEQ,
   requestHistory,
 } from "../wiki/index-file.ts";
-import type { Limits, ProviderConfig } from "./config.ts";
+import { loadConfig, type Limits, type ProviderConfig } from "./config.ts";
 import { effectiveEffort } from "./effort.ts";
 import { carryoverMaxBytes, renderCarryover } from "./carryover.ts";
 import type { Frontend } from "./frontend.ts";
@@ -159,6 +160,17 @@ export type CompactOutcome =
   | { readonly kind: "aborted" };
 
 /** The next UTC midnight: when the daily cap is counted afresh. */
+const domainsOf = (c: Classified) => (c.kind === "approve" ? c.fields.domains : []);
+
+/** A config.toml that no longer reads registers nothing, so a host: script counts as changed. */
+async function freshHosts(paths: TarsPaths): Promise<HostRegistry> {
+  try {
+    return { file: paths.configFile, hosts: (await loadConfig(paths)).config.hosts };
+  } catch {
+    return { file: paths.configFile, hosts: {} };
+  }
+}
+
 const nextUtcDay = (now: Date) =>
   Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() + 1);
 
@@ -805,7 +817,11 @@ export function createEngine(deps: EngineDeps) {
       return undefined;
     }
     const argv = isRecord(input) ? input.argv : undefined;
-    const cctx = { paths: deps.paths, approveCommand: deps.approveCommand };
+    const cctx = {
+      paths: deps.paths,
+      hosts: { file: deps.paths.configFile, hosts: t.s.hosts },
+      approveCommand: deps.approveCommand,
+    };
     const first = await classify(argv, cctx);
     if (first.kind === "refuse") {
       ended(t, call, "refused", `${REFUSAL_TEXT}\n原因：${first.reason}`, "not_offered");
@@ -818,11 +834,14 @@ export function createEngine(deps: EngineDeps) {
     }
     const budget = budgetHalt(t, call);
     if (budget !== undefined) return budget;
-    // The script or the --out target may have changed while the owner was deciding.
-    const again = await classify(argv, cctx);
+    // The script, the --out target or, for a host: name, config.toml may have changed while the
+    // owner was deciding; this turn's [hosts] are fixed, so the last is checked on a fresh read.
+    const hosts = first.kind === "approve" ? await freshHosts(deps.paths) : cctx.hosts;
+    const again = await classify(argv, { ...cctx, hosts });
     if (
       again.kind !== first.kind ||
-      JSON.stringify(again.canonicalArgv) !== JSON.stringify(first.canonicalArgv)
+      JSON.stringify(again.canonicalArgv) !== JSON.stringify(first.canonicalArgv) ||
+      JSON.stringify(domainsOf(again)) !== JSON.stringify(domainsOf(first))
     ) {
       ended(t, call, "refused", `${REFUSAL_TEXT}\n原因：${TEXT.changed}`, "changed");
       return undefined;

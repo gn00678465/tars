@@ -9,6 +9,7 @@ import {
   type Env,
 } from "../../core/paths.ts";
 import type { GoogleEndpoints } from "./google.ts";
+import type { HostRegistry } from "./hosts.ts";
 import type { OsvEndpoint } from "./osv.ts";
 import { OUT_ROOT_ONLY_VAR, type OutDirRules } from "./out-dir.ts";
 import type { SandboxHost } from "./sandbox.ts";
@@ -51,6 +52,7 @@ export function scriptRuntime(env: Env, cwd: string) {
       return {
         realHome: realHome(),
         data,
+        config: resolvePaths(env).config,
         bins: bins(),
         seccomp: await seccompHelper(data, Bun.embeddedFiles),
       };
@@ -62,9 +64,16 @@ export function scriptRuntime(env: Env, cwd: string) {
         launchDir: launch && isAbsolute(launch) ? launch : cwd,
         realHome: realHome(),
         data: resolvePaths(env).data,
+        config: resolvePaths(env).config,
         bins: bins(),
         outRootOnly: (env[OUT_ROOT_ONLY_VAR] ?? "") !== "",
       };
+    },
+    /** config.toml's [hosts], read on each call; only scripts that declare host: need it. */
+    hosts: async (): Promise<HostRegistry> => {
+      const paths = resolvePaths(env);
+      const { loadConfig } = await import("../agent/config.ts");
+      return { file: paths.configFile, hosts: (await loadConfig(paths)).config.hosts };
     },
     toolchain: (): Toolchain => {
       const proc = Bun.spawnSync([

@@ -2,6 +2,7 @@ import { TarsError } from "../../core/exit.ts";
 import { sha256 } from "../../core/hash.ts";
 import type { Terminal } from "../../core/terminal.ts";
 import { gatherDossier, inline, quoted, renderDossier, type Dossier } from "./dossier.ts";
+import { registeredNames, type HostRegistry } from "./hosts.ts";
 import type { ExecuteOptions } from "./execute.ts";
 import { gate1ProblemText, pythonProblems } from "./gate1.ts";
 import {
@@ -49,6 +50,8 @@ export interface ApproveContext {
   readonly osv: OsvEndpoint;
   outDirRules(): OutDirRules;
   now(): Date;
+  /** config.toml's [hosts], for the addresses behind the host: names the dossier shows. */
+  hosts(): Promise<HostRegistry>;
   /** Runs <dir>/script.py in the sandbox with the secret it declares; the output comes back masked. */
   runLive(dir: string, meta: ScriptMeta, opts: ExecuteOptions): Promise<SandboxResult>;
 }
@@ -86,7 +89,9 @@ export async function approve(name: string, ctx: ApproveContext): Promise<Approv
     };
   }
   await recheck(dossier, ctx);
-  terminal.write(renderDossier(dossier, ctx.now()));
+  const hosts =
+    registeredNames(submission.meta).length === 0 ? undefined : (await ctx.hosts()).hosts;
+  terminal.write(renderDossier(dossier, ctx.now(), hosts));
   if (evidence.trials.length === 0 && evidence.review.kind !== "attached")
     terminal.write(
       "!! nothing from gate 2 counts for this script.py: no trial and no report. Approving it rests on your own reading.\n",

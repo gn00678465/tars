@@ -43,7 +43,10 @@ function source(name: string, shape: Shape = {}): string {
 function world(): { paths: TarsPaths; ctx: ClassifyContext } {
   const paths = isolatedPaths();
   mkdirSync(paths.outRoot, { recursive: true });
-  return { paths, ctx: { paths, approveCommand } };
+  return {
+    paths,
+    ctx: { paths, hosts: { file: paths.configFile, hosts: {} }, approveCommand },
+  };
 }
 
 function withScript(name = "weather", shape: Shape = {}) {
@@ -286,6 +289,41 @@ describe("classify: script run", () => {
     });
   });
 
+  describe("a host: script", () => {
+    const registered = (shape: Shape, hosts: Record<string, string>) => {
+      const w = withScript("weather", shape);
+      return { ...w.ctx, hosts: { file: "/home/u/.config/tars/config.toml", hosts } };
+    };
+
+    test("the card shows the host the name points to now, never the name or the path", async () => {
+      const ctx = registered(
+        { domains: '["host:memos", "api.example.com"]', secret: "memos" },
+        { memos: "http://192.168.1.10:5230/base" },
+      );
+      const r = await classify(["script", "run", "weather"], ctx);
+      expect(r.kind === "approve" && r.fields.domains).toEqual([
+        "192.168.1.10:5230",
+        "api.example.com",
+      ]);
+    });
+
+    test("is never free, even read-only on one name", async () => {
+      const ctx = registered({ domains: '["host:memos"]' }, { memos: "https://m.example" });
+      expect((await classify(["script", "run", "weather"], ctx)).kind).toBe("approve");
+    });
+
+    test("an unregistered name is refused with the line to add, and no card", async () => {
+      const r = await classify(
+        ["script", "run", "weather"],
+        registered({ domains: '["host:memos"]', effects: "external-write" }, {}),
+      );
+      expect(r.kind).toBe("refuse");
+      expect(reasonOf(r)).toBe(
+        'weather 連線的 "host:memos" 沒有登記。請使用者在 /home/u/.config/tars/config.toml 加：[hosts] memos = "https://<你的主機>"',
+      );
+    });
+  });
+
   test("a free script with --out still needs approval", async () => {
     expect(
       (await classify(["script", "run", "weather", "--out", "out/x"], withScript().ctx)).kind,
@@ -490,4 +528,19 @@ describe("classify: wiki", () => {
   test("six --also pass", async () => {
     expect((await classify(["wiki", "search", "q", ...also(6)], world().ctx)).kind).toBe("allow");
   });
+});
+
+describe("config.toml is out of the model's reach", () => {
+  // [hosts] decides where a key goes; only the owner edits config.toml.
+  test("tars chat has no tool that writes a file", async () => {
+    const { TOOL_NAMES } = await import("../../../src/features/agent/types.ts");
+    expect([...TOOL_NAMES]).toEqual(["skill_load", "file_read", "tars", "ui_show"]);
+  });
+
+  test.each([[["config", "init"]], [["config", "set", "hosts.memos", "https://x.example"]]])(
+    "the tars tool refuses %p",
+    async (argv) => {
+      expect((await classify(argv, world().ctx)).kind).toBe("refuse");
+    },
+  );
 });

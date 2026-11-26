@@ -3,6 +3,7 @@ import { readFile } from "node:fs/promises";
 import { TarsError } from "../../core/exit.ts";
 import type { TarsPaths } from "../../core/paths.ts";
 import { PROVIDERS, type Provider } from "../../core/secrets.ts";
+import { parseHostUrl, type Hosts } from "../script/hosts.ts";
 import { isRecord, SLUG } from "../script/metadata.ts";
 import { ALLOWLIST, EFFORTS, type CacheTtl, type ChatConfig } from "./types.ts";
 
@@ -82,6 +83,8 @@ export interface TarsConfig {
   readonly link?: LinkConfig;
   /** Absent without a [notify] section. */
   readonly notify?: NotifyConfig;
+  /** [hosts]: what a script's domains = ["host:<name>"] resolves to. */
+  readonly hosts: Hosts;
 }
 
 export const DEFAULT_LIMITS: Limits = {
@@ -179,6 +182,11 @@ model = ""               # 空字串：Anthropic 在 models.json 的預設模型
 # script = ""                                    # 入庫腳本的名稱；空字串是不通知
 # args = ["--title", "{title}", "--body", "{body}"]
 # on_connect = true                              # 新的瀏覽器連線通過驗證時也推播
+
+# 腳本用 domains = ["host:<名稱>"] 連的服務：名稱 = 網址（http 或 https，可帶 port 與路徑）。
+# 腳本從 TARS_URL_<名稱> 讀到網址；金鑰另用 tars secret set <名稱> 存，不放在網址裡。
+# [hosts]
+# memos = "https://<你的主機>"
 `;
 
 /** Reads config.toml from disk on every call; a turn picks up the owner's edits. */
@@ -213,7 +221,7 @@ export function parseConfig(toml: unknown): {
   const warnings: string[] = [];
   const top = isRecord(toml) ? toml : {};
   for (const key of Object.keys(top))
-    if (!["providers", "limits", "chat", "wiki", "link", "notify"].includes(key))
+    if (!["providers", "limits", "chat", "wiki", "link", "notify", "hosts"].includes(key))
       problems.push(`unknown section [${key}]`);
 
   const providers: Partial<Record<Provider, ProviderConfig>> = {};
@@ -254,6 +262,7 @@ export function parseConfig(toml: unknown): {
     top.link === undefined ? undefined : parseLink(section(top, "link", problems), problems);
   const notify =
     top.notify === undefined ? undefined : parseNotify(section(top, "notify", problems), problems);
+  const hosts = parseHosts(section(top, "hosts", problems), problems);
   return {
     config: {
       providers,
@@ -262,10 +271,25 @@ export function parseConfig(toml: unknown): {
       wiki,
       ...(link === undefined ? {} : { link }),
       ...(notify === undefined ? {} : { notify }),
+      hosts,
     },
     warnings,
     problems,
   };
+}
+
+function parseHosts(table: Record<string, unknown>, problems: string[]): Hosts {
+  const hosts: Record<string, string> = {};
+  for (const [name, value] of Object.entries(table)) {
+    if (!SLUG.test(name)) {
+      problems.push(`[hosts] ${name} is not a name (lowercase letters, digits and -)`);
+      continue;
+    }
+    const parsed = parseHostUrl(value);
+    if (typeof parsed === "string") problems.push(`[hosts] ${name} ${parsed}`);
+    else hosts[name] = parsed.url;
+  }
+  return hosts;
 }
 
 function parseLink(table: Record<string, unknown>, problems: string[]): LinkConfig {

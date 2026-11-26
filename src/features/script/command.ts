@@ -33,6 +33,7 @@ import {
   withdrawSubmission,
   type PendingState,
 } from "./pending.ts";
+import type { HostRegistry } from "./hosts.ts";
 import type { SandboxHost, SandboxResult } from "./sandbox.ts";
 import type { Toolchain } from "./supply.ts";
 
@@ -43,6 +44,8 @@ export interface ScriptCommandContext {
   now(): Date;
   readonly secrets: SecretStore;
   sandboxHost(): Promise<SandboxHost>;
+  /** config.toml's [hosts]; a TarsError when config.toml is missing or has problems. */
+  hosts(): Promise<HostRegistry>;
   outDirRules(): OutDirRules;
   toolchain(): Toolchain;
   osv(): OsvEndpoint;
@@ -238,6 +241,7 @@ Examples:
         google: ctx.google(),
         host: await ctx.sandboxHost(),
         toolchain: ctx.toolchain(),
+        hosts: ctx.hosts,
         now: ctx.now(),
       });
       report(ctx.io, outcome);
@@ -251,7 +255,7 @@ Examples:
     .addHelpText(
       "after",
       `
-No secret, no "secret:url" host, and no network at all for an external-write script, so a
+No secret, no "secret:url" or "host:" host, and no network at all for an external-write script, so a
 trial never writes to the outside world. The output is also saved under the submission's
 trials/ for the approver to read. What it writes goes to TARS_OUT, which is always
 <data>/workspace/.evidence/<name> (printed first, on stderr); approve and abandon remove it.
@@ -383,6 +387,7 @@ Examples:
         toolchain: ctx.toolchain(),
         osv: ctx.osv(),
         now: ctx.now(),
+        hosts: ctx.hosts,
       });
       if (!result.ok) {
         for (const problem of result.problems) ctx.io.err(`gate 1: ${gate1ProblemText(problem)}`);
@@ -463,6 +468,7 @@ Examples:
           osv: ctx.osv(),
           outDirRules: ctx.outDirRules,
           now: ctx.now,
+          hosts: ctx.hosts,
           runLive: async (dir, meta, opts) => {
             const { runWithSecret } = await import("./execute.ts");
             return runWithSecret(dir, meta, opts, {
@@ -471,6 +477,7 @@ Examples:
               google: ctx.google(),
               host: await ctx.sandboxHost(),
               toolchain,
+              hosts: ctx.hosts,
             });
           },
         });

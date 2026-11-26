@@ -42,6 +42,12 @@ export async function readSecretType(
   return SECRET_TYPES.includes(type as SecretType) ? (type as SecretType) : undefined;
 }
 
+/** A static value from the time scripts parsed JSON themselves; only "secret:url" still takes it. */
+export const isOldFormat = (value: string) => value.startsWith("{");
+
+export const oldFormatText = (kind: string) =>
+  `${secretName(kind)} holds a value in the old format; ask the user to store just the key, in their own terminal: tars secret set ${kind}`;
+
 export function secretUrlHost(value: string): string | Error {
   let parsed: unknown;
   try {
@@ -119,8 +125,9 @@ export function registerSecretCommands(program: Command, ctx: SecretCommandConte
     .addHelpText(
       "after",
       `
-Leading and trailing whitespace is dropped. A value starting with { must be valid JSON.
-A script with domains = ["secret:url"] needs {"url": "<service url>", "key": "<key>"}.
+Paste just the key. Leading and trailing whitespace is dropped. A script that connects to
+domains = ["host:<name>"] gets the address from [hosts] in config.toml, never from the key.
+Only a script still on domains = ["secret:url"] takes {"url": …, "key": …}.
 --type google-oauth needs {"client_id": …, "client_secret": …, "refresh_token": …, "scope": …};
 tars secret login signs in and stores exactly that.
 
@@ -131,7 +138,7 @@ Examples:
   printf '%s' "$CREDENTIAL_JSON" | tars secret set gcal --type google-oauth`,
     )
     .action(async (kind: string, opts: { type: SecretType }) => {
-      const value = (await ctx.readSecret(`${secretName(kind)}: `)).trim();
+      const value = (await ctx.readSecret(`key for ${kind} (input hidden): `)).trim();
       if (value === "") throw new TarsError("empty secret; nothing saved");
       if (opts.type === "google-oauth") {
         const credential = parseGoogleCredential(value);

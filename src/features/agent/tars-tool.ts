@@ -10,6 +10,7 @@ import {
   type TarsPaths,
 } from "../../core/paths.ts";
 import { loadApprovedScript } from "../script/approved.ts";
+import { registeredNames, resolveRegistered, type HostRegistry } from "../script/hosts.ts";
 import {
   CATEGORIES,
   okTerm,
@@ -46,6 +47,8 @@ export type Classified =
 
 export interface ClassifyContext {
   readonly paths: TarsPaths;
+  /** config.toml's [hosts], read with the rest of it at the start of the turn. */
+  readonly hosts: HostRegistry;
   approveCommand(name: string): string;
 }
 
@@ -269,6 +272,14 @@ async function run(rest: readonly string[], ctx: ClassifyContext): Promise<Class
   ];
   const timeoutMs = timeout * 1000 + RUN_EXTRA_MS;
   const { meta } = script;
+  let registered: Readonly<Record<string, string>> = {};
+  if (registeredNames(meta).length > 0) {
+    try {
+      registered = resolveRegistered(meta, ctx.hosts).hosts;
+    } catch (err) {
+      return refuse((err as Error).message);
+    }
+  }
   const only = meta.domains.length === 1 ? meta.domains[0] : undefined;
   // A wildcard domain is anyone's subdomain, so it is as open as any host (r64).
   const free =
@@ -283,7 +294,11 @@ async function run(rest: readonly string[], ctx: ClassifyContext): Promise<Class
     version: script.version,
     summary: meta.summary,
     effects: meta.effects,
-    domains: meta.domains.map(domainText),
+    // The card shows where a host: name points now, so moving a service is never approved blind;
+    // the same argv to a different host is a different action for Auto (actionHash).
+    domains: meta.domains.map((d) =>
+      d.kind === "registered" ? (registered[d.name] as string) : domainText(d),
+    ),
     secret: meta.secret ?? null,
     argv: canonicalArgv,
   } as const;

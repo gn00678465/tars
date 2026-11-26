@@ -43,6 +43,27 @@ describe("visible", () => {
 });
 
 describe("renderDossier", () => {
+  test("host: names: addresses only on approve's terminal, never in review's output", async () => {
+    const source = sampleScript({
+      dependencies: [],
+      tarsLines: [
+        'name = "probe"',
+        'summary = "s"',
+        'domains = ["host:memos", "host:fava", "api.example.com"]',
+        'effects = "read-only"',
+        'args = "a"',
+        'outputs = "o"',
+        'exit = { 0 = "ok" }',
+      ],
+    });
+    const dossier = await dossierOf(source);
+    const line = (text: string) => text.split("\n").find((l) => l.startsWith("domains:"));
+    expect(line(render(dossier))).toBe("domains:  host:memos, host:fava, api.example.com");
+    expect(line(renderDossier(dossier, NOW, { memos: "https://memos.example.org" }))).toBe(
+      "domains:  host:memos → https://memos.example.org, host:fava → (not in config.toml [hosts]), api.example.com",
+    );
+  });
+
   test("control characters from the script, a trial and the report are shown as escapes", async () => {
     const hostile = plainScript("probe", "print('ok')  # \u001b[1A\u001b[2K\u202e hidden\rshown");
     const scripts = tempHome();

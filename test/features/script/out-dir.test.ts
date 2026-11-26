@@ -15,6 +15,7 @@ function rules(): OutDirRules & { home: string } {
     launchDir: join(home, "projects/app"),
     realHome: home,
     data,
+    config: join(home, ".config/tars"),
     bins: [join(home, ".local/bin")],
   };
 }
@@ -37,6 +38,19 @@ describe("prepareOutDir", () => {
   test("a directory under the launch dir is allowed", async () => {
     const r = rules();
     expect(await prepareOutDir(join(r.launchDir, "dl"), r)).toBe(join(r.launchDir, "dl"));
+  });
+
+  test("tars's config directory is refused where XDG_CONFIG_HOME puts it outside the home", async () => {
+    const r = rules();
+    // Under the launch dir, which is otherwise writable, and not a dot directory.
+    const config = join(r.launchDir, "xdg-config/tars");
+    mkdirSync(config, { recursive: true });
+    const outside = { ...r, config };
+    await expect(prepareOutDir(join(config, "x"), outside)).rejects.toThrow(`overlaps ${config}`);
+    await expect(prepareOutDir(join(r.launchDir, "xdg-config"), outside)).rejects.toThrow(
+      "overlaps",
+    );
+    expect(await prepareOutDir(join(r.launchDir, "dl"), outside)).toBe(join(r.launchDir, "dl"));
   });
 
   test.each([".git/hooks", ".vscode", "out/.git", ".evidence/x"])(

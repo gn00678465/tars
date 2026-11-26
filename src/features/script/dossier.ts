@@ -1,7 +1,8 @@
 import { TarsError } from "../../core/exit.ts";
 import { libraryBase, scriptsLayout, type LibraryBase } from "./library.ts";
 import { parseLock, type PackageName, type Pin } from "./lock.ts";
-import { domainText } from "./metadata.ts";
+import type { Hosts } from "./hosts.ts";
+import { domainText, type Domain } from "./metadata.ts";
 import {
   readEvidence,
   type Evidence,
@@ -55,9 +56,17 @@ const MAX_DIFF_PAIRS = 4_000_000;
  * warnings with "!!"; every line that comes from the script, a trial or the report sits behind a
  * "  | " gutter and goes through `visible`, so none of them can pose as a line of tars.
  */
-export function renderDossier(dossier: Dossier, now: Date): string {
+/**
+ * `hosts` is config.toml's [hosts], given only on the user's own terminal (approve): review's
+ * output reaches the agent, which sees host: names but never the addresses behind them.
+ */
+export function renderDossier(dossier: Dossier, now: Date, hosts?: Hosts): string {
   const { submission, evidence } = dossier;
   const { meta } = submission;
+  const domain = (d: Domain) =>
+    d.kind !== "registered" || hosts === undefined
+      ? domainText(d)
+      : `${domainText(d)} → ${hosts[d.name] ?? "(not in config.toml [hosts])"}`;
   return [
     ...sourceSection(dossier),
     "",
@@ -68,7 +77,7 @@ export function renderDossier(dossier: Dossier, now: Date): string {
     `outputs:  ${inline(meta.outputs)}`,
     `effects:  ${meta.effects}`,
     `secret:   ${inline(meta.secret ?? "(none)")}`,
-    `domains:  ${inline(meta.domains.map(domainText).join(", ")) || "(no network)"}`,
+    `domains:  ${inline(meta.domains.map(domain).join(", ")) || "(no network)"}`,
     `python:   ${inline(meta.requiresPython ?? "(any)")}`,
     `requires: ${inline(meta.dependencies.join(", ")) || "(nothing)"}`,
     "exit codes:",

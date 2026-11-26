@@ -11,11 +11,19 @@ import {
   type GoogleEndpoints,
 } from "./google.ts";
 import { checkApproval, type LibraryScript, type RunRecord } from "./library.ts";
+import { registeredNames, resolveRegistered, urlVar, type HostRegistry } from "./hosts.ts";
 import { hostText, type ScriptMeta } from "./metadata.ts";
 import { recordTrial, type Submission } from "./pending.ts";
-import { redact, secretNeedles } from "./redact.ts";
+import { redact, secretNeedles, urlNeedles } from "./redact.ts";
 import { runSandboxed, type Network, type SandboxHost, type SandboxResult } from "./sandbox.ts";
-import { obtainCommand, readSecretType, secretName, secretUrlHost } from "./secret.ts";
+import {
+  isOldFormat,
+  obtainCommand,
+  oldFormatText,
+  readSecretType,
+  secretName,
+  secretUrlHost,
+} from "./secret.ts";
 import { ensureVenv, type Toolchain } from "./supply.ts";
 
 export interface ExecuteOptions {
@@ -27,14 +35,7 @@ export interface ExecuteOptions {
 export async function runApproved(
   script: LibraryScript,
   opts: ExecuteOptions,
-  ctx: {
-    secrets: SecretStore;
-    scriptsDir: string;
-    google: GoogleEndpoints;
-    host: SandboxHost;
-    toolchain: Toolchain;
-    now: Date;
-  },
+  ctx: RunContext & { now: Date },
 ): Promise<SandboxResult> {
   const approval = await checkApproval(script.versionDir, script.source);
   if (typeof approval === "string")
@@ -72,6 +73,13 @@ export interface HandoverContext {
   readonly google: GoogleEndpoints;
 }
 
+export interface RunContext extends HandoverContext {
+  readonly host: SandboxHost;
+  readonly toolchain: Toolchain;
+  /** Read only for a script that declares host:, so the others need no config.toml. */
+  hosts(): Promise<HostRegistry>;
+}
+
 /**
  * Reads the secret `meta` declares and turns it into what the script may see. A static value is
  * handed over whole. A google-oauth credential stays here: tars trades it for an access token
@@ -101,6 +109,13 @@ export async function handOver(
       `the type of ${secretName(kind)} is unknown. Ask the user to store it again, in their own terminal: tars secret set ${kind}, or tars secret login ${kind} for a Google account`,
     );
   if (type !== "google-oauth") {
+    // A script moved to host: would send the whole JSON, address and all, as its key.
+    if (!wantsUrl && isOldFormat(stored)) throw new TarsError(oldFormatText(kind));
+    // The key was stored for the script's new version, which this one is not yet.
+    if (wantsUrl && !isOldFormat(stored))
+      throw new TarsError(
+        `${meta.name} still declares "secret:url"; ${secretName(kind)} now holds just a key, so approve the version of ${meta.name} that uses "host:"`,
+      );
     const host = wantsUrl ? secretUrlHost(stored) : undefined;
     if (host instanceof Error)
       throw new TarsError(`${secretName(kind)}: ${host.message}. Reset it: ${obtain}`);
@@ -148,10 +163,37 @@ export async function runWithSecret(
   dir: string,
   meta: ScriptMeta,
   opts: ExecuteOptions,
-  ctx: HandoverContext & { host: SandboxHost; toolchain: Toolchain },
+  ctx: RunContext,
 ): Promise<SandboxResult> {
-  const handover = await handOver(meta, opts.timeoutMs, ctx);
-  return execute(dir, meta, opts, ctx, network(meta, handover?.hosts ?? []), handover);
+  const { net, given } = await prepareRun(meta, opts.timeoutMs, ctx);
+  return execute(dir, meta, opts, ctx, net, given);
+}
+
+/** What a run gets: the network, the secret, the host: addresses, and what to mask. */
+export async function prepareRun(
+  meta: ScriptMeta,
+  timeoutMs: number,
+  ctx: HandoverContext & Pick<RunContext, "hosts">,
+): Promise<{ net: Network; given: Given }> {
+  // Before the keyring: an unregistered name is the user's to fix whatever the secret holds.
+  const registered =
+    registeredNames(meta).length === 0 ? undefined : resolveRegistered(meta, await ctx.hosts());
+  const handover = await handOver(meta, timeoutMs, ctx);
+  const urls = Object.entries(registered?.urls ?? {});
+  return {
+    net: network(meta, [...Object.values(registered?.hosts ?? {}), ...(handover?.hosts ?? [])]),
+    given: {
+      ...(handover === undefined ? {} : { secret: handover.value }),
+      urls: Object.fromEntries(urls.map(([name, url]) => [urlVar(name), url])),
+      needles: [...(handover?.needles ?? []), ...urls.flatMap(([, url]) => urlNeedles(url))],
+    },
+  };
+}
+
+export interface Given {
+  readonly secret?: string;
+  readonly urls: Readonly<Record<string, string>>;
+  readonly needles: readonly string[];
 }
 
 /**
@@ -170,7 +212,7 @@ export async function runTrial(
     opts,
     ctx,
     trialNetwork(submission.meta),
-    undefined,
+    { urls: {}, needles: [] },
   );
   await recordTrial(submission, opts.args, outcome, ctx.now);
   return outcome;
@@ -182,7 +224,7 @@ async function execute(
   opts: ExecuteOptions,
   { host, toolchain }: { host: SandboxHost; toolchain: Toolchain },
   net: Network,
-  handover: Handover | undefined,
+  given: Given,
 ): Promise<SandboxResult> {
   const venv = await ensureVenv(dir, toolchain);
   const result = await runSandboxed(
@@ -193,23 +235,25 @@ async function execute(
       cwd: dir,
       args: opts.args,
       network: net,
-      ...(handover === undefined ? {} : { secret: handover.value }),
+      ...(given.secret === undefined ? {} : { secret: given.secret }),
+      urls: given.urls,
       ...(opts.outDir === undefined ? {} : { outDir: opts.outDir }),
       timeoutMs: opts.timeoutMs,
     },
     host,
   );
-  if (handover === undefined) return result;
+  if (given.needles.length === 0) return result;
   return {
     ...result,
-    stdout: redact(result.stdout, handover.needles),
-    stderr: redact(result.stderr, handover.needles),
+    stdout: redact(result.stdout, given.needles),
+    stderr: redact(result.stderr, given.needles),
   };
 }
 
 /**
  * Gate 2 must not write to the outside world (r52). Withholding the secret is not enough for an
- * external-write script that needs none, so such a script gets no network at all.
+ * external-write script that needs none, so such a script gets no network at all. A host: name
+ * is not resolved either: like a "secret:url" host, the address is the user's, not the author's.
  */
 export function trialNetwork(meta: ScriptMeta): Network {
   return meta.effects === "external-write" ? { kind: "none" } : network(meta, []);

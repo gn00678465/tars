@@ -20,6 +20,8 @@ export interface SandboxJob {
   readonly args: readonly string[];
   readonly network: Network;
   readonly secret?: string;
+  /** TARS_URL_<name> for each host: name the script declares. */
+  readonly urls?: Readonly<Record<string, string>>;
   readonly outDir?: string;
   readonly timeoutMs: number;
 }
@@ -27,6 +29,8 @@ export interface SandboxJob {
 export interface SandboxHost {
   readonly realHome: string;
   readonly data: string;
+  /** tars's config directory; XDG_CONFIG_HOME can put it outside realHome. */
+  readonly config: string;
   readonly bins: readonly string[];
   readonly seccomp: string;
 }
@@ -67,12 +71,19 @@ function isIpLiteral(host: string): boolean {
 // and /tmp is shared with every local process.
 const SHARED_TMP = "/tmp/claude";
 
-export async function runSandboxed(job: SandboxJob, host: SandboxHost): Promise<SandboxResult> {
-  const runDir = join(host.data, "run");
-  await removeStaleRuns(runDir);
-  const denyRead = [host.realHome, host.data, ...host.bins, "/tmp", "/var/tmp", "/run/user"];
+/** What the script may read and write; `extra` is allowed to read on top (the proxy's socket). */
+export function sandboxFilesystem(job: SandboxJob, host: SandboxHost, extra: readonly string[]) {
+  const denyRead = [
+    host.realHome,
+    host.data,
+    host.config,
+    ...host.bins,
+    "/tmp",
+    "/var/tmp",
+    "/run/user",
+  ];
   const baseRead = [job.script, job.venv, host.seccomp];
-  const filesystem = (extra: string[]) => ({
+  return {
     denyRead,
     allowRead: [...baseRead, ...extra],
     allowWrite: job.outDir ? [job.outDir] : [],
@@ -81,7 +92,13 @@ export async function runSandboxed(job: SandboxJob, host: SandboxHost): Promise<
     // git in --out. Denying .git itself makes bwrap abort when .git exists, because the library
     // still stubs .git/config inside the read-only .git.
     denyWrite: job.outDir ? [join(job.outDir, ".git/hooks"), join(job.outDir, ".git/config")] : [],
-  });
+  };
+}
+
+export async function runSandboxed(job: SandboxJob, host: SandboxHost): Promise<SandboxResult> {
+  const runDir = join(host.data, "run");
+  await removeStaleRuns(runDir);
+  const filesystem = (extra: string[]) => sandboxFilesystem(job, host, extra);
   const open = job.network.kind === "open";
   const config = {
     network: {
@@ -140,6 +157,7 @@ function sandboxEnv(job: SandboxJob): Record<string, string> {
     PATH: "/usr/bin:/bin",
     LANG: "C.UTF-8",
     HOME: "/tmp",
+    ...job.urls,
     ...(job.secret === undefined ? {} : { TARS_SECRET: job.secret }),
     ...(job.outDir === undefined ? {} : { TARS_OUT: job.outDir }),
   };
