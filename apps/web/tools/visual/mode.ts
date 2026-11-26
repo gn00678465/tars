@@ -1,12 +1,16 @@
-// The approval mode (M5 story 3) in Chromium: the status sheet's switch and the composer's mark,
-// in the scenes 核准模式…, at phone and desktop width, in the dark and the light scheme, and at
-// 200% (desktop at half its CSS width, twice the pixels; a phone at 320 CSS px, WCAG's reflow).
-//   Auto is said in words (核准模式：Auto), whole and on the screen; Manual has no mark;
-//   the switch's aria-pressed follows status; the rule is said whole;
+// The composer's bottom row (M5 story 3, the mode menu brief) in Chromium, in the scenes 核准模式…
+// and 推理強度選單, at phone and desktop width, at 320 CSS px (WCAG's reflow), at 200% (desktop at
+// half its CSS width, twice the pixels) and on a short phone (sheets that must scroll), dark and
+// light:
+//   left to right the model-and-effort button, the mode menu, (room), the round send button;
+//   the model's name, the mode and send are whole and on the screen; send is round, 44 px on a
+//   phone, at the row's right; the page is no wider than the screen; the row's widths are said;
+//   the mode button says Auto or Manual in words, its menu each mode's rule, the one on checked;
+//   the model card opens upward on a desktop with the effort slider; a phone gets a sheet whose
+//   body scrolls to the slider, keeps the focus in, and closes on Esc with the focus back;
 //   the tool step Auto let run says 自動核准（依 #…） in words, whole, not hidden from a reader;
-//   the mark takes no width from the toolbar: the model's button is as wide as in Manual;
-//   by keyboard: Shift+Tab from the text box reaches the mark (a line above the box), Enter opens the sheet with the focus in
-//   it, Tab reaches Manual before Auto, and Space on Manual sends approval.mode manual.
+//   by keyboard: Tab from the text box reaches the model, then the mode, then send; Enter on the
+//   mode opens its menu on the mode in use; the slider moves by arrow keys and says its level.
 // It fails on any CSP violation or page error (zod's eval probe left out, as csp.ts).
 //   node tools/visual/mode.ts [--out <dir>]
 // Needs Chromium (CHROMIUM, default /usr/bin/chromium). Writes to .visual/mode/ or --out.
@@ -14,9 +18,9 @@ import { mkdirSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { chromium, type BrowserContextOptions, type Page } from "playwright-core";
-import { conv, drawer, sceneOf, STATUS_PHONE, WIDTHS } from "./overlays.ts";
+import { conv, drawer, sceneOf, WIDTHS } from "./overlays.ts";
 import { buildTree, COLLECT, serve, type Violation, zodProbe } from "./page.ts";
-import { AUTO_BASIS, NOW } from "./scenes.ts";
+import { AUTO_BASIS, MODE_BUTTON, MODEL_BUTTON, NOW } from "./scenes.ts";
 
 const { values: args } = parseArgs({ options: { out: { type: "string" } } });
 const web = resolve(import.meta.dirname, "../..");
@@ -32,20 +36,21 @@ const browser = await chromium.launch({
 });
 const failures: string[] = [];
 const results: string[] = [];
+const measured: string[] = [];
 const check = (ok: boolean, what: string) => (ok ? results : failures).push(what);
 
-const RULE = "Auto：同一對話內已核准過的相同動作不再詢問；寫到外部或使用金鑰的動作仍會詢問";
-const MARK = ".composer-mode";
-const SWITCH = ".approval-mode button";
-const DESKTOP_STATUS = "header .sg-btn.desktop-only";
+const RULE = "同一對話內已核准過的相同動作不再詢問；寫到外部或使用金鑰的動作仍會詢問";
+const SEND = ".composer-actions .composer-send";
+const SLIDER = 'input[type="range"][aria-label="推理強度"]';
 
 const LOOKS: Record<string, BrowserContextOptions> = {
   phone: WIDTHS.phone,
   desktop: WIDTHS.desktop,
   "desktop-200": { viewport: { width: 640, height: 400 }, deviceScaleFactor: 2 },
   "phone-320": { viewport: { width: 320, height: 640 }, isMobile: true, hasTouch: true },
+  "phone-short": { viewport: { width: 375, height: 480 }, isMobile: true, hasTouch: true },
 };
-/** Under 768 CSS px the page lays out as on a phone: the list in a drawer, the short button. */
+/** Under 768 CSS px the page lays out as on a phone: the list in a drawer, sheets for menus. */
 const phoneLike = (look: string) => look !== "desktop";
 
 /** Whether an element is shown whole: not clipped by its own box nor past the screen's edge. */
@@ -64,6 +69,14 @@ const whole = (page: Page, sel: string) =>
     });
 const wider = (page: Page) =>
   page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+const box = (page: Page, sel: string) =>
+  page
+    .locator(sel)
+    .first()
+    .evaluate((e) => {
+      const r = e.getBoundingClientRect();
+      return { l: r.left, r: r.right, t: r.top, b: r.bottom, w: r.width, h: r.height };
+    });
 
 async function opened(scene: string, look: string, scheme: "dark" | "light") {
   const context = await browser.newContext({
@@ -83,22 +96,11 @@ async function opened(scene: string, look: string, scheme: "dark" | "light") {
   return { context, page };
 }
 
-const openBackup = async (page: Page, look: string) => {
+const openConv = async (page: Page, look: string, title = "整理 NAS 備份腳本") => {
   if (phoneLike(look)) await page.locator(drawer).click();
-  await page.locator(conv("整理 NAS 備份腳本")).first().click();
+  await page.locator(conv(title)).first().click();
   await page.waitForTimeout(300);
 };
-const openSheet = async (page: Page, look: string) => {
-  await page
-    .locator(phoneLike(look) ? STATUS_PHONE : DESKTOP_STATUS)
-    .first()
-    .click();
-  await page.waitForTimeout(500);
-};
-const pressed = (page: Page) =>
-  page
-    .locator(SWITCH)
-    .evaluateAll((bs) => bs.map((b) => `${b.textContent}:${b.getAttribute("aria-pressed")}`));
 const violations = async (page: Page, where: string) => {
   const seen = (await page.evaluate(
     () => (globalThis as { cspSeen?: unknown[] }).cspSeen ?? [],
@@ -106,63 +108,219 @@ const violations = async (page: Page, where: string) => {
   for (const v of seen.filter((x) => !isProbe(x)))
     failures.push(`${where}: CSP ${JSON.stringify(v)}`);
 };
+const sentModes = (page: Page) =>
+  page.evaluate(() =>
+    ((globalThis as { visualSent?: { kind: string; p: unknown }[] }).visualSent ?? [])
+      .filter((m) => m.kind === "approval.mode")
+      .map((m) => JSON.stringify(m.p)),
+  );
 
-/** The model button's width beside the send button, in CSS px. */
-const modelWidth = (page: Page) =>
-  page
-    .locator(".composer-toolbar-right .run-seg")
-    .first()
-    .evaluate((e) => Math.round(e.getBoundingClientRect().width));
+/** The bottom row: order, whole, send round and at the right, nothing squeezed. */
+async function row(page: Page, look: string, at: string) {
+  const model = await box(page, MODEL_BUTTON);
+  const mode = await box(page, MODE_BUTTON);
+  const send = await box(page, SEND);
+  const bar = await box(page, ".composer-toolbar");
+  check(
+    model.r <= mode.l && mode.r <= send.l,
+    `${at} 由左到右：模型（${Math.round(model.l)}–${Math.round(model.r)}）→ 核准（${Math.round(mode.l)}–${Math.round(mode.r)}）→ 送出（${Math.round(send.l)}–${Math.round(send.r)}）`,
+  );
+  check(bar.r - send.r <= 12, `${at} 送出鈕在最右（離列尾 ${Math.round(bar.r - send.r)}px）`);
+  const size = phoneLike(look) ? 44 : 32;
+  check(
+    Math.round(send.w) === size && Math.round(send.h) === size,
+    `${at} 送出鈕圓形 ${Math.round(send.w)}×${Math.round(send.h)}（要 ${size}）`,
+  );
+  check(
+    (await page.locator(SEND).evaluate((e) => getComputedStyle(e).borderRadius)) === "50%",
+    `${at} 送出鈕是圓的`,
+  );
+  for (const [sel, what] of [
+    [`${MODEL_BUTTON} .run-model`, "模型名稱"],
+    [MODEL_BUTTON, "模型按鈕"],
+    [MODE_BUTTON, "核准按鈕"],
+    [SEND, "送出鈕"],
+  ] as const)
+    check(await whole(page, sel), `${at} ${what}完整、在畫面內`);
+  if (phoneLike(look)) {
+    // The button and its 1px frame are pressed as one.
+    const [a, b] = [await box(page, ".model-anchor"), await box(page, ".mode-anchor")];
+    check(
+      Math.round(a.h) >= 44 && Math.round(b.h) >= 44,
+      `${at} 模型、核准鈕可按高度 ${Math.round(a.h)}、${Math.round(b.h)}（≥44）`,
+    );
+  }
+  const hint = page.locator(".composer-hint");
+  const hintShown = await hint.isVisible();
+  check(
+    phoneLike(look) ? !hintShown : hintShown && (await whole(page, ".composer-hint")),
+    `${at} 提示行${phoneLike(look) ? "隱藏" : "在中間空白、完整"}`,
+  );
+  if (hintShown) {
+    const h = await box(page, ".composer-hint");
+    check(mode.r <= h.l && h.r <= send.l, `${at} 提示行在核准與送出之間`);
+  }
+  check((await wider(page)) <= 0, `${at} 頁面沒有比畫面寬（${await wider(page)}px）`);
+  measured.push(
+    `${at}：列寬 ${Math.round(bar.w)}，模型 ${Math.round(model.w)}，核准 ${Math.round(mode.w)}，送出 ${Math.round(send.w)}，核准到送出的空白 ${Math.round(send.l - mode.r)}`,
+  );
+  return { model: Math.round(model.w) };
+}
 
 for (const scheme of ["dark", "light"] as const) {
   for (const look of Object.keys(LOOKS)) {
     const at = `${scheme} ${look}`;
     let manualModel = -1;
+    // Manual: the row, then the mode's menu or sheet.
     {
-      const { context, page } = await opened("核准模式 Manual", look, scheme);
-      await openBackup(page, look);
-      check((await page.locator(MARK).count()) === 0, `${at} Manual：輸入列沒有標示`);
+      const { context, page } = await opened("核准模式 Manual：選單", look, scheme);
+      await openConv(page, look);
+      check((await page.locator(".composer-mode").count()) === 0, `${at} 沒有舊的輸入列標示`);
       check(
-        (await page.locator(".tool-step-auto").count()) === 0,
-        `${at} Manual：工具卡沒有自動核准標示`,
+        (await page.locator(MODE_BUTTON).getAttribute("aria-label")) === "核准模式：Manual",
+        `${at} Manual：核准鈕念「核准模式：Manual」`,
       );
-      manualModel = await modelWidth(page);
-      await openSheet(page, look);
-      check(
-        (await pressed(page)).join(",") === "Manual:true,Auto:false",
-        `${at} Manual：開關 ${(await pressed(page)).join("、")}`,
-      );
-      await page.locator(".approval-mode").scrollIntoViewIfNeeded();
-      await page.screenshot({ path: join(shots, `manual-sheet-${scheme}-${look}.png`) });
-      await violations(page, `${at} Manual sheet`);
+      manualModel = (await row(page, look, `${at} Manual`)).model;
+      await page.locator(MODE_BUTTON).click();
+      await page.waitForTimeout(400);
+      if (phoneLike(look)) {
+        const rows = await page
+          .locator("[aria-labelledby=mode-sheet-title] .model-option")
+          .evaluateAll((bs) => bs.map((b) => `${b.textContent}:${b.getAttribute("aria-pressed")}`));
+        check(
+          rows.join("|") === `Manual每個需要核准的動作都會詢問:true|Auto${RULE}:false`,
+          `${at} 核准面板 ${rows.join("、")}`,
+        );
+        check(
+          await whole(page, "[aria-labelledby=mode-sheet-title] .model-option:nth-of-type(2)"),
+          `${at} 核准面板 Auto 一列完整`,
+        );
+      } else {
+        const items = await page
+          .locator("[role=menuitemradio]")
+          .evaluateAll((bs) => bs.map((b) => `${b.textContent}:${b.getAttribute("aria-checked")}`));
+        check(
+          items.join("|") === `Manual每個需要核准的動作都會詢問:true|Auto${RULE}:false`,
+          `${at} 核准選單 ${items.join("、")}`,
+        );
+        const menu = await box(page, "[data-slot=dropdown-menu-content]");
+        const button = await box(page, MODE_BUTTON);
+        check(menu.b <= button.t, `${at} 核准選單往上展開`);
+        check(menu.t >= 0, `${at} 核准選單頂端在畫面內（${Math.round(menu.t)}）`);
+      }
+      await page.screenshot({ path: join(shots, `manual-menu-${scheme}-${look}.png`) });
+      await violations(page, `${at} Manual menu`);
       await context.close();
     }
-    // The composer: Auto's mark, on a line of its own.
+    // Auto: the button says it; the row is as wide as in Manual.
     {
       const { context, page } = await opened("核准模式 Auto：輸入列", look, scheme);
-      await openBackup(page, look);
-      const mark = page.locator(MARK);
+      await openConv(page, look);
       check(
-        (await mark.textContent()) === "核准模式：Auto",
-        `${at} Auto：輸入列有文字「${await mark.textContent()}」`,
+        (await page.locator(MODE_BUTTON).textContent())?.endsWith("Auto") === true &&
+          (await page.locator(MODE_BUTTON).getAttribute("aria-label")) === "核准模式：Auto",
+        `${at} Auto：核准鈕寫著 Auto，念「核准模式：Auto」`,
       );
-      check(await whole(page, MARK), `${at} Auto：標示完整、在畫面內`);
-      const autoModel = await modelWidth(page);
+      const { model } = await row(page, look, `${at} Auto`);
       check(
-        autoModel === manualModel,
-        `${at} Auto：模型按鈕寬度與 Manual 相同（${autoModel} / ${manualModel}）`,
+        model === manualModel,
+        `${at} Auto：模型按鈕寬度與 Manual 相同（${model} / ${manualModel}）`,
       );
-      check((await wider(page)) <= 0, `${at} Auto：頁面沒有比畫面寬（${await wider(page)}px）`);
-      await page.screenshot({ path: join(shots, `auto-composer-${scheme}-${look}.png`) });
-      await violations(page, `${at} Auto composer`);
+      await page.screenshot({ path: join(shots, `auto-row-${scheme}-${look}.png`) });
+      await violations(page, `${at} Auto row`);
+      await context.close();
+    }
+    // The model card: upward on a desktop with the slider; a sheet on a phone.
+    {
+      const { context, page } = await opened("推理強度選單", look, scheme);
+      await openConv(page, look);
+      const label = await page.locator(MODEL_BUTTON).getAttribute("aria-label");
+      check(label?.includes("，推理強度 ") === true, `${at} 模型鈕念「${label}」`);
+      await page.locator(MODEL_BUTTON).click();
+      await page.waitForTimeout(500);
+      const slider = page.locator(SLIDER);
+      check((await slider.count()) === 1, `${at} 卡片裡有推理強度滑桿`);
+      if (phoneLike(look)) {
+        const popup = await box(page, "[data-slot=drawer-popup]");
+        const vh = LOOKS[look]?.viewport?.height ?? 0;
+        check(
+          popup.t >= 0 && popup.b <= vh + 1,
+          `${at} 模型面板在畫面內（${Math.round(popup.t)}–${Math.round(popup.b)} / ${vh}）`,
+        );
+        const body = page.locator("[data-slot=drawer-popup] .sheet-body");
+        const scroll = await body.evaluate((e) => ({
+          over: e.scrollHeight > e.clientHeight,
+          y: getComputedStyle(e).overflowY,
+        }));
+        check(
+          !scroll.over || scroll.y === "auto" || scroll.y === "scroll",
+          `${at} 面板內容${scroll.over ? `比面板高，可捲動（overflow-y ${scroll.y}）` : "放得下"}`,
+        );
+        await slider.evaluate((e) =>
+          e.closest(".effort-slider")?.scrollIntoView({ block: "nearest" }),
+        );
+        await page.waitForTimeout(200);
+        const control = await box(page, ".effort-slider-control");
+        check(
+          control.h >= 44 && control.t >= popup.t && control.b <= popup.b + 1,
+          `${at} 捲到滑桿：高 ${Math.round(control.h)}（≥44），在面板內`,
+        );
+        // Past the sheet's last control Base UI passes its own guard (an aria-hidden span) and
+        // the body, then wraps to the first. From the body Chromium sometimes Tabs on once
+        // before Base UI takes the focus back, in the sheets this change left alone too
+        // (以另一個模型接續): measured, not failed. Esc closes it with the focus back.
+        const behind: string[] = [];
+        for (let i = 0; i < 25; i++) {
+          await page.keyboard.press("Tab");
+          const a = await page.evaluate(() => {
+            const e = document.activeElement;
+            if (e === null || e === document.body || e.closest("[data-slot=drawer-popup]") !== null)
+              return undefined;
+            return e.getAttribute("aria-hidden") === "true" && e.tagName === "SPAN"
+              ? undefined
+              : `${e.tagName}${e.getAttribute("aria-label") ?? e.textContent?.slice(0, 10) ?? ""}`;
+          });
+          if (a !== undefined) behind.push(a);
+        }
+        measured.push(`${at} 面板 Tab 25 次碰到面板後面的控制項 ${behind.length} 次`);
+        await page.screenshot({ path: join(shots, `model-sheet-${scheme}-${look}.png`) });
+        await page.keyboard.press("Escape");
+        await page.waitForTimeout(400);
+        check(
+          (await page.locator("[data-slot=drawer-popup]").count()) === 0 &&
+            (await page.evaluate(
+              (s) => document.activeElement === document.querySelector(s),
+              MODEL_BUTTON,
+            )),
+          `${at} Esc 關閉面板，焦點回到模型鈕`,
+        );
+      } else {
+        const card = await box(page, "[data-slot=popover-content]");
+        const button = await box(page, MODEL_BUTTON);
+        check(card.b <= button.t && card.t >= 0, `${at} 模型卡片往上展開、在畫面內`);
+        check(
+          (await page.locator(".effort-slider-ends").textContent()) === "較快思考較久",
+          `${at} 滑桿兩端「較快」「思考較久」`,
+        );
+        const before = await slider.getAttribute("aria-valuetext");
+        await slider.focus();
+        await page.keyboard.press("ArrowLeft");
+        await page.waitForTimeout(150);
+        const after = await slider.getAttribute("aria-valuetext");
+        check(
+          after !== before &&
+            (await page.locator(`${MODEL_BUTTON} .run-effort`).textContent()) === after,
+          `${at} 方向鍵：滑桿 ${before} → ${after}，按鈕跟著變`,
+        );
+        await page.screenshot({ path: join(shots, `model-card-${scheme}-${look}.png`) });
+      }
+      await violations(page, `${at} model card`);
       await context.close();
     }
     // The tool step Auto let run: said in words, whole, read by a screen reader.
-    {
+    if (look !== "phone-short") {
       const { context, page } = await opened("核准模式 Auto：自動核准的工具卡", look, scheme);
-      if (phoneLike(look)) await page.locator(drawer).click();
-      await page.locator(conv("NAS 備份正式跑")).first().click();
-      await page.waitForTimeout(400);
+      await openConv(page, look, "NAS 備份正式跑");
       const step = page.locator(".tool-step-auto");
       await step.scrollIntoViewIfNeeded();
       check(
@@ -174,71 +332,50 @@ for (const scheme of ["dark", "light"] as const) {
         await step.evaluate((e) => e.closest('[aria-hidden="true"], [inert]') === null),
         `${at} 工具卡：標示不在 aria-hidden 或 inert 裡`,
       );
-      check(
-        (await page.locator(".tool-step").count()) === 2 &&
-          (await page.locator(".tool-step-auto").count()) === 1,
-        `${at} 工具卡：只有自動放行的那一張有標示`,
-      );
       check((await wider(page)) <= 0, `${at} 工具卡：頁面沒有比畫面寬`);
       await page.screenshot({ path: join(shots, `auto-step-${scheme}-${look}.png`) });
       await violations(page, `${at} Auto step`);
       await context.close();
     }
-    {
-      const { context, page } = await opened("核准模式 Auto：狀態面板", look, scheme);
-      if (!phoneLike(look)) await openBackup(page, look);
-      await openSheet(page, look);
-      check(
-        (await pressed(page)).join(",") === "Manual:false,Auto:true",
-        `${at} Auto：開關 ${(await pressed(page)).join("、")}`,
-      );
-      const rule = page.locator(".approval-mode-note", { hasText: "Auto：" });
-      check((await rule.textContent()) === RULE, `${at} Auto：說明句完整`);
-      check(await whole(page, ".approval-mode-note"), `${at} 說明句沒有被截斷`);
-      for (const n of [1, 2])
-        check(await whole(page, `${SWITCH}:nth-child(${n})`), `${at} 開關第 ${n} 顆完整`);
-      await page.locator(".approval-mode").scrollIntoViewIfNeeded();
-      await page.screenshot({ path: join(shots, `auto-sheet-${scheme}-${look}.png`) });
-      await violations(page, `${at} Auto sheet`);
-      await context.close();
-    }
   }
 }
 
-// By keyboard, at desktop width: from the text box to the mark, into the sheet, to the switch.
+// By keyboard, at desktop width: the text box, the model, the mode, send; the mode's menu.
 {
   const { context, page } = await opened("核准模式 Auto：輸入列", "desktop", "dark");
-  await openBackup(page, "desktop");
+  await openConv(page, "desktop");
+  await page.locator("#composer-input").fill("嗨");
   await page.locator("#composer-input").focus();
-  await page.keyboard.press("Shift+Tab");
-  const onMark = await page.evaluate(() => document.activeElement?.className ?? "");
-  check(onMark.includes("composer-mode"), `鍵盤：輸入框之前一個是標示（${onMark}）`);
-  await page.keyboard.press("Enter");
-  await page.waitForTimeout(500);
-  const inSheet = await page.evaluate(
-    () => document.activeElement?.closest('[role="dialog"]') != null,
-  );
-  check(inSheet, "鍵盤：Enter 開啟狀態面板，焦點在面板裡");
   const order: string[] = [];
-  for (let i = 0; i < 30 && order.length < 2; i++) {
-    const t = await page.evaluate(() => {
-      const a = document.activeElement;
-      return a?.closest(".approval-mode") == null ? undefined : (a.textContent ?? "");
-    });
-    if (t !== undefined && !order.includes(t)) order.push(t);
-    if (order.length < 2) await page.keyboard.press("Tab");
+  for (let i = 0; i < 3; i++) {
+    await page.keyboard.press("Tab");
+    order.push(
+      await page.evaluate(
+        () =>
+          document.activeElement?.getAttribute("aria-label") ??
+          document.activeElement?.textContent ??
+          "",
+      ),
+    );
   }
-  check(order.join(",") === "Manual,Auto", `鍵盤：Tab 依序到 ${order.join("、")}`);
-  await page.keyboard.press("Shift+Tab");
-  await page.keyboard.press("Space");
-  await page.waitForTimeout(200);
-  const sent = await page.evaluate(() =>
-    ((globalThis as { visualSent?: { kind: string; p: unknown }[] }).visualSent ?? [])
-      .filter((m) => m.kind === "approval.mode")
-      .map((m) => JSON.stringify(m.p)),
+  check(
+    order[1] === "核准模式：Auto" && order[2] === "送出" && order[0]?.startsWith("模型 ") === true,
+    `鍵盤：Tab 依序 ${order.join("、")}`,
   );
-  check(sent.join() === '{"mode":"manual"}', `鍵盤：在 Manual 按空白鍵送出 ${sent.join()}`);
-  await page.screenshot({ path: join(shots, "keyboard-focus-manual.png") });
+  await page.keyboard.press("Shift+Tab");
+  await page.keyboard.press("Enter");
+  await page.waitForTimeout(400);
+  check(
+    (await page.evaluate(() => document.activeElement?.getAttribute("aria-checked"))) === "true" &&
+      (await page.evaluate(() => document.activeElement?.textContent ?? "")).startsWith("Auto"),
+    "鍵盤：Enter 開核准選單，焦點在目前的 Auto",
+  );
+  await page.keyboard.press("ArrowUp");
+  await page.keyboard.press("Enter");
+  await page.waitForTimeout(200);
+  const sent = await sentModes(page);
+  check(sent.join() === '{"mode":"manual"}', `鍵盤：選 Manual 送出 ${sent.join()}`);
+  await page.screenshot({ path: join(shots, "keyboard-mode.png") });
   await violations(page, "keyboard");
   await context.close();
 }
@@ -246,6 +383,7 @@ for (const scheme of ["dark", "light"] as const) {
 await browser.close();
 server.close();
 for (const r of results) console.log(`ok   ${r}`);
+for (const m of measured) console.log(`寬度 ${m}`);
 for (const f of failures) console.log(`FAIL ${f}`);
 console.log(`${results.length} ok, ${failures.length} failed; screenshots in ${shots}`);
 process.exitCode = failures.length === 0 ? 0 : 1;

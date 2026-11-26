@@ -301,9 +301,6 @@ export function RunSetup(props: {
   };
   return (
     <>
-      <span className="effort-toast" role="status" hidden={!props.toast}>
-        下一則訊息起生效
-      </span>
       <div
         className="run-setup"
         role="group"
@@ -456,6 +453,10 @@ export function RunSetup(props: {
           </div>
         )}
       </div>
+      {/* After the buttons, in the row's room: it comes and goes without moving them. */}
+      <span className="effort-toast" role="status" hidden={!props.toast}>
+        下一則訊息起生效
+      </span>
     </>
   );
 }

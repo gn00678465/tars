@@ -455,6 +455,9 @@ const sheet: Step = {
   click: 'header .sg-btn.desktop-only:visible, [aria-label="開啟系統狀態與花費面板"]:visible',
 };
 const backup = openConv("整理 NAS 備份腳本");
+/** The composer's model-and-effort button, and the approval mode's right of it. */
+export const MODEL_BUTTON = ".model-anchor .run-seg";
+export const MODE_BUTTON = ".mode-anchor .run-seg";
 /** Opens a conversation: on a phone, the drawer first. */
 const both = (title: string, ...then: Step[]) => ({
   steps: [...openConv(title), ...then],
@@ -566,8 +569,8 @@ export const SCENES: Scene[] = [
     name: "新對話與模型選單",
     relay: online,
     answers: answers({}),
-    steps: [{ click: 'button:has-text("新對話")' }, { click: '.run-seg:has-text("模型")' }],
-    phone: [{ click: '.run-seg:has-text("模型")' }],
+    steps: [{ click: 'button:has-text("新對話")' }, { click: MODEL_BUTTON }],
+    phone: [{ click: MODEL_BUTTON }],
   },
   {
     name: "模型清單：價目過期、候選與下架",
@@ -605,7 +608,7 @@ export const SCENES: Scene[] = [
     name: "推理強度選單",
     relay: online,
     answers: answers({}),
-    ...both("整理 NAS 備份腳本", { click: '.run-seg:has-text("推理")' }),
+    ...both("整理 NAS 備份腳本", { click: MODEL_BUTTON }),
   },
   {
     name: "壓縮：分隔卡與上下文面板",
@@ -812,24 +815,22 @@ export const SCENES: Scene[] = [
   // M5 story 3: the page's approval mode, as status says it. New scenes go last: a number keeps
   // its scene, so run.ts compares each with the base's of the same number and name.
   {
-    name: "核准模式 Manual：狀態面板",
+    name: "核准模式 Manual：選單",
     relay: online,
     answers: answers({ status: { ...STATUS, approvalMode: "manual" } }),
-    steps: [...backup, sheet],
-    phone: [sheet],
+    ...both("整理 NAS 備份腳本", { click: MODE_BUTTON }),
   },
   {
-    name: "核准模式 Auto：輸入列的標示",
+    name: "核准模式 Auto：輸入列",
     relay: online,
     answers: answers({ status: { ...STATUS, approvalMode: "auto" } }),
     ...both("整理 NAS 備份腳本"),
   },
   {
-    name: "核准模式 Auto：狀態面板",
+    name: "核准模式 Auto：選單",
     relay: online,
     answers: answers({ status: { ...STATUS, approvalMode: "auto" } }),
-    steps: [...backup, sheet],
-    phone: [sheet],
+    ...both("整理 NAS 備份腳本", { click: MODE_BUTTON }),
   },
   {
     name: "核准模式 Auto：自動核准的工具卡",

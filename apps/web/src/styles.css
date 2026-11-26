@@ -1315,6 +1315,16 @@ button:disabled:not(:where([data-slot])) {
     display: none;
   }
 }
+/* 320px (WCAG's reflow): the shield goes, the mode's name says it; the model's name stays whole. */
+@container (width < 300px) {
+  .mode-anchor .run-seg > svg {
+    display: none;
+  }
+  .composer-toolbar .run-seg {
+    gap: 4px;
+    padding: 0 6px;
+  }
+}
 
 .composer-hint {
   line-height: inherit;
@@ -1423,7 +1433,7 @@ button:disabled:not(:where([data-slot])) {
   display: inline-flex;
   align-items: stretch;
   gap: 6px;
-  min-width: 0;
+  flex-shrink: 0;
 }
 
 .model-anchor,
@@ -1668,9 +1678,14 @@ button:disabled:not(:where([data-slot])) {
   color: var(--status-warn);
 }
 
+/* It gives way where the row is short: the buttons keep their width, a reader still hears it. */
 .effort-toast {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
   font-size: 12px;
   color: var(--status-active);
+  white-space: nowrap;
 }
 
 /* Overlays & Sheets */
