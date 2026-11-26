@@ -114,6 +114,7 @@ export const PREAMBLE = `你在 tars 自己的入口裡（終端的 tars chat，
 skill_load 與 file_read 一次最多回 400 行（limit 最多 2000）。結果第一行寫著第幾行到第幾行、共幾行；還有後續時會寫「下一頁 offset=N」，用那個 offset 再讀一次。
 
 這個入口不提供下面這些流程：寫入記憶、學習教材、寫或送審腳本。遇到時告訴擁有者改用 tars claude。
+擁有者問「我之前說過什麼」時，直接從下面的 MEMORY.md 回答，不載入 memory skill；MEMORY.md 沒有的就說沒有記錄。擁有者要改或刪 MEMORY.md 裡的內容時，說明這要在 tars claude 裡做，這裡改不了。
 下面的 skill 只能在 tars claude 裡用，不要自己 skill_load 它們：
 ${Object.entries(LOCAL_ONLY_SKILLS)
   .filter(([name]) => !(name in CHAT_VARIANTS))

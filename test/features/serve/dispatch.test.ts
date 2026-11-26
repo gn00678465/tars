@@ -10,6 +10,7 @@ import {
   SNAPSHOT_BYTES,
   type FrameToRelay,
   type ServerMessage,
+  type WireApproval,
   type WireStatus,
 } from "@tars/protocol";
 import { SUMMARY_HEADINGS } from "../../../src/features/agent/compaction.ts";
@@ -1799,23 +1800,110 @@ describe("/beancount-ledger from the web page: the fava-ledger version, no shell
     expect(ledger.description).toContain("fava-ledger");
   });
 
-  test("記帳: skill_load gives the fava-ledger version, then the form is shown", async () => {
+  const DUP =
+    "SELECT date, flag, narration, account, position, links WHERE date = 2026-11-26 AND number = 190";
+  const ADD = [
+    "add",
+    "--source",
+    "Assets:Cash:Wallet",
+    "--target",
+    "Expenses:Food:Dinner",
+    "--amount",
+    "190",
+    "--narration",
+    "晚餐",
+    "--date",
+    "2026-11-26",
+    "--key",
+    "20261126-dinner-190-k3f9",
+  ];
+  const fava = (id: string, ...args: string[]) =>
+    tarsCall(id, ["script", "run", "fava-ledger", "--", ...args]);
+
+  /**
+   * Approves every card the turns bring, in order, until the local end is idle again: the cards'
+   * argv, so a test can count them and see each run.
+   */
+  async function approveUntilIdle(s: Setup, from = 0): Promise<string[][]> {
+    const seen: string[][] = [];
+    for (;;) {
+      const cards = s.hub.to(CONN_A, "approval.request");
+      if (cards.length > from + seen.length) {
+        const a = (cards[from + seen.length]!.p as { approval: WireApproval }).approval;
+        expect(a.script).toBe("fava-ledger");
+        // The card's argv carries --expect-version and --timeout before "--": the script's own follow.
+        seen.push(a.argv.slice(a.argv.indexOf("--") + 1));
+        await s.msg(CONN_A, "approval.decide", {
+          approvalId: a.approvalId,
+          decision: "approved",
+          hash: a.hash,
+        });
+        continue;
+      }
+      if (s.d.current === undefined && ended(s, CONN_A)) break;
+      await Bun.sleep(5);
+    }
+    await s.d.running;
+    return seen;
+  }
+
+  test("記帳, every field given: two cards, the duplicate query and add, with no --dry-run", async () => {
     const s = await ledgerSetup();
     s.h.fake.reply(
       toolUse("tu1", "skill_load", { name: "beancount-ledger" }),
-      toolUse("tu2", "ui_show", sample),
+      fava("tu2", "query", "--bql", DUP),
+      fava("tu3", ...ADD),
+      text("已寫入，待核准"),
+    );
+    await submit(s, "r-1", "11/26 晚餐 190（錢包）");
+    const cards = await approveUntilIdle(s);
+    expect(cards.map((argv) => argv[0])).toEqual(["query", "add"]);
+    expect(cards[1]).toEqual(ADD);
+    expect(cards.flat()).not.toContain("--dry-run");
+    const [load] = toolResults(s, "r-1");
+    expect(load?.text.startsWith(`${variant(s)} `)).toBe(true);
+    expect(toolResults(s, "r-1").map((r) => r.status)).toEqual(["done", "done", "done"]);
+    noShellNorCredential(s);
+    allValid(s);
+  });
+
+  test("記帳, fields missing: the account list, the form, then the duplicate query and add: three cards", async () => {
+    const s = await ledgerSetup();
+    s.h.fake.reply(
+      toolUse("tu1", "skill_load", { name: "beancount-ledger" }),
+      fava("tu2", "query", "--bql", "SELECT DISTINCT account"),
+      toolUse("tu3", "ui_show", sample),
       text("請填表"),
     );
-    await submit(s, "r-1", "晚餐 190");
-    await until(() => ended(s, CONN_A));
-    await s.d.running;
-    const [load, form] = toolResults(s, "r-1");
-    expect(load?.status).toBe("done");
-    expect(load?.text.startsWith(`${variant(s)} `)).toBe(true);
-    expect(load?.text).toContain("script show fava-ledger");
-    expect(load?.text).not.toMatch(/curl|BEANCOUNT_/);
-    expect(form?.status).toBe("done");
-    expect(s.db.query("SELECT * FROM approvals").all()).toEqual([]);
+    await submit(s, "r-1", "晚餐");
+    const first = await approveUntilIdle(s);
+    expect(first.map((argv) => argv[0])).toEqual(["query"]);
+    const conv = store.findTurnByRequest(s.db, "r-1")!.convId;
+    const call = store
+      .readItems(s.db, conv)
+      .find((i) => i.kind === "tool_call" && i.body.name === "ui_show");
+    if (call?.kind !== "tool_call") throw new Error("no ui_show call");
+    s.h.fake.reply(fava("tu4", "query", "--bql", DUP), fava("tu5", ...ADD), text("已寫入，待核准"));
+    const values = {
+      date: "2026-11-26",
+      amount: "190",
+      target: "Expenses:Food:Dinner",
+      source: "Assets:Cash:Wallet",
+      narration: "晚餐",
+      payee: "",
+    };
+    const id = await s.msg(
+      CONN_A,
+      "ui.submit",
+      { requestId: "r-2", callId: call.body.callId, context: values },
+      { conv },
+    );
+    expect(reply(s, CONN_A, id)?.kind).toBe("ack");
+    const rest = await approveUntilIdle(s, first.length);
+    expect(rest.map((argv) => argv[0])).toEqual(["query", "add"]);
+    expect(first.length + rest.length).toBe(3);
+    expect([...first, ...rest].flat()).not.toContain("--dry-run");
+    expect(s.db.query("SELECT COUNT(*) AS n FROM approvals").get()).toEqual({ n: 3 });
     noShellNorCredential(s);
     allValid(s);
   });

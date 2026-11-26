@@ -159,6 +159,12 @@ describe("PREAMBLE", () => {
     expect(PREAMBLE).not.toContain("要本機的帳本");
   });
 
+  test("「我之前說過什麼」is answered from MEMORY.md here; changing memory is said to need tars claude", () => {
+    const line = PREAMBLE.split("\n").find((l) => l.includes("我之前說過什麼")) ?? "";
+    expect(line).toContain("直接從下面的 MEMORY.md 回答，不載入 memory skill");
+    expect(line).toContain("要在 tars claude 裡做");
+  });
+
   test("the wiki paragraph comes after the tars claude list, and that sentence leaves wiki out", () => {
     const sentence = PREAMBLE.split("\n").find((l) => l.startsWith("這個入口不提供"));
     expect(sentence).toContain("改用 tars claude");
@@ -302,8 +308,17 @@ describe("ledger-chat.md (beancount-ledger for tars chat and the web page)", () 
       "`query`",
       "`spending`",
       "`add`",
+      "直接執行 `add` 寫入",
     ])
       expect(text).toContain(part);
+  });
+
+  test("writes with add straight after the duplicate check: --dry-run only when the owner asks for a preview", () => {
+    for (const file of ["ledger-chat.md", "ledger-form.md"]) {
+      const text = readFileSync(join(REPO_SKILLS, "tars-mode/reference", file), "utf8");
+      for (const line of text.split("\n").filter((l) => l.includes("dry-run")))
+        expect(line).toContain("擁有者要求預覽");
+    }
   });
 
   test("upstream beancount-ledger/SKILL.md changed: re-read it, sync ledger-chat.md, then set its upstream_sha256 to the new sha256", () => {

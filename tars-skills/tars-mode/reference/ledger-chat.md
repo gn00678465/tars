@@ -31,7 +31,7 @@ upstream_sha256: 1aab9877072e443311db70f7b360abe972ea2213e955edaf0e088665e6ed02c
    - 在遠端網頁欄位不齊時，先 `file_read tars-mode/reference/ledger-form.md`，照它呼叫 `ui_show` 顯示表單。顯示後這一輪就結束。
    - 在終端的 tars chat 沒有表單，用一個問題問完缺的欄位。
 2. 用 `query` 查同一天、同金額的交易，例如 `SELECT date, flag, narration, account, position, links WHERE date = 2026-09-24 AND number = 190`。查到時列出那筆並問擁有者是否仍要新增，不要寫入。
-3. 先帶 `--dry-run` 執行 `add`，把預覽給擁有者看，並確認每個帳戶對應的是哪一個。擁有者確認後，用同一個 key 與同樣的參數去掉 `--dry-run` 正式寫入。
+3. 欄位齊全、查過重複後，直接執行 `add` 寫入。`add` 的核准卡會列出完整的指令與參數，擁有者在那張卡確認，不另外預覽。只有擁有者要求預覽時才帶 `--dry-run`。
    - 帳戶可以寫全名或中文名稱。照擁有者的用詞送出，不要自己換成別的帳戶。
    - 日期寫 `YYYY-MM-DD`，擁有者沒寫年份時用今年。擁有者給了時刻時改用時刻（RFC 3339，帶 `+08:00`），兩者只給一個。
    - `payee`、標籤、`meta` 只有擁有者提到時才帶。標籤只能用英數字與 `- _ / .`，中文放 `meta`，例如 `note=還代墊`。
@@ -45,7 +45,7 @@ upstream_sha256: 1aab9877072e443311db70f7b360abe972ea2213e955edaf0e088665e6ed02c
 | 回應 | 意思與動作 |
 |---|---|
 | 201 | 已寫入。給擁有者看 `entry`。 |
-| 200，`created` 為 false | 有 dry-run 時是預覽，沒有寫入。沒有時是同一個 key 已寫入過，帳本沒有變，告訴擁有者這筆已存在。 |
+| 200，`created` 為 false | 擁有者要求預覽而帶了 `--dry-run` 時是預覽，沒有寫入。沒帶時是同一個 key 已寫入過，帳本沒有變，告訴擁有者這筆已存在。 |
 | `key_conflict` | 這個 key 已用在另一筆交易。不要換 key 重送，先問擁有者。 |
 | `ambiguous_account` | 列出候選帳戶，問擁有者要哪一個。 |
 | `unknown_account`、`invalid_account_name` | 用 `query` 讀帳戶清單，告訴擁有者找不到哪個帳戶，列出相近的帳戶。不要猜。 |
