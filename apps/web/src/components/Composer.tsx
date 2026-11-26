@@ -48,11 +48,6 @@ export function Composer(props: {
   setup?: ReactNode;
   /** Whether there is unsent text, each time that changes. */
   onDraft?: (draft: boolean) => void;
-  /**
-   * Above the box, a line of its own: what says the page's approval mode is Auto (M5 story 3).
-   * Not in the toolbar, where at a phone's width it pushed the model's name out.
-   */
-  mode?: ReactNode;
 }) {
   const [text, setText] = useState("");
   const { onDraft } = props;
@@ -215,7 +210,6 @@ export function Composer(props: {
           </div>
         </div>
       )}
-      {props.mode === undefined ? null : <div className="composer-mode-line">{props.mode}</div>}
       {/* shadcn's Input Group: the box, the text and the toolbar under it. The prototype's
           classes draw it (styles.css); a box off is drawn as before, not faded. */}
       <InputGroup className="composer-box has-disabled:opacity-100">

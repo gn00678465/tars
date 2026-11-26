@@ -22,6 +22,8 @@ import {
   clampEffort,
   type EffortControl,
   EffortSheet,
+  type ModeControl,
+  ModeSheet,
   effortName,
   effortNote,
   RunSetup,
@@ -253,6 +255,7 @@ export function App({ socket, now }: { socket: Socket; now: () => number }) {
   const [modelOpen, setModelOpen] = useState(false);
   const [forkPick, setForkPick] = useState<ModelRef | undefined>(undefined);
   const [effortOpen, setEffortOpen] = useState(false);
+  const [modeOpen, setModeOpen] = useState(false);
   const [toast, setToast] = useState(0);
   useEffect(() => {
     if (toast === 0) return;
@@ -596,6 +599,22 @@ export function App({ socket, now }: { socket: Socket; now: () => number }) {
           },
         }
       : undefined;
+  // M5 story 3: the approval mode, as status says it; only a local end that says it takes
+  // approval.mode. It may be switched while a turn runs: it applies to the next approval.
+  const approvalMode = state.status?.approvalMode;
+  const mode: ModeControl | undefined =
+    approvalMode === undefined
+      ? undefined
+      : {
+          current: approvalMode,
+          ...(state.connection === "open" ? {} : { disabled: "連線中斷時不能切換" }),
+          open: modeOpen,
+          onOpen: setModeOpen,
+          onPick: (m) => {
+            socket.send("approval.mode", { mode: m });
+            setModeOpen(false);
+          },
+        };
   /** /effort [level]: a level is picked as the control picks it; none opens the control. */
   const effortCommand = (arg: string): string | undefined => {
     if (effort === undefined) return undefined;
@@ -947,19 +966,6 @@ export function App({ socket, now }: { socket: Socket; now: () => number }) {
                 canAbort={running && state.connection === "open"}
                 error={state.error}
                 skills={state.status?.skills}
-                // Auto is said in words, not only by color (M5 story 3); it opens the switch.
-                mode={
-                  state.status?.approvalMode === "auto" ? (
-                    <button
-                      className="sg-tag warn composer-mode"
-                      type="button"
-                      aria-label="核准模式：Auto，開啟系統狀態與花費面板切換"
-                      onClick={() => setSheet(true)}
-                    >
-                      核准模式：Auto
-                    </button>
-                  ) : undefined
-                }
                 onSend={(text) => {
                   // The reply comes in the thread: the page goes back to it.
                   toWiki({ type: "view", view: "chat" });
@@ -1051,6 +1057,7 @@ export function App({ socket, now }: { socket: Socket; now: () => number }) {
                             },
                           }}
                           effort={effort}
+                          {...(mode === undefined ? {} : { mode })}
                           toast={toast !== 0}
                         />
                       ),
@@ -1067,7 +1074,6 @@ export function App({ socket, now }: { socket: Socket; now: () => number }) {
             state={state}
             phone={phone}
             onClose={() => setSheet(false)}
-            onApprovalMode={(mode) => socket.send("approval.mode", { mode })}
             {...(canCompact
               ? {
                   onCompact: () => {
@@ -1104,6 +1110,7 @@ export function App({ socket, now }: { socket: Socket; now: () => number }) {
             }}
           />
         ) : null}
+        {phone && mode !== undefined && modeOpen ? <ModeSheet mode={mode} /> : null}
         {phone && effort !== undefined && effortOpen && levels.length > 0 ? (
           <EffortSheet effort={effort} modelLabel={target?.label ?? nextLabel} />
         ) : null}
