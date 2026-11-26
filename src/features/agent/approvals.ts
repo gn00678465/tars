@@ -3,7 +3,12 @@ import { sha256 } from "../../core/hash.ts";
 import type { Frontend } from "./frontend.ts";
 import { newId } from "./store.ts";
 import type { ScriptFields } from "./tars-tool.ts";
-import type { ApprovalFields, ApprovalRecord, ApprovalState } from "./types.ts";
+import {
+  ALLOWLIST,
+  type ApprovalFields,
+  type ApprovalRecord,
+  type ApprovalState,
+} from "./types.ts";
 
 /** JSON with every object's keys sorted; arrays keep their order. */
 export function canonicalJson(value: unknown): string {
@@ -219,6 +224,3 @@ export function listedBasis(
     ? `${ALLOWLIST}${fields.script} ${sub}`
     : undefined;
 }
-
-/** auto_basis of a run on the owner's list, not an approval id: the page tells them apart. */
-export const ALLOWLIST = "allowlist:";

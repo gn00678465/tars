@@ -392,6 +392,40 @@ const AUTO: WireItem[] = [
   },
 ];
 
+/** M5: a read-only subcommand on the owner's list in config.toml, run by Auto with no card. */
+export const LISTED_BASIS = "allowlist:fava-ledger query";
+const LISTED: WireItem[] = [
+  { ...at(1, "t1"), kind: "user", text: "我的台新帳戶還剩多少？", truncated: false },
+  {
+    ...at(2, "t1"),
+    kind: "tool_call",
+    callId: "call-1",
+    name: "tars",
+    input: JSON.stringify({
+      argv: ["script", "run", "fava-ledger", "--", "query", "--bql", "SELECT sum(position)"],
+    }),
+    truncated: false,
+  },
+  {
+    ...at(3, "t1"),
+    kind: "tool_result",
+    callId: "call-1",
+    status: "done",
+    exit: 0,
+    text: '{"rows":[["12,340 TWD"]]}',
+    truncated: false,
+    durationMs: 1_300,
+    autoBasis: LISTED_BASIS,
+  },
+  {
+    ...at(4, "t1"),
+    kind: "assistant",
+    text: "台新帳戶目前餘額 12,340 TWD。",
+    truncated: false,
+    state: "complete",
+  },
+];
+
 /** A skill's message: the model gets the instruction, the page shows what the owner typed. */
 const SKILL: WireItem[] = [
   {
@@ -412,6 +446,7 @@ const SKILL: WireItem[] = [
 const items: Record<string, WireItem[]> = {
   "c-skill": SKILL,
   "c-auto": AUTO,
+  "c-listed": LISTED,
   "c-tools": TOOLS,
   "c-form": FORM,
   "c-backup": BACKUP,
@@ -875,5 +910,14 @@ export const SCENES: Scene[] = [
       ],
     }),
     ...both("/beancount-ledger 前一次認購永豐金控的成本"),
+  },
+  {
+    name: "核准模式 Auto：唯讀子指令自動核准的工具卡",
+    relay: online,
+    answers: answers({
+      convs: [conv("c-listed", "帳本餘額", "claude-sonnet-5-5", 0.1 * HOUR), ...CONVS],
+      status: { ...STATUS, approvalMode: "auto" },
+    }),
+    ...both("帳本餘額"),
   },
 ];

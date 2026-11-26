@@ -1,9 +1,10 @@
+import { ID_CHARS } from "@tars/protocol";
 import { readFile } from "node:fs/promises";
 import { TarsError } from "../../core/exit.ts";
 import type { TarsPaths } from "../../core/paths.ts";
 import { PROVIDERS, type Provider } from "../../core/secrets.ts";
 import { isRecord, SLUG } from "../script/metadata.ts";
-import { EFFORTS, type CacheTtl, type ChatConfig } from "./types.ts";
+import { ALLOWLIST, EFFORTS, type CacheTtl, type ChatConfig } from "./types.ts";
 
 export interface ProviderConfig {
   readonly enabled: boolean;
@@ -544,6 +545,14 @@ function parseAutoSubcommands(
     }
     if (new Set(value).size !== value.length) {
       problems.push(`${at} lists a subcommand twice`);
+      continue;
+    }
+    // auto_basis is "allowlist:<name> <sub>" and travels as a protocol id.
+    const long = value.find((v) => `${ALLOWLIST}${name} ${v}`.length > ID_CHARS);
+    if (long !== undefined) {
+      problems.push(
+        `${at} with ${long} is over ${ID_CHARS - ALLOWLIST.length - 1} characters together`,
+      );
       continue;
     }
     out[name] = value as string[];

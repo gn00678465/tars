@@ -351,6 +351,9 @@ export interface ApprovalRecord {
   readonly expiresAt: number;
 }
 
+/** auto_basis of a run on the owner's list, not an approval id: the page tells them apart. */
+export const ALLOWLIST = "allowlist:";
+
 export interface ChatConfig {
   readonly effort: Effort;
   /** The provider tars chat uses without --model. */

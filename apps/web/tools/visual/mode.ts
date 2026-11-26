@@ -20,7 +20,7 @@ import { parseArgs } from "node:util";
 import { chromium, type BrowserContextOptions, type Page } from "playwright-core";
 import { conv, drawer, sceneOf, WIDTHS } from "./overlays.ts";
 import { buildTree, COLLECT, serve, type Violation, zodProbe } from "./page.ts";
-import { AUTO_BASIS, MODE_BUTTON, MODEL_BUTTON, NOW } from "./scenes.ts";
+import { AUTO_BASIS, LISTED_BASIS, MODE_BUTTON, MODEL_BUTTON, NOW } from "./scenes.ts";
 
 const { values: args } = parseArgs({ options: { out: { type: "string" } } });
 const web = resolve(import.meta.dirname, "../..");
@@ -40,7 +40,7 @@ const measured: string[] = [];
 const check = (ok: boolean, what: string) => (ok ? results : failures).push(what);
 
 const RULE =
-  "同一對話內已核准過的相同動作不再詢問；寫到外部或使用金鑰的動作仍會詢問。也包含你在設定檔列出的唯讀子指令";
+  "同一對話內已核准過的相同動作、以及你在設定檔列出的唯讀子指令不再詢問；其他寫到外部或使用金鑰的動作仍會詢問";
 const SEND = ".composer-actions .composer-send";
 const SLIDER = 'input[type="range"][aria-label="推理強度"]';
 
@@ -318,24 +318,37 @@ for (const scheme of ["dark", "light"] as const) {
       await violations(page, `${at} model card`);
       await context.close();
     }
-    // The tool step Auto let run: said in words, whole, read by a screen reader.
-    if (look !== "phone-short") {
-      const { context, page } = await opened("核准模式 Auto：自動核准的工具卡", look, scheme);
-      await openConv(page, look, "NAS 備份正式跑");
+    // The tool step Auto let run: said in words, whole, read by a screen reader; on an approval
+    // (#…) or on the owner's list in config.toml.
+    for (const [scene, title, said, shot] of [
+      [
+        "核准模式 Auto：自動核准的工具卡",
+        "NAS 備份正式跑",
+        `自動核准（依 #${AUTO_BASIS.slice(-8)}）`,
+        "auto-step",
+      ],
+      [
+        "核准模式 Auto：唯讀子指令自動核准的工具卡",
+        "帳本餘額",
+        `自動核准（唯讀子指令 ${LISTED_BASIS.slice("allowlist:".length)}）`,
+        "listed-step",
+      ],
+    ] as const) {
+      if (look === "phone-short") continue;
+      const { context, page } = await opened(scene, look, scheme);
+      await openConv(page, look, title);
       const step = page.locator(".tool-step-auto");
       await step.scrollIntoViewIfNeeded();
-      check(
-        (await step.textContent()) === `自動核准（依 #${AUTO_BASIS.slice(-8)}）`,
-        `${at} 工具卡：「${await step.textContent()}」`,
-      );
+      check((await step.textContent()) === said, `${at} 工具卡：「${await step.textContent()}」`);
+      check((await step.locator("svg").count()) === 1, `${at} 工具卡：有盾牌圖示`);
       check(await whole(page, ".tool-step-auto"), `${at} 工具卡：標示完整、在畫面內`);
       check(
         await step.evaluate((e) => e.closest('[aria-hidden="true"], [inert]') === null),
         `${at} 工具卡：標示不在 aria-hidden 或 inert 裡`,
       );
       check((await wider(page)) <= 0, `${at} 工具卡：頁面沒有比畫面寬`);
-      await page.screenshot({ path: join(shots, `auto-step-${scheme}-${look}.png`) });
-      await violations(page, `${at} Auto step`);
+      await page.screenshot({ path: join(shots, `${shot}-${scheme}-${look}.png`) });
+      await violations(page, `${at} ${shot}`);
       await context.close();
     }
   }

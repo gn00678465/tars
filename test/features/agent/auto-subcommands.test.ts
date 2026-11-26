@@ -232,6 +232,16 @@ describe("[chat.auto_subcommands] in config.toml", () => {
     expect(r.config.chat.auto_subcommands).toEqual({});
   });
 
+  // auto_basis "allowlist:fava-ledger <sub>" is a protocol id, 64 characters at most.
+  test("a script name and a subcommand over 53 characters together are a problem; 53 are not", () => {
+    const over = parse(`\n[chat.auto_subcommands]\nfava-ledger = ["${"q".repeat(43)}"]\n`);
+    expect(over.problems.join("\n")).toContain("is over 53 characters together");
+    expect(over.config.chat.auto_subcommands).toEqual({});
+    const most = parse(`\n[chat.auto_subcommands]\nfava-ledger = ["${"q".repeat(42)}"]\n`);
+    expect(most.problems).toEqual([]);
+    expect(`allowlist:fava-ledger ${"q".repeat(42)}`).toHaveLength(64);
+  });
+
   test("a problem in the list fails the turn as config_invalid, before anything runs", async () => {
     const h = await harness('\n[chat.auto_subcommands]\nfava-ledger = ["query", "query"]\n');
     auto(h);
