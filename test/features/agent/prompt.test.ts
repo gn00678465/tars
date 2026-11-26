@@ -2,8 +2,12 @@ import { describe, expect, test } from "bun:test";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { TarsPaths } from "../../../src/core/paths.ts";
+import { readFileSync } from "node:fs";
+import { sha256 } from "../../../src/core/hash.ts";
 import {
   buildSystem,
+  CHAT_VARIANTS,
+  frontMatter,
   LOCAL_ONLY_SKILLS,
   loadSkillIndex,
   PREAMBLE,
@@ -53,6 +57,24 @@ describe("loadSkillIndex", () => {
     expect(warnings).toEqual([]);
   });
 
+  test("a local-only skill with a version for this loop is offered with that version's description", async () => {
+    const paths = isolatedPaths();
+    skill(paths, "beancount-ledger", front("beancount-ledger", "upstream ledger"));
+    skill(paths, "memory", front("memory", "writes memory"));
+    const variant = join(paths.skills, CHAT_VARIANTS["beancount-ledger"] as string);
+    mkdirSync(join(variant, ".."), { recursive: true });
+    writeFileSync(variant, front("beancount-ledger", "fava-ledger ledger"));
+    expect((await loadSkillIndex(paths)).skills).toEqual([
+      {
+        name: "beancount-ledger",
+        description: "fava-ledger ledger",
+        localOnly: false,
+        variant,
+      },
+      { name: "memory", description: "writes memory", localOnly: true },
+    ]);
+  });
+
   test("the order does not depend on the order the directories were made", async () => {
     const a = isolatedPaths();
     const b = isolatedPaths();
@@ -96,9 +118,11 @@ describe("PREAMBLE", () => {
     expect(first).toContain("遠端網頁");
   });
 
-  test("names each local-only skill and points to tars claude", () => {
-    for (const name of Object.keys(LOCAL_ONLY_SKILLS)) expect(PREAMBLE).toContain(`- ${name}（`);
+  test("names each local-only skill without a version here and points to tars claude", () => {
     expect(Object.keys(LOCAL_ONLY_SKILLS).toSorted()).toEqual(["beancount-ledger", "memory"]);
+    expect(Object.keys(CHAT_VARIANTS)).toEqual(["beancount-ledger"]);
+    expect(PREAMBLE).toContain("- memory（");
+    expect(PREAMBLE).not.toContain("- beancount-ledger（");
     expect(PREAMBLE).toContain("tars claude");
   });
 
@@ -128,13 +152,17 @@ describe("PREAMBLE", () => {
     // Investment research runs here since M4: its playbooks fetch through approved scripts.
     expect(sentence).not.toContain("投資研究");
     expect(PREAMBLE).toContain("記帳與查帳在這裡用入庫的 fava-ledger 腳本");
-    expect(PREAMBLE).toContain("script show fava-ledger");
-    expect(PREAMBLE).toContain("--dry-run");
-    expect(PREAMBLE).toContain("擁有者確認後才正式寫入");
-    expect(PREAMBLE).toContain("不讀 tars-mode 的 bookkeeping 劇本，也不載入 beancount-ledger");
-    // Still not loadable here, now for the reason that holds: no shell, no credentials in env.
+    expect(PREAMBLE).toContain("先 skill_load beancount-ledger");
+    expect(PREAMBLE).toContain("不讀 tars-mode 的 bookkeeping 劇本");
+    // Its SKILL.md still is not sent here, for the reason that holds: no shell, no credentials.
     expect(LOCAL_ONLY_SKILLS["beancount-ledger"]).toContain("shell");
     expect(PREAMBLE).not.toContain("要本機的帳本");
+  });
+
+  test("「我之前說過什麼」is answered from MEMORY.md here; changing memory is said to need tars claude", () => {
+    const line = PREAMBLE.split("\n").find((l) => l.includes("我之前說過什麼")) ?? "";
+    expect(line).toContain("直接從下面的 MEMORY.md 回答，不載入 memory skill");
+    expect(line).toContain("要在 tars claude 裡做");
   });
 
   test("the wiki paragraph comes after the tars claude list, and that sentence leaves wiki out", () => {
@@ -243,5 +271,60 @@ describe("skillInvocationText", () => {
     expect(skillInvocationText("demo", "")).toBe(
       "請用 skill「demo」處理下面的內容。先用 skill_load 讀它。",
     );
+  });
+});
+
+const REPO_SKILLS = join(import.meta.dir, "../../../tars-skills");
+const ledgerChat = () =>
+  readFileSync(join(REPO_SKILLS, CHAT_VARIANTS["beancount-ledger"] as string), "utf8");
+
+describe("ledger-chat.md (beancount-ledger for tars chat and the web page)", () => {
+  test("names no shell, credential or address: this loop has none to give", () => {
+    const text = ledgerChat();
+    for (const banned of [
+      /curl/i,
+      /\bshell\b/i,
+      /\bbash\b/i,
+      /\bMCP\b/,
+      /BEANCOUNT_/,
+      /token/i,
+      /環境變數/,
+      /憑證/,
+      /\$\{?[A-Z_]{2,}/,
+      /https?:\/\//,
+      /\/extension\/|\/api\//,
+    ])
+      expect(text).not.toMatch(banned);
+  });
+
+  test("goes through the fava-ledger script and the ledger form, writing with add once fields are complete", () => {
+    const text = ledgerChat();
+    expect(frontMatter(text)?.name).toBe("beancount-ledger");
+    for (const part of [
+      "script show fava-ledger",
+      "--dry-run",
+      "tars-mode/reference/ledger-form.md",
+      "ui_show",
+      "`query`",
+      "`spending`",
+      "`add`",
+      "直接執行 `add` 寫入",
+    ])
+      expect(text).toContain(part);
+  });
+
+  test("writes with add straight after the duplicate check: --dry-run only when the owner asks for a preview", () => {
+    for (const file of ["ledger-chat.md", "ledger-form.md"]) {
+      const text = readFileSync(join(REPO_SKILLS, "tars-mode/reference", file), "utf8");
+      for (const line of text.split("\n").filter((l) => l.includes("dry-run")))
+        expect(line).toContain("擁有者要求預覽");
+    }
+  });
+
+  test("upstream beancount-ledger/SKILL.md changed: re-read it, sync ledger-chat.md, then set its upstream_sha256 to the new sha256", () => {
+    const meta = frontMatter(ledgerChat());
+    expect(meta?.upstream_path).toBe("beancount-ledger/SKILL.md");
+    const upstream = readFileSync(join(REPO_SKILLS, "beancount-ledger/SKILL.md"));
+    expect(meta?.upstream_sha256).toBe(sha256(upstream));
   });
 });

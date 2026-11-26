@@ -15,10 +15,22 @@ export const LOCAL_ONLY_SKILLS: Readonly<Record<string, string>> = {
   "beancount-ledger": "要 shell 與環境變數裡的憑證；記帳與查帳改用 fava-ledger 腳本",
 };
 
+/**
+ * A local-only skill's version for this loop, relative to the skills directory: skill_load hands
+ * it out instead of the SKILL.md, which stays as upstream wrote it. Its front matter names the
+ * upstream bytes it was written against, so a test notices when upstream moves.
+ */
+export const CHAT_VARIANTS: Readonly<Record<string, string>> = {
+  "beancount-ledger": "tars-mode/reference/ledger-chat.md",
+};
+
 export interface SkillEntry {
   readonly name: string;
   readonly description: string;
+  /** Not sent here: local-only with no version for this loop. */
   readonly localOnly: boolean;
+  /** The file skill_load reads instead of the SKILL.md. */
+  readonly variant?: string;
 }
 
 const FRONT_MATTER = /^---\n([\s\S]*?)\n---(?:\n|$)/;
@@ -42,12 +54,25 @@ export async function loadSkillIndex(
       warnings.push(`skills/${dir.name}/SKILL.md 沒有 name 或 description，略過`);
       continue;
     }
-    skills.push({ name, description, localOnly: name in LOCAL_ONLY_SKILLS });
+    skills.push(await entryFor(paths, name, description));
   }
   return {
     skills: skills.toSorted((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0)),
     warnings,
   };
+}
+
+/** A variant that is missing or has no description leaves the skill local-only. */
+async function entryFor(paths: TarsPaths, name: string, description: string): Promise<SkillEntry> {
+  if (!(name in LOCAL_ONLY_SKILLS)) return { name, description, localOnly: false };
+  const rel = CHAT_VARIANTS[name];
+  const variant = rel === undefined ? undefined : join(paths.skills, rel);
+  const text =
+    variant === undefined ? undefined : await readFile(variant, "utf8").catch(() => undefined);
+  const own = text === undefined ? undefined : frontMatter(text.replaceAll("\r\n", "\n"));
+  return typeof own?.description === "string" && variant !== undefined
+    ? { name, description: own.description, localOnly: false, variant }
+    : { name, description, localOnly: true };
 }
 
 export function frontMatter(text: string): Record<string, unknown> | undefined {
@@ -89,17 +114,14 @@ export const PREAMBLE = `你在 tars 自己的入口裡（終端的 tars chat，
 skill_load 與 file_read 一次最多回 400 行（limit 最多 2000）。結果第一行寫著第幾行到第幾行、共幾行；還有後續時會寫「下一頁 offset=N」，用那個 offset 再讀一次。
 
 這個入口不提供下面這些流程：寫入記憶、學習教材、寫或送審腳本。遇到時告訴擁有者改用 tars claude。
+擁有者問「我之前說過什麼」時，直接從下面的 MEMORY.md 回答，不載入 memory skill；MEMORY.md 沒有的就說沒有記錄。擁有者要改或刪 MEMORY.md 裡的內容時，說明這要在 tars claude 裡做，這裡改不了。
 下面的 skill 只能在 tars claude 裡用，不要自己 skill_load 它們：
 ${Object.entries(LOCAL_ONLY_SKILLS)
+  .filter(([name]) => !(name in CHAT_VARIANTS))
   .map(([name, why]) => `- ${name}（${why}）`)
   .join("\n")}
 
-記帳與查帳在這裡用入庫的 fava-ledger 腳本：
-- 先用 script show fava-ledger 看它的用法，照那份用法帶參數。
-- 新增交易先加 --dry-run 執行，把預覽給擁有者看，並確認每個帳戶對應的是哪一個；擁有者確認後才正式寫入。
-- 金額、日期、帳戶都照擁有者說的，不猜。缺的就問。
-- 在遠端網頁，擁有者要記帳但欄位不齊時，先 file_read tars-mode/reference/ledger-form.md，照它呼叫 ui_show。
-- 不讀 tars-mode 的 bookkeeping 劇本，也不載入 beancount-ledger：它們要用 curl 與環境變數裡的憑證，這裡沒有 shell。
+記帳與查帳在這裡用入庫的 fava-ledger 腳本：先 skill_load beancount-ledger，這個入口讀到的是用 fava-ledger 腳本與記帳表單的版本，照它做。不讀 tars-mode 的 bookkeeping 劇本：它要用 curl 與環境變數裡的憑證，這裡沒有 shell。
 
 擁有者有一個個人知識庫（wiki）。對話裡的 <wiki-index> 是它的頁面清單。
 - 問到人、專案、過去談過的事，先用 wiki search。--also 可以多給最多 6 個同義詞或另一種語言的寫法。

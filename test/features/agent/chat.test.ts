@@ -10,6 +10,7 @@ import { BUILTINS, parseSlash } from "../../../src/features/agent/chat.ts";
 import { SUMMARY_HEADINGS } from "../../../src/features/agent/compaction.ts";
 import { acquireLock, openDb } from "../../../src/features/agent/db.ts";
 import {
+  CHAT_VARIANTS,
   LOCAL_ONLY_SKILLS,
   skillInvocationText,
   type SkillEntry,
@@ -451,7 +452,7 @@ describe("interactive", () => {
     expect(skillInvocationText("demo", "")).not.toContain("\n");
   });
 
-  test("local-only skills and unknown commands send nothing", async () => {
+  test("local-only skills without their version here, and unknown commands, send nothing", async () => {
     const h = await setup();
     for (const name of Object.keys(LOCAL_ONLY_SKILLS)) addSkill(h, name);
     const { deps } = chatDeps(h, {
@@ -462,6 +463,21 @@ describe("interactive", () => {
     for (const [name, why] of Object.entries(LOCAL_ONLY_SKILLS))
       expect(err(deps)).toContain(`${name} 要在 tars claude 裡用（${why}）`);
     expect(err(deps)).toContain("不認得的指令 /nope");
+  });
+
+  test("/beancount-ledger is sent once its version here is installed; memory still is not", async () => {
+    const h = await setup();
+    for (const name of Object.keys(LOCAL_ONLY_SKILLS)) addSkill(h, name);
+    const variant = join(h.paths.skills, CHAT_VARIANTS["beancount-ledger"] as string);
+    mkdirSync(join(variant, ".."), { recursive: true });
+    writeFileSync(variant, "---\nname: beancount-ledger\ndescription: fava 記帳\n---\nbody\n");
+    h.fake.reply(text("ok"));
+    const { deps } = chatDeps(h, { answers: ["/beancount-ledger 晚餐 190", "/memory", undefined] });
+    expect(await run(["chat"], deps)).toBe(0);
+    expect(h.fake.messages()).toHaveLength(1);
+    expect(lastUserText(h, 0)).toBe(skillInvocationText("beancount-ledger", "晚餐 190"));
+    expect(err(deps)).toContain("使用 skill：beancount-ledger — fava 記帳");
+    expect(err(deps)).toContain(`memory 要在 tars claude 裡用（${LOCAL_ONLY_SKILLS.memory}）`);
   });
 
   test("a skill named like a built-in is not reachable by slash", async () => {

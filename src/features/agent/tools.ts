@@ -39,9 +39,11 @@ export async function runTool(
     const skill = isRecord(input) ? input.name : undefined;
     if (typeof skill !== "string" || !SLUG.test(skill))
       return failed("name 必須是 skills 索引裡的名稱");
-    if (!ctx.skills.some((s) => s.name === skill))
+    const entry = ctx.skills.find((s) => s.name === skill);
+    if (entry === undefined)
       return failed(`沒有 skill ${skill}。可用的：${ctx.skills.map((s) => s.name).join(", ")}`);
-    return readPaged(join(ctx.paths.skills, skill, "SKILL.md"), ctx, page);
+    if (entry.localOnly) return failed(`${skill} 只能在 tars claude 裡用，這裡不載入`);
+    return readPaged(entry.variant ?? join(ctx.paths.skills, skill, "SKILL.md"), ctx, page);
   }
   const path = isRecord(input) ? input.path : undefined;
   if (typeof path !== "string" || path === "" || path.includes("\0"))
