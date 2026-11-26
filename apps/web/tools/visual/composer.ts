@@ -133,7 +133,7 @@ async function stops(width: Width, where: string) {
   const names = await page
     .locator(`${BOX} .composer-actions > button`)
     .evaluateAll((bs) => bs.map((b) => b.textContent));
-  const stop = await onTop(page, `${BOX} .sg-btn-danger`);
+  const stop = await onTop(page, `${BOX} .composer-actions > button[type="button"]`);
   check(
     names.includes("停止") && !names.includes("送出") && stop,
     `${where} 自己的回合在跑：右下是 ${JSON.stringify(names)}，停止鈕按得到：${stop}`,
