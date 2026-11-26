@@ -1,7 +1,7 @@
 import { TarsError } from "../../core/exit.ts";
 import { libraryBase, scriptsLayout, type LibraryBase } from "./library.ts";
 import { parseLock, type PackageName, type Pin } from "./lock.ts";
-import type { Hosts } from "./hosts.ts";
+import { lookup, type Hosts } from "./hosts.ts";
 import { domainText, type Domain } from "./metadata.ts";
 import {
   readEvidence,
@@ -66,7 +66,7 @@ export function renderDossier(dossier: Dossier, now: Date, hosts?: Hosts): strin
   const domain = (d: Domain) =>
     d.kind !== "registered" || hosts === undefined
       ? domainText(d)
-      : `${domainText(d)} → ${hosts[d.name] ?? "(not in config.toml [hosts])"}`;
+      : `${domainText(d)} → ${lookup(hosts, d.name) ?? "(not in config.toml [hosts])"}`;
   return [
     ...sourceSection(dossier),
     "",

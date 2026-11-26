@@ -3,7 +3,13 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { parseConfig } from "../../../src/features/agent/config.ts";
 import { prepareRun, trialNetwork } from "../../../src/features/script/execute.ts";
-import { parseHostUrl, urlVar, type HostRegistry } from "../../../src/features/script/hosts.ts";
+import {
+  lookup,
+  parseHostUrl,
+  resolveRegistered,
+  urlVar,
+  type HostRegistry,
+} from "../../../src/features/script/hosts.ts";
 import {
   domainText,
   parseScriptMeta,
@@ -69,6 +75,7 @@ describe("config.toml [hosts]", () => {
     ["memos", "https://memos.example.org/#x", "must not have a query or fragment"],
     ["memos", "http://localhost:5230", "never reaches localhost"],
     ["memos", "http://[::1]:5230", "IPv6 is not supported"],
+    ["memos", "https://*.example.com/", "must name one host, not a wildcard"],
   ])("[hosts] %s = %p is a problem", (name, value, said) => {
     const { problems } = parse({ [name]: value });
     expect(problems).toHaveLength(1);
@@ -215,5 +222,33 @@ describe("a run of a host: script", () => {
       }),
     );
     expect(trialNetwork(readOnly)).toEqual({ kind: "none" });
+  });
+});
+
+describe("names an object's prototype answers to", () => {
+  const PROTO = ["constructor", "toString", "__proto__", "hasOwnProperty", "valueOf"];
+  const registry: HostRegistry = { file: "/c/config.toml", hosts: parseConfig({}).config.hosts };
+
+  test.each(PROTO)("%s is not registered in an empty [hosts]", (name) => {
+    expect(lookup(registry.hosts, name)).toBeUndefined();
+    const m = { ...meta(), domains: [{ kind: "registered" as const, name }] };
+    expect(() => resolveRegistered(m, registry)).toThrow(
+      `memos-todo 連線的 "host:${name}" 沒有登記。請使用者在 /c/config.toml 加：[hosts] ${name} = "https://<你的主機>"`,
+    );
+  });
+
+  test("host:constructor parses, and registering it works like any name", () => {
+    const { config, problems } = parseConfig({ hosts: { constructor: "https://c.example.org" } });
+    expect(problems).toEqual([]);
+    const m = meta('["host:constructor"]');
+    expect(resolveRegistered(m, { file: "/c", hosts: config.hosts }).hosts).toEqual({
+      constructor: "c.example.org",
+    });
+  });
+
+  test.each(["toString", "__proto__"])("host:%s is not a name a script can write", (name) => {
+    expect(problems(`["host:${name}"]`, "memos").join("\n")).toContain(
+      "the name after host: must be",
+    );
   });
 });

@@ -212,6 +212,16 @@ describe("submit", () => {
       expect((await submit(draftDir(hostScript()), ctx)).ok).toBe(true);
     });
 
+    test("host:constructor in an empty [hosts] is unregistered, not the prototype's", async () => {
+      const { scripts, secrets } = stored("memos_pat_k");
+      const result = await submit(
+        draftDir(hostScript('["host:constructor"]')),
+        context(scripts, { secrets }),
+      );
+      expect(kinds(result)).toEqual(["host-missing"]);
+      expect(texts(result)).toContain('[hosts] constructor = "https://<你的主機>"');
+    });
+
     test("an unregistered name is refused with the line to add", async () => {
       const { scripts, secrets } = stored("memos_pat_k");
       const result = await submit(draftDir(hostScript()), context(scripts, { secrets }));

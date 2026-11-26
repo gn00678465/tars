@@ -8,7 +8,7 @@ import { parseScriptMeta, ScriptMetaError, type ScriptMeta } from "./metadata.ts
 import type { OsvEndpoint } from "./osv.ts";
 import { publishSubmission, type Submission } from "./pending.ts";
 import { parseGoogleCredential } from "./google.ts";
-import { missingHostText, registeredNames, type HostRegistry } from "./hosts.ts";
+import { lookup, missingHostText, registeredNames, type HostRegistry } from "./hosts.ts";
 import {
   isOldFormat,
   obtainCommand,
@@ -140,7 +140,7 @@ async function hostProblems(meta: ScriptMeta, ctx: Gate1Context): Promise<Gate1P
   if (names.length === 0) return [];
   const { file, hosts } = await ctx.hosts();
   return names
-    .filter((name) => hosts[name] === undefined)
+    .filter((name) => lookup(hosts, name) === undefined)
     .map((name) => ({ kind: "host-missing", script: meta.name, name, file }));
 }
 

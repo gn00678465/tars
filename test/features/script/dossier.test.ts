@@ -43,6 +43,23 @@ describe("visible", () => {
 });
 
 describe("renderDossier", () => {
+  test("host:constructor in an empty [hosts] reads as not registered, not as a function", async () => {
+    const source = sampleScript({
+      dependencies: [],
+      tarsLines: [
+        'name = "probe"',
+        'summary = "s"',
+        'domains = ["host:constructor"]',
+        'effects = "read-only"',
+        'args = "a"',
+        'outputs = "o"',
+        'exit = { 0 = "ok" }',
+      ],
+    });
+    const text = renderDossier(await dossierOf(source), NOW, {});
+    expect(text).toContain("domains:  host:constructor → (not in config.toml [hosts])");
+  });
+
   test("host: names: addresses only on approve's terminal, never in review's output", async () => {
     const source = sampleScript({
       dependencies: [],

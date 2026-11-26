@@ -28,8 +28,14 @@ export function parseHostUrl(value: unknown): { url: string; host: string } | st
   if (value.includes("?") || value.includes("#")) return "must not have a query or fragment";
   const host = parseHost(url.host);
   if (typeof host === "string") return host;
+  // parseHost allows *. for a script's domains; here it would open every subdomain.
+  if (host.host.startsWith("*.")) return "must name one host, not a wildcard";
   return { url: `${url.origin}${url.pathname.replace(/\/+$/, "")}`, host: hostText(host) };
 }
+
+/** A plain object's prototype answers hosts["constructor"]; only names config.toml wrote count. */
+export const lookup = (hosts: Hosts, name: string): string | undefined =>
+  Object.hasOwn(hosts, name) ? hosts[name] : undefined;
 
 export const registeredNames = (meta: ScriptMeta) =>
   meta.domains.flatMap((d) => (d.kind === "registered" ? [d.name] : []));
@@ -48,7 +54,7 @@ export function resolveRegistered(meta: ScriptMeta, registry: HostRegistry): Res
   const hosts: Record<string, string> = {};
   const urls: Record<string, string> = {};
   for (const name of registeredNames(meta)) {
-    const url = registry.hosts[name];
+    const url = lookup(registry.hosts, name);
     if (url === undefined) throw new TarsError(missingHostText(meta.name, name, registry.file));
     const parsed = parseHostUrl(url);
     // parseConfig has checked it; a registry built some other way is a bug, not a user error.
