@@ -775,4 +775,26 @@ export const SCENES: Scene[] = [
     },
     ...both("兩百組"),
   },
+  // M5 story 3: the page's approval mode, as status says it. New scenes go last: a number keeps
+  // its scene, so run.ts compares each with the base's of the same number and name.
+  {
+    name: "核准模式 Manual：狀態面板",
+    relay: online,
+    answers: answers({ status: { ...STATUS, approvalMode: "manual" } }),
+    steps: [...backup, sheet],
+    phone: [sheet],
+  },
+  {
+    name: "核准模式 Auto：輸入列的標示",
+    relay: online,
+    answers: answers({ status: { ...STATUS, approvalMode: "auto" } }),
+    ...both("整理 NAS 備份腳本"),
+  },
+  {
+    name: "核准模式 Auto：狀態面板",
+    relay: online,
+    answers: answers({ status: { ...STATUS, approvalMode: "auto" } }),
+    steps: [...backup, sheet],
+    phone: [sheet],
+  },
 ];

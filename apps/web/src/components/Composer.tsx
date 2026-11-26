@@ -48,7 +48,10 @@ export function Composer(props: {
   setup?: ReactNode;
   /** Whether there is unsent text, each time that changes. */
   onDraft?: (draft: boolean) => void;
-  /** At the toolbar's start: what says the page's approval mode is Auto (M5 story 3). */
+  /**
+   * Above the box, a line of its own: what says the page's approval mode is Auto (M5 story 3).
+   * Not in the toolbar, where at a phone's width it pushed the model's name out.
+   */
   mode?: ReactNode;
 }) {
   const [text, setText] = useState("");
@@ -212,6 +215,7 @@ export function Composer(props: {
           </div>
         </div>
       )}
+      {props.mode === undefined ? null : <div className="composer-mode-line">{props.mode}</div>}
       {/* shadcn's Input Group: the box, the text and the toolbar under it. The prototype's
           classes draw it (styles.css); a box off is drawn as before, not faded. */}
       <InputGroup className="composer-box has-disabled:opacity-100">
@@ -261,7 +265,6 @@ export function Composer(props: {
         />
         <InputGroupAddon align="block-end" className="composer-toolbar">
           <div className="composer-toolbar-left">
-            {props.mode}
             <InputGroupText className="composer-hint desktop-only">
               Enter 送出 · Shift+Enter 換行 · // 跳脫斜線
             </InputGroupText>

@@ -110,6 +110,11 @@ execFileSync("sh", [
   "-c",
   `git -C "${repo}" archive "${args.base}" apps/web | tar -x -C "${join(out, "base-src")}"`,
 ]);
+// A scene the base has not got, by number and name, is new: shot in head only, not compared.
+const { SCENES: BASE } = (await import(join(out, "base-src/apps/web/tools/visual/scenes.ts"))) as {
+  SCENES: { name: string }[];
+};
+const inBase = (s: { n: number; name: string }) => BASE[s.n - 1]?.name === s.name;
 const built: Record<string, string> = { base: join(out, "base-scenes") };
 await buildTree(join(out, "base-src/apps/web"), built.base as string, true);
 built.head = args.control ? (built.base as string) : join(out, "head-scenes");
@@ -142,6 +147,7 @@ for (const [width, options] of Object.entries(WIDTHS)) {
     });
     await context.addInitScript(CSP_LISTENER);
     for (const s of scenes) {
+      if (tree === "base" && !inBase(s)) continue;
       const page = await context.newPage();
       const seen: string[] = [];
       watch(page, seen);
@@ -207,6 +213,8 @@ const table = [
   "",
   `max ${Math.max(0, ...rows.map((r) => r.pct)).toFixed(2)}%; over the threshold: ${over.length}`,
   ...over.map((r) => `- ${r.width}-${r.scene}: .visual/shots/base/ and .visual/shots/head/`),
+  `new scenes, in head only (not compared; see .visual/shots/head/): ${scenes.filter((s) => !inBase(s)).length}`,
+  ...scenes.filter((s) => !inBase(s)).map((s) => `- ${s.n} ${s.name}`),
   `steps not taken, on either side: ${failed.length}`,
   ...listed(failed),
   `CSP violations and page errors new in head: ${fresh.length}`,
