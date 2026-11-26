@@ -15,7 +15,13 @@ import { registeredNames, resolveRegistered, urlVar, type HostRegistry } from ".
 import { hostText, type ScriptMeta } from "./metadata.ts";
 import { recordTrial, type Submission } from "./pending.ts";
 import { redact, secretNeedles, urlNeedles } from "./redact.ts";
-import { runSandboxed, type Network, type SandboxHost, type SandboxResult } from "./sandbox.ts";
+import {
+  runSandboxed,
+  type Network,
+  type SandboxHost,
+  type SandboxJob,
+  type SandboxResult,
+} from "./sandbox.ts";
 import {
   isOldFormat,
   obtainCommand,
@@ -24,7 +30,7 @@ import {
   secretName,
   secretUrlHost,
 } from "./secret.ts";
-import { ensureVenv, type Toolchain } from "./supply.ts";
+import { ensureVenv, type Toolchain, type Venv } from "./supply.ts";
 
 export interface ExecuteOptions {
   readonly args: readonly string[];
@@ -227,26 +233,33 @@ async function execute(
   given: Given,
 ): Promise<SandboxResult> {
   const venv = await ensureVenv(dir, toolchain);
-  const result = await runSandboxed(
-    {
-      python: venv.python,
-      script: join(dir, "script.py"),
-      venv: venv.dir,
-      cwd: dir,
-      args: opts.args,
-      network: net,
-      ...(given.secret === undefined ? {} : { secret: given.secret }),
-      urls: given.urls,
-      ...(opts.outDir === undefined ? {} : { outDir: opts.outDir }),
-      timeoutMs: opts.timeoutMs,
-    },
-    host,
-  );
+  const result = await runSandboxed(sandboxJob(dir, venv, opts, net, given), host);
   if (given.needles.length === 0) return result;
   return {
     ...result,
     stdout: redact(result.stdout, given.needles),
     stderr: redact(result.stderr, given.needles),
+  };
+}
+
+export function sandboxJob(
+  dir: string,
+  venv: Venv,
+  opts: ExecuteOptions,
+  net: Network,
+  given: Given,
+): SandboxJob {
+  return {
+    python: venv.python,
+    script: join(dir, "script.py"),
+    venv: venv.dir,
+    cwd: dir,
+    args: opts.args,
+    network: net,
+    ...(given.secret === undefined ? {} : { secret: given.secret }),
+    urls: given.urls,
+    ...(opts.outDir === undefined ? {} : { outDir: opts.outDir }),
+    timeoutMs: opts.timeoutMs,
   };
 }
 

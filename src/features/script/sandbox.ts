@@ -152,7 +152,7 @@ export async function runSandboxed(job: SandboxJob, host: SandboxHost): Promise<
 }
 
 // On Linux wrapWithSandboxArgv returns process.env unchanged; its own variables are in the command.
-function sandboxEnv(job: SandboxJob): Record<string, string> {
+export function sandboxEnv(job: SandboxJob): Record<string, string> {
   return {
     PATH: "/usr/bin:/bin",
     LANG: "C.UTF-8",

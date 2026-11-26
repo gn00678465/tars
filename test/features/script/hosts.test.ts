@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { parseConfig } from "../../../src/features/agent/config.ts";
-import { prepareRun, trialNetwork } from "../../../src/features/script/execute.ts";
+import { prepareRun, sandboxJob, trialNetwork } from "../../../src/features/script/execute.ts";
 import {
   lookup,
   parseHostUrl,
@@ -17,6 +17,7 @@ import {
   ScriptMetaError,
 } from "../../../src/features/script/metadata.ts";
 import { redact, REDACTED } from "../../../src/features/script/redact.ts";
+import { sandboxEnv } from "../../../src/features/script/sandbox.ts";
 import { fakeSecrets, tempHome } from "../../helpers.ts";
 import { sampleScript } from "./sample.ts";
 
@@ -198,6 +199,23 @@ describe("a run of a host: script", () => {
     expect(out).not.toContain("memos.example.org");
     expect(out).not.toContain(KEY);
     expect(out).toContain(REDACTED);
+  });
+
+  test("every time the address or host name appears, not only the first", async () => {
+    const { given } = await prepareRun(meta(), 60_000, setup());
+    const out = redact(
+      `a ${ADDRESS} b ${ADDRESS} c memos.example.org d memos.example.org`,
+      given.needles,
+    );
+    expect(out).toBe(`a ${REDACTED} b ${REDACTED} c ${REDACTED} d ${REDACTED}`);
+  });
+
+  test("the script's environment holds TARS_URL_<name> and the bare key", async () => {
+    const { net, given } = await prepareRun(meta(), 60_000, setup());
+    const venv = { dir: "/s/venv", python: "/s/venv/bin/python" };
+    const env = sandboxEnv(sandboxJob("/s", venv, { args: [], timeoutMs: 60_000 }, net, given));
+    expect(env.TARS_URL_MEMOS).toBe(ADDRESS);
+    expect(env.TARS_SECRET).toBe(KEY);
   });
 
   test("an unregistered name names the line to add, before the keyring is read", async () => {
