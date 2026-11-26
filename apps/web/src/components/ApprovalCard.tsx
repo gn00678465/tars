@@ -232,9 +232,11 @@ export function ApprovalCard(props: {
           </div>
         </div>
       ) : (
+        // Alone in the dock a card is still to be decided: a decided one is shown only beside
+        // one waiting, so behind the pager (owner, 2026-11-26).
         <div className="approval-origin-bar">
           <div className="approval-origin-text">
-            <span>{resolved === undefined ? "待核准" : "已決定"}（來自其他對話）</span>
+            <span>待核准（來自其他對話）</span>
             <span className="approval-origin-title">{props.origin.title}</span>
             <span className="approval-origin-detail mono">{props.origin.detail}</span>
           </div>
@@ -242,11 +244,6 @@ export function ApprovalCard(props: {
             <Button variant="ghost" className="sg-btn sg-btn-sm" onClick={props.origin.onJump}>
               跳至該對話
             </Button>
-            {props.origin.onDismiss === undefined ? null : (
-              <Button variant="ghost" className="sg-btn sg-btn-sm" onClick={props.origin.onDismiss}>
-                關閉
-              </Button>
-            )}
           </div>
         </div>
       )}

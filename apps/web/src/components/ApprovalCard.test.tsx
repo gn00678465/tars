@@ -705,22 +705,48 @@ test("P4: the buttons are Base UI's (data-slot), drawn by the prototype's classe
         title: "別的對話",
         detail: "c-1",
         onJump: () => jump.push("jump"),
-        onDismiss: () => jump.push("close"),
       }}
     />,
   );
   const all = [...root.querySelectorAll<HTMLButtonElement>("button:not(.approval-details-toggle)")];
   expect(all.map((b) => [b.textContent, b.dataset["slot"], b.type])).toEqual([
     ["跳至該對話", "button", "button"],
-    ["關閉", "button", "button"],
     [DENY, "button", "button"],
     [APPROVE, "button", "button"],
   ]);
   for (const b of all) expect(b.className).toMatch(/(^| )sg-btn( |$)/);
   expect(root.querySelector("[style], style")).toBeNull();
   await act(async () => button(root, "跳至該對話").click());
-  await act(async () => button(root, "關閉").click());
-  expect(jump).toEqual(["jump", "close"]);
+  expect(jump).toEqual(["jump"]);
+});
+
+test("behind the pager, a decided card's bar: × (關閉) left of 跳至該對話, Base UI's, no style", async () => {
+  const jump: string[] = [];
+  const { root } = await render(
+    <ApprovalCard
+      card={card({ resolved: { state: "approved", here: true } })}
+      localNow={undefined}
+      onDecide={() => undefined}
+      origin={{
+        title: "別的對話",
+        detail: "c-1",
+        paged: true,
+        onJump: () => jump.push("jump"),
+        onDismiss: () => jump.push("close"),
+      }}
+    />,
+  );
+  const bar = [...root.querySelectorAll<HTMLButtonElement>(".approval-origin-bar button")];
+  expect(
+    bar.map((b) => [b.getAttribute("aria-label") ?? b.textContent, b.dataset["slot"]]),
+  ).toEqual([
+    ["關閉", "button"],
+    ["跳至該對話", "button"],
+  ]);
+  for (const b of bar) expect(b.className).toMatch(/(^| )sg-btn( |$)/);
+  expect(root.querySelector("[style], style")).toBeNull();
+  for (const b of bar) await act(async () => b.click());
+  expect(jump).toEqual(["close", "jump"]);
 });
 
 test("P4: after a drop with approve chosen, deny is off to every press; approve still goes", async () => {
