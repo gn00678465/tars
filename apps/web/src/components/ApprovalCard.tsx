@@ -252,6 +252,9 @@ export function ApprovalCard(props: {
         </span>
         <div className="approval-head-title">
           <span className="sr-only">{`${action}：`}</span>
+          {/* Whose words the title is: the script's, fixed when it went in. A summary that reads
+              like a verdict (低風險、只讀) is then not taken for the card's own badge. */}
+          {a.summary.trim() === "" ? null : <span className="approval-title-label">腳本說明</span>}
           <span className="approval-title">{title}</span>
           <span className="approval-subtitle mono">{`${a.script} @ ${a.version}`}</span>
         </div>

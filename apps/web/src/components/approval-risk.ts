@@ -8,14 +8,21 @@ export const RISK_TEXT: Record<Risk, string> = {
   high: "高風險",
 };
 
+const LABEL = "[a-z0-9](?:[a-z0-9-]*[a-z0-9])?";
+/** One fixed host: a lowercase name or IPv4 address, a port if any. No wildcard of any kind. */
+const FIXED_HOST = new RegExp(`^(?:${LABEL}\\.)*${LABEL}(?::\\d{1,5})?$`);
+
 /**
  * The card's risk badge from what the script declared when it went in, never from the model:
- * the highest that applies. Writing outside, a secret (it may spend money) or any host (*) is
- * high; writing here is medium; reading only is low. An effect this page does not know is high,
- * so a newer local end's label is never understated.
+ * the highest that applies. Writing outside, a secret (it may spend money) or a host that is not
+ * one fixed host is high; writing here is medium; reading only is low. A wildcard anywhere
+ * (`*`, `*.example.com`, `*.com`) reaches anyone's host, as the local end treats it (tars-tool's
+ * free rule); `secret:url` and any form this page does not know are high too, as an unknown
+ * effect is, so a newer local end's words are never understated.
  */
 export function riskOf(a: Pick<WireApproval, "effects" | "secret" | "domains">): Risk {
-  if (a.effects === "external-write" || a.secret !== null || a.domains.includes("*")) return "high";
+  const open = a.domains.some((d) => !FIXED_HOST.test(d));
+  if (a.effects === "external-write" || a.secret !== null || open) return "high";
   if (a.effects === "local-write") return "medium";
   if (a.effects === "read-only") return "low";
   return "high";

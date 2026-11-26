@@ -1088,6 +1088,12 @@ button:disabled:not(:where([data-slot])) {
   gap: 2px;
 }
 
+.approval-title-label {
+  font-size: 12px;
+  line-height: 1.3;
+  color: var(--subtle-foreground);
+}
+
 .approval-title {
   font-size: 14.5px;
   font-weight: 600;

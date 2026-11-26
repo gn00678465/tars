@@ -34,6 +34,8 @@ test("the nine fields, as text: the title is the purpose, the summary and argv s
     <ApprovalCard card={card()} localNow={1_800_000_000_000} onDecide={() => undefined} />,
   );
   expect(root.querySelector(".approval-title")?.textContent).toBe("推播一則通知");
+  // The title is the script's words, said so beside it.
+  expect(root.querySelector(".approval-title-label")?.textContent).toBe("腳本說明");
   expect(root.querySelector(".approval-subtitle")?.textContent).toBe("push @ v1");
   expect(root.querySelector(".approval-head-title")?.textContent).toContain("執行腳本");
   const labels = [...root.querySelectorAll("dt")].map((d) => d.textContent);
@@ -164,6 +166,7 @@ test("M5 story 4: no summary, no purpose line; nothing is made up", async () => 
   expect(root.querySelector(".approval-purpose")).toBeNull();
   expect(root.textContent).not.toContain("目的");
   expect(root.querySelector(".approval-title")?.textContent).toBe("執行腳本 push");
+  expect(root.querySelector(".approval-title-label")).toBeNull();
   expect(args(root)).toEqual(['"--text"', '"<script>alert(1)</script>"']);
 });
 
