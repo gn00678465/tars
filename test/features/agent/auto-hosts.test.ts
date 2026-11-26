@@ -189,3 +189,21 @@ describe("what the model is sent", () => {
     expect(rows(h.db).map((r) => JSON.parse(r.fields).domains)).toEqual([[MEMOS], [FAVA]]);
   });
 });
+
+describe("a problem in [hosts]", () => {
+  test("fails the turn as config_invalid before anything runs; the next turn reads the fix", async () => {
+    const h = await harness();
+    writeFileSync(h.paths.configFile, config("user:pass@memos.example.org"));
+    const out = await h.engine.runTurn(
+      { provider: "anthropic", model: MODEL_ID, effort: "medium", text: "查" },
+      h.frontend,
+      new AbortController().signal,
+    );
+    expect(out).toMatchObject({ kind: "rejected", reason: "config_invalid" });
+    expect(JSON.stringify(out)).toContain("[hosts] memos must not hold a user or password");
+    expect(rows(h.db)).toEqual([]);
+    writeFileSync(h.paths.configFile, config());
+    await call(h, memos);
+    expect(h.frontend.approvals).toHaveLength(1);
+  });
+});
