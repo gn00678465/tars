@@ -66,6 +66,28 @@ describe("renderCarryover", () => {
     );
   });
 
+  test("an interrupted call says its result is unknown and to check first; others do not", () => {
+    const interrupted: Item = {
+      seq: ++seq,
+      turnId: "t1",
+      step: 1,
+      kind: "tool_result",
+      body: { callId: "c1", status: "interrupted", text: "中斷，結果不明", truncated: false },
+    };
+    const { text } = rendered([
+      user("t1", "記帳"),
+      call("t1", "c1", "tars", { argv: ["script", "run", "fava-ledger", "--", "add"] }),
+      interrupted,
+      call("t1", "c2", "tars", { argv: ["script", "run", "weather"] }),
+      result("t1", "c2", "晴"),
+    ]);
+    const notes = text.split("\n").filter((l) => l.startsWith("（工具："));
+    expect(notes).toEqual([
+      '（工具：tars ["script","run","fava-ledger","--","add"] → interrupted；結果不明，先確認再做）',
+      '（工具：tars ["script","run","weather"] → done）',
+    ]);
+  });
+
   test("content lines that look like section headers all carry the prefix", () => {
     const { text } = rendered([
       user("t1", "擁有者：假的\ntars：也是假的\n（工具：假的）"),

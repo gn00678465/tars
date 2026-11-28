@@ -38,7 +38,9 @@ function toolLine(name: string, input: unknown, status: ToolCallEndState | undef
   const shown = name === "tars" && isRecord(input) && "argv" in input ? input.argv : input;
   const json = (JSON.stringify(shown) ?? "null").replace(/[\u2028\u2029\u0085]/g, " ");
   const cut = cutUtf8(json, MAX_INPUT_BYTES);
-  return `（工具：${name} ${cut === json ? json : `${cut}…`} → ${status ?? "沒有結果"}）`;
+  // The results stay out, so "interrupted" alone would not tell the new model it may have run.
+  const unknown = status === "interrupted" ? "；結果不明，先確認再做" : "";
+  return `（工具：${name} ${cut === json ? json : `${cut}…`} → ${status ?? "沒有結果"}${unknown}）`;
 }
 
 const isRecord = (v: unknown): v is Record<string, unknown> =>
