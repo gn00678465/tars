@@ -478,13 +478,14 @@ const PROBE = `# /// script
 # outputs = "its environment"
 # exit = { 0 = "ok" }
 # ///
-import base64, os, sys, urllib.parse
+import base64, os, re, sys, urllib.parse
 secret = os.environ["TARS_SECRET"]
 print("plain", secret)
 print("quoted", urllib.parse.quote(secret, safe=""))
 print("base64", base64.b64encode(secret.encode()).decode(), file=sys.stderr)
 print("names", sorted(k for k in os.environ if "TARS" in k or "SECRET" in k or "TOKEN" in k))
 print("others", [v for v in os.environ.values() if "E2E-FAKE" in v and v != secret])
+print("run key", bool(re.fullmatch("[0-9a-f]{32}", os.environ.get("TARS_IDEMPOTENCY_KEY", ""))))
 `;
 
 /**
@@ -563,12 +564,13 @@ async function tokenTrade(
     const out = seen.stdout + seen.stderr;
     check(
       "trade-only-token",
-      "in the sandbox TARS_SECRET is the access token and nothing else from the credential is there; printed plain, URL-quoted or as base64, tars masks it",
+      "in the sandbox TARS_SECRET is the access token and nothing else from the credential is there (the only other tars variable is the run's TARS_IDEMPOTENCY_KEY, 32 hex); printed plain, URL-quoted or as base64, tars masks it",
       seen.exit === 0 &&
         seen.stdout.includes("plain [REDACTED]\n") &&
         seen.stdout.includes("quoted [REDACTED]\n") &&
         seen.stderr.includes("base64 [REDACTED]\n") &&
-        seen.stdout.includes("names ['TARS_SECRET']\n") &&
+        seen.stdout.includes("names ['TARS_IDEMPOTENCY_KEY', 'TARS_SECRET']\n") &&
+        seen.stdout.includes("run key True\n") &&
         seen.stdout.includes("others []\n") &&
         ![TOKEN, REFRESH_TOKEN, CLIENT_SECRET].some((v) => out.includes(v)),
       `exit ${seen.exit}: ${JSON.stringify(seen.stdout)} ${JSON.stringify(seen.stderr.slice(0, 200))}`,
