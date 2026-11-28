@@ -1,8 +1,8 @@
 import type { WireModel } from "@tars/protocol";
-import { type RefObject, Suspense, useState } from "react";
+import { type RefObject, useState } from "react";
 import { reasonText } from "../reasons.ts";
 import { Panel } from "./Panel.tsx";
-import { type EffortControl, EffortSlider } from "./RunSetup.tsx";
+import { type EffortControl, useMenus } from "./RunSetup.tsx";
 import { providerName } from "./StatusBar.tsx";
 
 export interface Spend {
@@ -63,6 +63,7 @@ export function ModelSheet(props: {
    */
   effort?: { readonly control: EffortControl; readonly label: string };
 }) {
+  const menus = useMenus();
   const usable = (m: WireModel) =>
     m.unusable === undefined &&
     !same(m, props.from?.model) &&
@@ -156,10 +157,10 @@ export function ModelSheet(props: {
           </div>
         ))
       )}
-      {props.effort === undefined || props.effort.control.levels.length === 0 ? null : (
-        <Suspense fallback={null}>
-          <EffortSlider effort={props.effort.control} title={`推理強度（${props.effort.label}）`} />
-        </Suspense>
+      {props.effort === undefined ||
+      props.effort.control.levels.length === 0 ||
+      menus === undefined ? null : (
+        <menus.default effort={props.effort.control} title={`推理強度（${props.effort.label}）`} />
       )}
       {fork && chosen?.window !== undefined ? (
         <div className="task-notice warn">

@@ -41,7 +41,8 @@ export default function EffortSlider(props: {
   focus?: boolean;
 }) {
   const { focus, thumb } = props;
-  // Drawn after the card opened (it comes by import()), so Base UI's first focus missed it.
+  // Drawn after the card opened when it was opened before its chunk came (useMenus): Base UI's
+  // first focus missed it then.
   useEffect(() => {
     if (focus === true) thumb?.current?.focus();
   }, [focus, thumb]);
@@ -245,8 +246,8 @@ export const MODES: readonly { mode: ApprovalMode; name: string; rule: string }[
 /** The desktop's mode menu: each mode with its rule, the one on checked. */
 export function ModeItems(props: { mode: ModeControl }) {
   const a = props.mode;
-  // Drawn after the menu opened (it comes by import()): the focus goes to the mode in use, as
-  // toChecked (RunSetup) does when the items were there first.
+  // Drawn after the menu opened when it was opened before its chunk came (useMenus): the focus
+  // goes to the mode in use, as toChecked (RunSetup) does when the items were there first.
   const group = useRef<HTMLDivElement>(null);
   useEffect(() => {
     const menu = group.current?.closest<HTMLElement>("[role=menu]");

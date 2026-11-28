@@ -1,12 +1,4 @@
-import {
-  Suspense,
-  useCallback,
-  useEffect,
-  useLayoutEffect,
-  useReducer,
-  useRef,
-  useState,
-} from "react";
+import { useCallback, useEffect, useLayoutEffect, useReducer, useRef, useState } from "react";
 import { ApprovalCard, announceText } from "./components/ApprovalCard.tsx";
 import { ArchiveToast } from "./components/ArchiveToast.tsx";
 import { Composer } from "./components/Composer.tsx";
@@ -29,12 +21,11 @@ import { PinnedDock } from "./components/PinnedDock.tsx";
 import {
   clampEffort,
   type EffortControl,
-  EffortSheet,
   type ModeControl,
-  ModeSheet,
   effortName,
   effortNote,
   RunSetup,
+  useMenus,
 } from "./components/RunSetup.tsx";
 import { HiddenLine, Older, Thread } from "./components/Thread.tsx";
 import { SourceOverlay } from "./components/wiki/SourceOverlay.tsx";
@@ -263,6 +254,7 @@ export function App({ socket, now }: { socket: Socket; now: () => number }) {
   const [modelOpen, setModelOpen] = useState(false);
   const [forkPick, setForkPick] = useState<ModelRef | undefined>(undefined);
   const [effortOpen, setEffortOpen] = useState(false);
+  const menus = useMenus();
   const [modeOpen, setModeOpen] = useState(false);
   const [toast, setToast] = useState(0);
   useEffect(() => {
@@ -1138,13 +1130,13 @@ export function App({ socket, now }: { socket: Socket; now: () => number }) {
             }}
           />
         ) : null}
-        {/* Fetched once the page is up (RunSetup): out of the first load, there when opened. */}
-        <Suspense fallback={null}>
-          {phone && mode !== undefined && modeOpen ? <ModeSheet mode={mode} /> : null}
-          {phone && effort !== undefined && effortOpen && levels.length > 0 ? (
-            <EffortSheet effort={effort} modelLabel={target?.label ?? nextLabel} />
-          ) : null}
-        </Suspense>
+        {/* Fetched once the page is up (useMenus): out of the first load, there when opened. */}
+        {phone && menus !== undefined && mode !== undefined && modeOpen ? (
+          <menus.ModeSheet mode={mode} />
+        ) : null}
+        {phone && menus !== undefined && effort !== undefined && effortOpen && levels.length > 0 ? (
+          <menus.EffortSheet effort={effort} modelLabel={target?.label ?? nextLabel} />
+        ) : null}
         {!modelSheet || models === undefined ? null : (
           <ModelSheet
             models={models}

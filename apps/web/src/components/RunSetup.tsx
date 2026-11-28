@@ -1,5 +1,5 @@
 import type { WireModel } from "@tars/protocol";
-import { type FocusEvent, lazy, type Ref, Suspense, useEffect, useRef } from "react";
+import { type FocusEvent, type Ref, useEffect, useRef, useState } from "react";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -111,17 +111,24 @@ export interface ModeControl {
 
 const modeName = (m: ApprovalMode) => (m === "auto" ? "Auto" : "Manual");
 
+type Menus = typeof import("./RunSetupMenus.tsx");
+let menus: Menus | undefined;
+const loadMenus = () => import("./RunSetupMenus.tsx").then((x) => (menus = x));
+
 /**
- * The slider, with Base UI's: only an open card or sheet draws it, so it is not in the first
- * load (bundle.test.ts); fetched once the page is up, so it is there when one opens.
+ * The slider and the menus, with Base UI's: only an open card or sheet draws them, so they are not
+ * in the first load (bundle.test.ts); fetched once the page is up, so they are there when one
+ * opens. Drawn from the module itself, not by React.lazy: a lazy part suspends on its first drawing
+ * even with its chunk in, and React shows what a Suspense boundary held back no sooner than 300 ms
+ * after the fallback, so a card's first opening showed it empty, then grown and out of place.
  */
-const loadSlider = () => import("./RunSetupMenus.tsx");
-export const EffortSlider = lazy(loadSlider);
-/** The phone's mode and effort sheets, and the desktop card's model list, by the same token. */
-export const ModeSheet = lazy(() => loadSlider().then((x) => ({ default: x.ModeSheet })));
-export const EffortSheet = lazy(() => loadSlider().then((x) => ({ default: x.EffortSheet })));
-const ModeItems = lazy(() => loadSlider().then((x) => ({ default: x.ModeItems })));
-const ModelList = lazy(() => loadSlider().then((x) => ({ default: x.ModelList })));
+export function useMenus(): Menus | undefined {
+  const [m, setM] = useState(menus);
+  useEffect(() => {
+    if (m === undefined) void loadMenus().then(setM);
+  }, [m]);
+  return m;
+}
 
 /** The effort the button and the slider say: none for a model that takes no level. */
 const shownEffort = (e: EffortControl | undefined) =>
@@ -168,9 +175,7 @@ export function RunSetup(props: {
   const m = props.model;
   const e = props.effort;
   const a = props.mode;
-  useEffect(() => {
-    void loadSlider();
-  }, []);
+  const menus = useMenus();
   const chosen = useRef<HTMLButtonElement>(null);
   const thumb = useRef<HTMLInputElement>(null);
   const level = shownEffort(e);
@@ -262,14 +267,12 @@ export function RunSetup(props: {
                 aria-label="選擇模型與推理強度"
                 initialFocus={() => (fromEffort ? thumb.current : chosen.current) ?? true}
               >
-                <Suspense fallback={null}>
-                  <ModelList model={m} chosen={chosen} focus={!fromEffort} />
-                </Suspense>
+                {menus === undefined ? null : (
+                  <menus.ModelList model={m} chosen={chosen} focus={!fromEffort} />
+                )}
                 <p className="model-menu-note">{m.note}</p>
-                {!slider || e === undefined ? null : (
-                  <Suspense fallback={null}>
-                    <EffortSlider effort={e} thumb={thumb} focus={fromEffort} />
-                  </Suspense>
+                {!slider || e === undefined || menus === undefined ? null : (
+                  <menus.default effort={e} thumb={thumb} focus={fromEffort} />
                 )}
                 {/* Base UI keeps the focus in a popover only with a close part; it shows when
                     the keyboard reaches it, after the slider. */}
@@ -299,9 +302,7 @@ export function RunSetup(props: {
                   aria-label={MODE_TITLE}
                   onFocus={toChecked}
                 >
-                  <Suspense fallback={null}>
-                    <ModeItems mode={a} />
-                  </Suspense>
+                  {menus === undefined ? null : <menus.ModeItems mode={a} />}
                 </DropdownMenuContent>
               </DropdownMenu>
             )}
