@@ -49,6 +49,8 @@ async function harness(): Promise<EngineHarness> {
     ["push", "external-write", undefined, '["api.example.com"]'],
     ["note", "local-write", undefined, '["api.example.com"]'],
     ["ledger", "external-write", "ledger", '["api.example.com"]'],
+    // Read-only with a key: a card, so a key worth keeping, if it wrote.
+    ["reader", "read-only", "ledger", '["api.example.com"]'],
     // One exact host and read-only: no card at all.
     ["weather", "read-only", undefined, '["api.example.com"]'],
   ] as const)
@@ -193,6 +195,34 @@ describe("the run's key (G1)", () => {
     await call(h, run("push"), 0, convId);
     const [a, b] = keys();
     expect(b).not.toBe(a);
+  });
+});
+
+// M5 D4: only a script that writes outside may have written before it stopped.
+describe("an unknown end is only an external-write run's (D4)", () => {
+  test.each([
+    ["local-write", "note", "add"],
+    ["read-only with a card (a key)", "reader", "query"],
+    ["read-only with no card", "weather", "query"],
+  ])(
+    "%s: a timeout is failed, said as before, and the next run gets its own key",
+    async (_what, name, sub) => {
+      const h = await harness();
+      const first = await call(h, run(name, sub), 124);
+      expect(first.result?.status).toBe("failed");
+      expect(first.result?.text).toStartWith("exit 124\n");
+      await call(h, run(name, sub), 0, first.convId);
+      const [a, b] = keys();
+      expect(b).not.toBe(a);
+      expect(cards(h).some((c) => c?.startsWith(REUSED_NOTE))).toBe(false);
+    },
+  );
+
+  test("an external-write run killed by a signal is unknown", async () => {
+    const h = await harness();
+    const r = await call(h, run("push"), 137);
+    expect(r.result?.status).toBe("interrupted");
+    expect(r.result?.text).toStartWith("結果不明：執行被訊號 9 結束");
   });
 });
 
