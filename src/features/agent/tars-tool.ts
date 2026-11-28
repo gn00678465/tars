@@ -403,10 +403,11 @@ export async function runSelf(
 }
 
 /**
- * M5 G4: a run tars stopped, on its timeout (124) or by a signal (128+n), may have done its write
- * before it stopped; the model hears that it is unknown, and a later run of the same action
- * reuses the key (idempotency.ts). A script's own codes are 0 to 123. Exit 1 stays failed, a
- * network error included: it cannot be told from any other.
+ * M5 G4: an external-write run tars stopped, on its timeout (124) or by a signal (128+n), may
+ * have done its write before it stopped; the model hears that it is unknown, and a later run of
+ * the same action reuses the key (idempotency.ts). Anything else that stops so wrote nothing
+ * outside and stays failed. A script's own codes are 0 to 123. Exit 1 stays failed, a network
+ * error included: it cannot be told from any other.
  */
 function unknownEnd(exit: number): string | undefined {
   if (exit === EXIT_TIMEOUT) return "逾時";
@@ -414,8 +415,8 @@ function unknownEnd(exit: number): string | undefined {
   return undefined;
 }
 
-export function toolText(result: SandboxResult): ToolOutcome {
-  const why = unknownEnd(result.exit);
+export function toolText(result: SandboxResult, writesOutside: boolean): ToolOutcome {
+  const why = writesOutside ? unknownEnd(result.exit) : undefined;
   const head =
     why === undefined
       ? ""

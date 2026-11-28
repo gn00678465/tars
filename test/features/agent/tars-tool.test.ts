@@ -450,22 +450,22 @@ describe("childEnv", () => {
 
 describe("toolText", () => {
   test("exit 0 is done, anything else failed; stdout and stderr are both shown", () => {
-    const ok = toolText({ exit: 0, stdout: "out\n", stderr: "", truncated: false, ms: 1 });
+    const ok = toolText({ exit: 0, stdout: "out\n", stderr: "", truncated: false, ms: 1 }, true);
     expect(ok).toEqual({
       status: "done",
       text: "exit 0\n--- stdout ---\nout\n\n--- stderr ---\n",
       truncated: false,
       exit: 0,
     });
-    const bad = toolText({ exit: 2, stdout: "", stderr: "boom", truncated: true, ms: 1 });
+    const bad = toolText({ exit: 2, stdout: "", stderr: "boom", truncated: true, ms: 1 }, true);
     expect(bad.status).toBe("failed");
     expect(bad.truncated).toBe(true);
     expect(bad.text).toContain("boom");
   });
 
-  const at = (exit: number) =>
-    toolText({ exit, stdout: "o", stderr: "e", truncated: false, ms: 1 });
-  // M5 G4: tars's own stops may come after the write; the script's codes are 0 to 123.
+  const at = (exit: number, writesOutside = true) =>
+    toolText({ exit, stdout: "o", stderr: "e", truncated: false, ms: 1 }, writesOutside);
+  // M5 G4: tars's own stops may come after an external write; the script's codes are 0 to 123.
   test.each([
     [124, "逾時"],
     [129, "被訊號 1 結束"],
@@ -486,6 +486,16 @@ describe("toolText", () => {
       const r = at(exit);
       expect(r.status).toBe("failed");
       expect(r.text).toStartWith(`exit ${exit}\n`);
+    },
+  );
+
+  // M5 D4: wiki, list, a read-only or local-write script wrote nothing outside.
+  test.each([124, 137])(
+    "exit %d of anything but an external-write run stays failed, as before",
+    (exit) => {
+      const r = at(exit, false);
+      expect(r.status).toBe("failed");
+      expect(r.text).toBe(`exit ${exit}\n--- stdout ---\no\n--- stderr ---\ne`);
     },
   );
 });

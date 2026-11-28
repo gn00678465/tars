@@ -58,9 +58,13 @@ export interface Frontend {
   /** Where an answer from askApproval came from; recorded as the approval's decided_via. */
   readonly via: "tty" | "remote";
   emit(event: FrontendEvent): void;
-  /** Shows the approval card and waits for the answer; "cancelled" when the signal fires. */
+  /**
+   * Shows the approval card and waits for the answer; "cancelled" when the signal fires.
+   * "unanswered": there was no one to show it to (tars chat with no terminal); recorded as denied,
+   * but not as the owner's no, which a reused key's card counts on (idempotency.ts).
+   */
   askApproval(
     approval: ApprovalRecord,
     signal: AbortSignal,
-  ): Promise<"approved" | "denied" | "cancelled">;
+  ): Promise<"approved" | "denied" | "cancelled" | "unanswered">;
 }

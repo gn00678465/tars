@@ -23,3 +23,16 @@ test.each([
 ])("%p is not taken", (value) => {
   expect(key(value)).toBeUndefined();
 });
+
+// M5 D6: a run from the terminal, with no key from tars chat, gets one of its own each time.
+test("two runs given no key get two different keys", async () => {
+  const { sandboxJob } = await import("../../../src/features/script/execute.ts");
+  const venv = { dir: "/s/venv", python: "/s/venv/bin/python" };
+  const job = () =>
+    sandboxJob("/s", venv, { args: [], timeoutMs: 1 }, { kind: "none" }, { urls: {}, needles: [] })
+      .key;
+  const [a, b] = [job(), job()];
+  expect(a).toMatch(/^[0-9a-f]{32}$/);
+  expect(b).toMatch(/^[0-9a-f]{32}$/);
+  expect(b).not.toBe(a);
+});

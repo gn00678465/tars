@@ -259,7 +259,10 @@ describe("openDb", () => {
       plus(sqlOf(before.master, "approvals"), "auto_basis TEXT"),
     );
     expect(sqlOf(after, "tool_calls")).toBe(
-      plus(plus(sqlOf(before.master, "tool_calls"), "idempotency_key TEXT"), "action_hash TEXT"),
+      plus(
+        plus(plus(sqlOf(before.master, "tool_calls"), "idempotency_key TEXT"), "action_hash TEXT"),
+        "key_reuse TEXT CHECK (key_reuse IN ('reused', 'refused'))",
+      ),
     );
     expect(after.find((m) => m.name === "turns_request_id")?.type).toBe("index");
     expect(after.find((m) => m.name === "tool_calls_action")?.type).toBe("index");
@@ -317,7 +320,12 @@ describe("openDb", () => {
     v8.close();
     const db = await openDb(paths);
     expect(db.query("SELECT * FROM tool_calls").all()).toEqual(
-      before.map((r) => ({ ...(r as object), idempotency_key: null, action_hash: null })),
+      before.map((r) => ({
+        ...(r as object),
+        idempotency_key: null,
+        action_hash: null,
+        key_reuse: null,
+      })),
     );
     db.close();
   });

@@ -63,7 +63,7 @@ import {
 } from "./request.ts";
 import * as store from "./store.ts";
 import { classify, REFUSAL_TEXT, runSelf, toolText, type Classified } from "./tars-tool.ts";
-import { reusedFields, runKey } from "./idempotency.ts";
+import { refuseReuse, reusedFields, runKey } from "./idempotency.ts";
 import { runTool, type ToolOutcome } from "./tools.ts";
 import { uiShow } from "./ui-form.ts";
 import {
@@ -836,6 +836,9 @@ export function createEngine(deps: EngineDeps) {
             db,
             { id: call.body.callId, convId: t.convId },
             first.kind === "approve" ? first.fields : undefined,
+            // M5 D3: a subcommand the owner listed as read-only reads again with a key of its own.
+            first.kind === "approve" &&
+              approvals.listedBasis(first.fields, t.s.autoSubcommands) === undefined,
           )
         : undefined;
     if (first.kind === "approve") {
@@ -930,10 +933,10 @@ export function createEngine(deps: EngineDeps) {
     // The approval and the tool call end in one transaction, and the call takes the state the
     // compare-and-set left the approval in: an answer given after expiry is an expiry.
     const state = db.transaction(() => {
-      if (answer === "approved" || answer === "denied")
+      if (answer === "approved" || answer === "denied" || answer === "unanswered")
         approvals.decide(db, {
           id: record.id,
-          decision: answer,
+          decision: answer === "unanswered" ? "denied" : answer,
           hash: record.hash,
           via: t.frontend.via,
           now: at,
@@ -942,6 +945,8 @@ export function createEngine(deps: EngineDeps) {
       if (approvals.stateOf(db, record.id) === "pending") approvals.expire(db, record.id);
       // The expire above leaves nothing pending.
       const settled = approvals.stateOf(db, record.id) as Exclude<ApprovalState, "pending">;
+      // M5 D1: the owner's own no to a reused key's card ends the reuse; an expiry does not.
+      if (reused && settled === "denied" && answer === "denied") refuseReuse(db, call.body.callId);
       if (settled === "approved") store.setToolCallState(db, call.body.callId, "approved");
       else ended(t, call, settled, TEXT[settled]);
       return settled;
@@ -985,7 +990,12 @@ export function createEngine(deps: EngineDeps) {
       ended(t, call, "interrupted", TEXT.interrupted);
       return { end: { state: "aborted" } };
     }
-    finish(t, call, toolText(result));
+    // M5 D4: only a script that writes outside may have done its write before it stopped.
+    finish(
+      t,
+      call,
+      toolText(result, c.kind === "approve" && c.fields.effects === "external-write"),
+    );
     return undefined;
   }
 

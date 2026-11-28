@@ -34,7 +34,7 @@ export const MODEL_ENTRY: ModelEntry = {
   lastSeen: "2026-11-19",
 };
 
-export type Answer = "approved" | "denied" | "cancelled";
+export type Answer = "approved" | "denied" | "cancelled" | "unanswered";
 
 export interface RecordingFrontend extends Frontend {
   readonly events: FrontendEvent[];

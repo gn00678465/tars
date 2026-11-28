@@ -7,7 +7,7 @@ import { join } from "node:path";
 import * as approvals from "../../../src/features/agent/approvals.ts";
 import { CONFIG_TEMPLATE } from "../../../src/features/agent/config.ts";
 import type { TurnOutcome } from "../../../src/features/agent/engine.ts";
-import { REUSED_NOTE } from "../../../src/features/agent/idempotency.ts";
+import { REFUSE_NOTE, REUSED_NOTE } from "../../../src/features/agent/idempotency.ts";
 import { readItems } from "../../../src/features/agent/store.ts";
 import { tarsCall, text } from "../../fakes/anthropic.ts";
 import { TEST_NOW, tempHome } from "../../helpers.ts";
@@ -107,6 +107,12 @@ const run = (name: string, sub = "add", what = "午餐") => [
   what,
 ];
 const cards = (h: EngineHarness) => h.frontend.approvals.map((a) => a.fields.actionText);
+const HEAD = `${REUSED_NOTE}；${REFUSE_NOTE}。`;
+/** A crash after the run started, as reconcile leaves it: the last call is interrupted. */
+const crashed = (h: EngineHarness) =>
+  h.db.run(
+    "UPDATE tool_calls SET state = 'interrupted' WHERE rowid = (SELECT MAX(rowid) FROM tool_calls)",
+  );
 
 describe("the run's key (G1)", () => {
   test("each run gets a key of its own, 32 hex, and the child gets it", async () => {
@@ -131,7 +137,7 @@ describe("the run's key (G1)", () => {
     await call(h, run("push"), 0, first.convId);
     const [a, b] = keys();
     expect(b).toBe(a);
-    expect(cards(h)).toEqual(["新增 「午餐」", `${REUSED_NOTE}。本次：新增 「午餐」`]);
+    expect(cards(h)).toEqual(["新增 「午餐」", `${HEAD}本次：新增 「午餐」`]);
   });
 
   test("after a signal (128+9) too; after the done that follows, a key of its own again", async () => {
@@ -195,29 +201,39 @@ describe("a reused key always asks (G3b)", () => {
     const h = await harness();
     approvals.setMode(h.db, "auto", TEST_NOW);
     const { convId } = await call(h, run("note"), 0);
-    // The same action again: Auto runs it on the owner's first approval.
-    await call(h, run("note"), 124, convId);
+    // The same action again: Auto runs it on the owner's first approval; then a crash cuts it off.
+    await call(h, run("note"), 0, convId);
     expect(h.frontend.approvals).toHaveLength(1);
+    crashed(h);
     await call(h, run("note"), 0, convId);
     expect(h.frontend.approvals).toHaveLength(2);
-    expect(cards(h)[1]).toBe(`${REUSED_NOTE}。腳本說明：做一件事`);
+    expect(cards(h)[1]).toBe(`${HEAD}腳本說明：做一件事`);
     const [, second, third] = keys();
     expect(third).toBe(second);
   });
 
-  test("nor does the owner's list of read-only subcommands", async () => {
+  // M5 D3: the owner checked that a listed subcommand only reads; reading again needs no old key.
+  test("a subcommand on the owner's read-only list reuses nothing: Auto lets it run as listed", async () => {
     const h = await harness();
     approvals.setMode(h.db, "auto", TEST_NOW);
     const { convId } = await call(h, run("ledger", "query"), 124);
+    await call(h, run("ledger", "query"), 0, convId);
     expect(h.frontend.approvals).toHaveLength(0);
-    await call(h, run("ledger", "query"), 0, convId);
-    expect(h.frontend.approvals).toHaveLength(1);
-    expect(cards(h)[0]).toStartWith(REUSED_NOTE);
-    await call(h, run("ledger", "query"), 0, convId);
-    expect(h.frontend.approvals).toHaveLength(1);
+    const [a, b] = keys();
+    expect(b).not.toBe(a);
   });
 
-  test("a denied reuse runs nothing, and the next run still reuses the key", async () => {
+  test("in Manual too: the card asks as ever, with no reuse line and a key of its own", async () => {
+    const h = await harness();
+    const { convId } = await call(h, run("ledger", "query"), 124);
+    await call(h, run("ledger", "query"), 0, convId);
+    expect(cards(h).some((c) => c?.startsWith(REUSED_NOTE))).toBe(false);
+    const [a, b] = keys();
+    expect(b).not.toBe(a);
+  });
+
+  // M5 D1: a no is the owner saying they know how the unknown run ended.
+  test("the owner's no to a reused key's card ends the reuse: the next run gets its own key and an ordinary card", async () => {
     const h = await harness();
     const { convId } = await call(h, run("push"), 124);
     h.frontend.answer = async () => "denied";
@@ -225,6 +241,50 @@ describe("a reused key always asks (G3b)", () => {
     h.frontend.answer = async () => "approved";
     await call(h, run("push"), 0, convId);
     const [a, b] = keys();
+    expect(b).not.toBe(a);
+    expect(cards(h)).toEqual(["新增 「午餐」", `${HEAD}本次：新增 「午餐」`, "新增 「午餐」"]);
+  });
+
+  test("an unknown end after that starts a reuse of its own key", async () => {
+    const h = await harness();
+    const { convId } = await call(h, run("push"), 124);
+    h.frontend.answer = async () => "denied";
+    await call(h, run("push"), 0, convId);
+    h.frontend.answer = async () => "approved";
+    await call(h, run("push"), 137, convId);
+    await call(h, run("push"), 0, convId);
+    const [a, b, c] = keys();
+    expect(b).not.toBe(a);
+    expect(c).toBe(b);
+  });
+
+  test.each([
+    ["an expiry", "cancelled"],
+    ["no terminal to ask on (recorded as denied, not the owner's no)", "unanswered"],
+  ] as const)("%s ends nothing: the next run still reuses the key", async (_what, answer) => {
+    const h = await harness();
+    const { convId } = await call(h, run("push"), 124);
+    h.frontend.answer = async () => answer;
+    const second = await call(h, run("push"), 0, convId);
+    expect(second.result?.status).toBe(answer === "cancelled" ? "expired" : "denied");
+    h.frontend.answer = async () => "approved";
+    await call(h, run("push"), 0, convId);
+    expect(keys()).toHaveLength(2);
+    const [a, b] = keys();
     expect(b).toBe(a);
+    expect(cards(h)[2]).toStartWith(HEAD);
+  });
+
+  test("the reuse line keeps both notes when the action is too long for the card", async () => {
+    const h = await harness();
+    // Three 40-character values: the action alone fits, behind the two notes it does not.
+    const long = ["script", "run", "push", "--", "add"];
+    for (const c of "甲乙丙") long.push("--what", c.repeat(40));
+    const { convId } = await call(h, long, 124);
+    await call(h, long, 0, convId);
+    const [plain, line] = cards(h) as [string, string];
+    expect(plain.length).toBeLessThanOrEqual(200);
+    expect(HEAD.length + "本次：".length + plain.length).toBeGreaterThan(200);
+    expect(line).toBe(`${HEAD}本次動作見細節`);
   });
 });
