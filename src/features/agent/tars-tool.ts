@@ -1,9 +1,15 @@
 import { approvalProblem } from "@tars/protocol";
 import { mkdir } from "node:fs/promises";
 import { relative, resolve, sep } from "node:path";
-import { processStartTime, spawnAndWait, type SandboxResult } from "../../core/spawn.ts";
+import {
+  EXIT_TIMEOUT,
+  processStartTime,
+  spawnAndWait,
+  type SandboxResult,
+} from "../../core/spawn.ts";
 import {
   DATA_DIR_VAR,
+  IDEMPOTENCY_KEY_VAR,
   IN_SESSION_VAR,
   LAUNCH_DIR_VAR,
   type Env,
@@ -345,7 +351,7 @@ const PASSED_THROUGH = [
   "DBUS_SESSION_BUS_ADDRESS",
 ] as const;
 
-export function childEnv(env: Env, paths: TarsPaths): Record<string, string> {
+export function childEnv(env: Env, paths: TarsPaths, key?: string): Record<string, string> {
   const passed = Object.fromEntries(
     PASSED_THROUGH.flatMap((k) => (env[k] === undefined ? [] : [[k, env[k] as string]])),
   );
@@ -357,6 +363,7 @@ export function childEnv(env: Env, paths: TarsPaths): Record<string, string> {
     // checkOut resolved --out once here; the child resolves it again when it creates the
     // directory, and must hold the same rule then, or a swapped symlink reaches .evidence.
     [OUT_ROOT_ONLY_VAR]: "1",
+    ...(key === undefined ? {} : { [IDEMPOTENCY_KEY_VAR]: key }),
   };
 }
 
@@ -365,6 +372,8 @@ export interface RunSelfContext {
   readonly paths: TarsPaths;
   readonly env: Env;
   readonly signal: AbortSignal;
+  /** A script run's TARS_IDEMPOTENCY_KEY (idempotency.ts). */
+  readonly key?: string;
   /** The child's pid and start time, recorded so reconcile can find a group left behind. */
   readonly onSpawn: (pid: number, start: string | null) => void;
 }
@@ -381,7 +390,7 @@ export async function runSelf(
   return spawnAndWait(
     [...ctx.selfCommand, ...canonicalArgv],
     ctx.paths.workspace,
-    childEnv(ctx.env, ctx.paths),
+    childEnv(ctx.env, ctx.paths, ctx.key),
     timeoutMs,
     {
       signal: ctx.signal,
@@ -393,11 +402,29 @@ export async function runSelf(
   );
 }
 
-export function toolText(result: SandboxResult): ToolOutcome {
-  const text = `exit ${result.exit}\n--- stdout ---\n${result.stdout}\n--- stderr ---\n${result.stderr}`;
+/**
+ * M5 G4: an external-write run tars stopped, on its timeout (124) or by a signal (128+n), may
+ * have done its write before it stopped; the model hears that it is unknown, and a later run of
+ * the same action reuses the key (idempotency.ts). Anything else that stops so wrote nothing
+ * outside and stays failed. A script's own codes are 0 to 123. Exit 1 stays failed, a network
+ * error included: it cannot be told from any other.
+ */
+function unknownEnd(exit: number): string | undefined {
+  if (exit === EXIT_TIMEOUT) return "逾時";
+  if (exit > 128 && exit <= 128 + 64) return `被訊號 ${exit - 128} 結束`;
+  return undefined;
+}
+
+export function toolText(result: SandboxResult, writesOutside: boolean): ToolOutcome {
+  const why = writesOutside ? unknownEnd(result.exit) : undefined;
+  const head =
+    why === undefined
+      ? ""
+      : `結果不明：執行${why}，動作可能已在服務端完成。重做前先用讀取的子指令確認，或問擁有者；同一個動作再執行時會用同一個去重鍵。\n`;
+  const text = `${head}exit ${result.exit}\n--- stdout ---\n${result.stdout}\n--- stderr ---\n${result.stderr}`;
   const clipped = cutUtf8(text, OUTPUT_LIMIT);
   return {
-    status: result.exit === 0 ? "done" : "failed",
+    status: why !== undefined ? "interrupted" : result.exit === 0 ? "done" : "failed",
     text: clipped,
     truncated: result.truncated || clipped.length < text.length,
     exit: result.exit,

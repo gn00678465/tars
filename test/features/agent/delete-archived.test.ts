@@ -668,6 +668,10 @@ test("upgrade backups still hold the text: listed before and after, never delete
     db.exec("DROP TABLE deletions");
     db.exec("ALTER TABLE approvals DROP COLUMN auto_basis");
     db.exec("DROP TABLE approval_modes");
+    db.exec("DROP INDEX tool_calls_action");
+    db.exec("ALTER TABLE tool_calls DROP COLUMN idempotency_key");
+    db.exec("ALTER TABLE tool_calls DROP COLUMN action_hash");
+    db.exec("ALTER TABLE tool_calls DROP COLUMN key_reuse");
     db.run("UPDATE meta SET value = '6' WHERE key = 'schema_version'");
   });
   const dry = await tars(h, ["chat", "--delete-archived", "--dry-run"]);

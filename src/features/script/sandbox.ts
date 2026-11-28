@@ -5,6 +5,7 @@ import { isIP } from "node:net";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { TarsError } from "../../core/exit.ts";
+import { IDEMPOTENCY_KEY_VAR } from "../../core/paths.ts";
 import { processStartTime, spawnAndWait, type SandboxResult } from "../../core/spawn.ts";
 
 export type Network =
@@ -24,6 +25,8 @@ export interface SandboxJob {
   readonly urls?: Readonly<Record<string, string>>;
   readonly outDir?: string;
   readonly timeoutMs: number;
+  /** TARS_IDEMPOTENCY_KEY: not a secret, the same for a run tars chat repeats after an unknown end. */
+  readonly key: string;
 }
 
 export interface SandboxHost {
@@ -160,6 +163,7 @@ export function sandboxEnv(job: SandboxJob): Record<string, string> {
     ...job.urls,
     ...(job.secret === undefined ? {} : { TARS_SECRET: job.secret }),
     ...(job.outDir === undefined ? {} : { TARS_OUT: job.outDir }),
+    [IDEMPOTENCY_KEY_VAR]: job.key,
   };
 }
 

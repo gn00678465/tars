@@ -50,6 +50,13 @@ export const IN_SESSION_VAR = "TARS_IN_SESSION";
 
 export const inSession = (env: Env) => (env[IN_SESSION_VAR] ?? "") !== "";
 
+/**
+ * The key a script gives a service so the same write twice is done once (M5 G1). tars chat sets
+ * it for each script run it starts; a run with none, or with one not of this shape, gets its own.
+ */
+export const IDEMPOTENCY_KEY_VAR = "TARS_IDEMPOTENCY_KEY";
+export const IDEMPOTENCY_KEY = /^[0-9a-f]{32}$/;
+
 export function resolvePaths(env: Env): TarsPaths {
   const home = env.HOME;
   if (!home || !isAbsolute(home)) throw new TarsError("HOME must be set to an absolute path");

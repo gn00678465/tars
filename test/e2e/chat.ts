@@ -78,12 +78,19 @@ async function inner(): Promise<number> {
   // The sleeper reports each start here: a count of its runs that does not depend on catching
   // its processes alive.
   let sleeperRuns = 0;
+  // The writer reports its TARS_IDEMPOTENCY_KEY at /key/<key>; its first run is told to hang.
+  const writerKeys: string[] = [];
   const runLog = Bun.serve({
     hostname: "127.0.0.1",
     port: 0,
-    fetch: () => {
-      sleeperRuns++;
-      return new Response("ok");
+    fetch: (req) => {
+      const path = new URL(req.url).pathname;
+      if (!path.startsWith("/key/")) {
+        sleeperRuns++;
+        return new Response("ok");
+      }
+      writerKeys.push(path.slice("/key/".length));
+      return new Response(writerKeys.length === 1 ? "hang" : "go");
     },
   });
   const run = (name: string, command: string, extra: Record<string, string> = {}) =>
@@ -140,6 +147,23 @@ async function inner(): Promise<number> {
             `urllib.request.urlopen("http://127.0.0.1:${runLog.port}/ran", timeout=5).read()`,
             'print("SLEEPING", flush=True)',
             "time.sleep(60)",
+          ].join("\n"),
+          `127.0.0.1:${runLog.port}`,
+        ),
+      ),
+      install(
+        host,
+        "writer",
+        script(
+          "writer",
+          "external-write",
+          [
+            "import os, time, urllib.request",
+            `key = os.environ.get("TARS_IDEMPOTENCY_KEY", "none")`,
+            `said = urllib.request.urlopen(f"http://127.0.0.1:${runLog.port}/key/{key}", timeout=5).read()`,
+            'print("WROTE", flush=True)',
+            'if said == b"hang":',
+            "    time.sleep(60)",
           ].join("\n"),
           `127.0.0.1:${runLog.port}`,
         ),
@@ -320,6 +344,61 @@ async function inner(): Promise<number> {
         interruptedText.some((b) => b.includes("中斷，結果不明")) &&
         historyProblems(messagesOf(lastBody())).length === 0,
       `${brief(killed)}; runs ${sleeperRuns}; calls ${JSON.stringify(sleeperCalls)}`,
+    );
+
+    // --- 6b. M5 G1: kill -9 while an external-write script runs, then the same action again
+    // after the restart: the script gets the same TARS_IDEMPOTENCY_KEY, and the card says so.
+    // Then once more after that one ended done: a deliberate repeat, with a key of its own.
+    fake.reply(text("ready"));
+    await run("key-setup", "tars chat --message start");
+    const keyConv = lastConv();
+    const write = ["script", "run", "writer", "--", "MARK-WRITE"];
+    fake.reply(tarsCall("k1", write));
+    fake.reply(tarsCall("k2", write), text("written"));
+    fake.reply(tarsCall("k3", write), text("written again"));
+    const writing = "pgrep -fc 'MARK-[W]RITE'";
+    const NOTE = "上一次同樣的動作結果不明，這次會用同一個去重鍵";
+    const keyed = await dialog(
+      "key-kill-9-resume",
+      [
+        `tars chat --resume ${keyConv} --message write >/dev/null 2>&1 & p=$!`,
+        `i=0; while [ "$(${writing})" = 0 ] && [ $i -lt 300 ]; do sleep 0.1; i=$((i+1)); done`,
+        "sleep 1",
+        "kill -9 $p; wait $p",
+        `tars chat --resume ${keyConv} --message again; echo "rc=$?"`,
+        `tars chat --resume ${keyConv} --message more; echo "rc2=$?"`,
+      ].join("\n"),
+      [
+        { expect: APPROVE, send: "yes\n" },
+        { expect: NOTE, send: "" },
+        { expect: APPROVE, send: "yes\n" },
+        { expect: APPROVE, send: "yes\n" },
+      ],
+    );
+    const writerStates = query<{ state: string; k: string }>(
+      "SELECT state, idempotency_key AS k FROM tool_calls WHERE conv_id = ? AND input LIKE '%writer%' ORDER BY rowid",
+      keyConv,
+    );
+    const [k1, k2, k3] = writerKeys;
+    check(
+      "key-resume",
+      "after kill -9 an external-write run of the same action reuses the key, its card says so; after a done the same action gets a new key",
+      keyed.missed === undefined &&
+        keyed.stdout.includes("rc=0") &&
+        keyed.stdout.includes("rc2=0") &&
+        writerKeys.length === 3 &&
+        /^[0-9a-f]{32}$/.test(k1 ?? "") &&
+        k2 === k1 &&
+        k3 !== k1 &&
+        /^[0-9a-f]{32}$/.test(k3 ?? "") &&
+        keyed.transcript.split(NOTE).length === 2 &&
+        JSON.stringify(writerStates) ===
+          JSON.stringify([
+            { state: "interrupted", k: k1 },
+            { state: "done", k: k1 },
+            { state: "done", k: k3 },
+          ]),
+      `exit ${keyed.exitCode}; missed ${keyed.missed}; keys ${JSON.stringify(writerKeys)}; calls ${JSON.stringify(writerStates)}; stdout ${JSON.stringify(keyed.stdout.slice(-300))}; stderr ${JSON.stringify(keyed.stderr.slice(-400))}`,
     );
 
     // --- 7. Inside a tars session.

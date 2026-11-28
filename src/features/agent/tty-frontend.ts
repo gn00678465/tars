@@ -169,7 +169,7 @@ export class TtyFrontend implements Frontend {
   async askApproval(
     approval: ApprovalRecord,
     signal: AbortSignal,
-  ): Promise<"approved" | "denied" | "cancelled"> {
+  ): Promise<"approved" | "denied" | "cancelled" | "unanswered"> {
     if (this.terminal === undefined) {
       try {
         this.terminal = this.openTerminal();
@@ -179,7 +179,7 @@ export class TtyFrontend implements Frontend {
     }
     if (this.terminal === null) {
       this.emit({ type: "notice", code: "approval_no_tty" });
-      return "denied";
+      return "unanswered";
     }
     this.endLine();
     this.terminal.write(approvalCard(approval));

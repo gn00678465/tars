@@ -287,9 +287,9 @@ describe("items and notices", () => {
 describe("askApproval", () => {
   const signal = () => new AbortController().signal;
 
-  test("without a terminal: the approval_no_tty notice and denied", async () => {
+  test("without a terminal: the approval_no_tty notice and unanswered (recorded as denied)", async () => {
     const { io, fe } = frontend();
-    expect(await fe.askApproval(APPROVAL, signal())).toBe("denied");
+    expect(await fe.askApproval(APPROVAL, signal())).toBe("unanswered");
     expect(io.stderr).toEqual([noticeText("approval_no_tty")]);
   });
 
