@@ -40,7 +40,7 @@
    - 能做這件事的那支不是 `approved` 時，先執行 `tars script show <名稱>`。成功時庫裡有舊版，照步驟 3 跑它，回覆時提一句有一版更新在等核可。失敗時告訴使用者它的狀態，照上面表的「接下來」繼續。兩種都不另寫一支。
    - 沒有時，跳到步驟 6。
 3. 執行 `tars script run <名稱> -- <參數>`。腳本要存檔時寫成 `tars script run <名稱> --out <目錄> -- <參數>`，`--out` 放在 `--` 前面，放在後面會變成腳本的參數。`--out` 只放腳本做給使用者的產出（`.json`、`.md`、`.html` 這類），目錄用 `out/<子目錄>`，或 `$TARS_LAUNCH_DIR`（使用者開 session 時所在的目錄）底下的子目錄。相對路徑以 shell 的目前目錄為準。session 從 workspace 開始，所以 `out/<子目錄>` 落在 workspace 的 `out/` 底下。換過目錄時寫絕對路徑。
-4. 照 `show` 列的結束碼解讀結果。124 是逾時，128 以上是被訊號中斷。結束碼 1 而且 stderr 以 `error: ` 開頭時，是 tars 在腳本開始前就拒絕了，照那段訊息處理。
+4. 照 `show` 列的結束碼解讀結果。124 是逾時，128 以上是被訊號中斷。結束碼 1 而且 stderr 以 `error: ` 開頭時，是 tars 在腳本開始前就拒絕了，照那段訊息處理。結果不明，或 `external-write` 的腳本以非 0 結束時，照 tars-mode 的「寫到外部的動作結果不明時」，不直接再執行。
 5. 這次學到下次用得到的事（參數的坑、服務的限制）時，執行 `tars script note <名稱> "<一句話>"`。到此完成。
 6. 告訴使用者庫裡沒有，說明要寫一支新腳本，最後要使用者自己在終端機核可。問一題：要不要寫。使用者不要時結束。
 7. 讀 `reference/script-writing.md`，把腳本寫在 `drafts/<名稱>/script.py`（相對於 workspace）。更新庫裡的腳本時，先建好 `drafts/<名稱>/`，再用 `tars script show <名稱> --source > drafts/<名稱>/script.py` 取得目前的全文。

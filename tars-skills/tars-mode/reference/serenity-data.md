@@ -57,5 +57,5 @@
 | 結束碼 0 | 往下 |
 | 核准被拒絕 | 那一份寫缺口，不換方式再試 |
 | 結束碼 1 且 stderr 以 `error: ` 開頭 | tars 在腳本開始前就拒絕了，照訊息處理 |
-| 其他非 0 | 照 `tars script show` 列的結束碼解讀。網路錯誤稍後重跑一次；再失敗，那一份寫 `not_accessible`，`reason` 寫 stderr 的那一行，不從結束碼猜 |
-| 124 | 逾時。原文太大時加 `--timeout`（上限見 `script show`）再跑一次 |
+| 其他非 0 | 照 `tars script show` 列的結束碼解讀。網路錯誤時，只讀取的腳本（`effects` 不是 `external-write`）稍後重跑一次；再失敗，那一份寫 `not_accessible`，`reason` 寫 stderr 的那一行，不從結束碼猜。`external-write` 的腳本不重跑，照 tars-mode 的「寫到外部的動作結果不明時」 |
+| 124 | 逾時。只讀取的腳本在原文太大時加 `--timeout`（上限見 `script show`）再跑一次。`external-write` 的腳本不重跑，照 tars-mode 的「寫到外部的動作結果不明時」 |
