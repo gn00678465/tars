@@ -2,6 +2,8 @@
 
 給在這個 repo 寫程式的 agent 讀。只寫看程式碼看不出來的事。TypeScript 與 Bun 的慣例在 `ts-bun-conventions` skill。
 
+用語以 `GLOSSARY.md` 為準：核准分入庫核可、動作核准、套件核可；中止、中斷、取消三者不同；副作用有範圍。
+
 ## 指令
 
 - 安裝：`bun install --frozen-lockfile`。新套件要擁有者核可，不自己 `bun add`。
