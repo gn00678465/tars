@@ -97,7 +97,7 @@ export function sandboxFilesystem(job: SandboxJob, host: SandboxHost, extra: rea
 
 export async function runSandboxed(job: SandboxJob, host: SandboxHost): Promise<SandboxResult> {
   const runDir = join(host.data, "run");
-  await removeStaleRuns(runDir);
+  await removeStaleRuns(host.data);
   const filesystem = (extra: string[]) => sandboxFilesystem(job, host, extra);
   const open = job.network.kind === "open";
   const config = {
@@ -165,8 +165,17 @@ export function sandboxEnv(job: SandboxJob): Record<string, string> {
 
 const quote = (s: string) => `'${s.replaceAll("'", `'\\''`)}'`;
 
-/** A tars killed with SIGKILL leaves sandbox-runtime's socat bridge and sockets behind. */
-async function removeStaleRuns(runDir: string): Promise<void> {
+/**
+ * A tars killed with SIGKILL leaves sandbox-runtime's socat bridge and sockets behind. Only a
+ * record whose process is gone is touched: a run of the same tars data dir still going (one from
+ * the owner's own terminal holds no lock) keeps everything. `dying` are runs just sent SIGKILL,
+ * which /proc may still show for a moment.
+ */
+export async function removeStaleRuns(
+  data: string,
+  dying: ReadonlySet<number> = new Set(),
+): Promise<void> {
+  const runDir = join(data, "run");
   const names = await readdir(runDir).catch(() => [] as string[]);
   for (const name of names) {
     const path = join(runDir, name);
@@ -183,7 +192,7 @@ async function removeStaleRuns(runDir: string): Promise<void> {
     )
       continue;
     const start = processStartTime(rec.pid);
-    if (start !== undefined && start === rec.start) continue;
+    if (start !== undefined && start === rec.start && !dying.has(rec.pid)) continue;
     for (const pid of await readdir("/proc").catch(() => [] as string[])) {
       if (!/^\d+$/.test(pid)) continue;
       const cmdline = await readFile(`/proc/${pid}/cmdline`, "utf8").catch(() => "");

@@ -32,7 +32,7 @@ import {
   skillInvocationText,
   type SkillEntry,
 } from "./prompt.ts";
-import { reconcile, reconcileSummary } from "./reconcile.ts";
+import { reconcileAtStart, reconcileSummary } from "./reconcile.ts";
 import * as store from "./store.ts";
 import { chatWikiLines } from "../wiki/command.ts";
 import { TtyFrontend } from "./tty-frontend.ts";
@@ -283,7 +283,7 @@ async function chat(opts: ChatOptions, ctx: ChatContext): Promise<number> {
   let db: Database | undefined;
   try {
     db = await openDb(paths);
-    const summary = reconcileSummary(reconcile(db, ctx.now()));
+    const summary = reconcileSummary(await reconcileAtStart(db, paths.data, ctx.now()));
     if (summary !== undefined) ctx.io.err(summary);
     if (start.conv !== undefined) {
       if (opts.effort !== undefined) store.setConversationEffort(db, start.conv.id, start.effort);

@@ -277,6 +277,9 @@ async function inner(): Promise<number> {
     const sleepConv = lastConv();
     // The script's own processes carry MARK-SLEEP; the bracket keeps pgrep off this shell.
     const count = "pgrep -fc 'MARK-[S]LEEP'";
+    // The sandbox's sockets in this step's own /tmp and the run records a killed tars leaves.
+    const leftFiles =
+      "{ ls /tmp | grep -E '^(claude-http-|srt-mux-)'; ls $HOME/.local/share/tars/run 2>/dev/null; } | wc -l";
     fake.reply(tarsCall("s1", ["script", "run", "sleeper", "--", "MARK-SLEEP"]));
     fake.reply(text("after the crash"));
     const killed = await run(
@@ -287,9 +290,11 @@ async function inner(): Promise<number> {
         "sleep 1",
         `echo "running=$(${count})"`,
         "kill -9 $p; wait $p",
+        `echo "left-before=$(${leftFiles})"`,
         `tars chat --resume ${sleepConv.slice(-8)} --message again; echo "rc=$?"`,
         "sleep 1",
         `echo "after=$(${count})"`,
+        `echo "left-after=$(${leftFiles})"`,
       ].join("\n"),
     );
     const sleeperCalls = query<{ state: string }>(
@@ -302,11 +307,13 @@ async function inner(): Promise<number> {
     ).map((r) => r.body);
     check(
       "kill-resume",
-      "after kill -9 the script's processes outlive tars chat; --resume stops their group, marks the call unknown, and the script ran exactly once",
+      "after kill -9 the script's processes outlive tars chat; --resume stops their group, removes the sandbox's sockets and run record, marks the call unknown, and the script ran exactly once",
       /running=[1-9]/.test(killed.stdout) &&
         killed.stderr.includes("清掉 1 個留下的子行程") &&
         killed.stdout.includes("rc=0") &&
         killed.stdout.includes("after=0") &&
+        /left-before=[1-9]/.test(killed.stdout) &&
+        killed.stdout.includes("left-after=0") &&
         sleeperRuns === 1 &&
         sleeperCalls.length === 1 &&
         sleeperCalls[0]?.state === "interrupted" &&

@@ -11,7 +11,7 @@ import { createEngine, sleepAbortable } from "../agent/engine.ts";
 import { createLog } from "../agent/log.ts";
 import { reconcileAfterTurn } from "../agent/openrouter-key.ts";
 import { loopbackUrl } from "../agent/provider.ts";
-import { reconcile, reconcileSummary } from "../agent/reconcile.ts";
+import { reconcileAtStart, reconcileSummary } from "../agent/reconcile.ts";
 import * as approvals from "../agent/approvals.ts";
 import { runSelf } from "../agent/tars-tool.ts";
 import { loadScript, scriptsLayout } from "../script/library.ts";
@@ -124,7 +124,7 @@ export async function serve(ctx: ServeContext): Promise<number> {
   const timers = ctx.timers ?? realTimers;
   const stops: (() => void)[] = [];
   try {
-    const summary = reconcileSummary(reconcile(db, ctx.now()));
+    const summary = reconcileSummary(await reconcileAtStart(db, paths.data, ctx.now()));
     if (summary !== undefined) ctx.io.err(summary);
     const log = createLog(paths.agentLog, () => ctx.now());
     const now = () => ctx.now().getTime();

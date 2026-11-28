@@ -1,5 +1,6 @@
 import type { Database } from "bun:sqlite";
 import { processStartTime } from "../../core/spawn.ts";
+import { removeStaleRuns } from "../script/sandbox.ts";
 import { reconcileLedger } from "./ledger.ts";
 import { appendItems, finishToolCall, unfinishedToolCalls } from "./store.ts";
 import type { ApprovalFields, ToolCallEndState, ToolCallState } from "./types.ts";
@@ -95,6 +96,26 @@ export function reconcile(
     }
     return { killed, approvals, toolCalls: calls.length, usage, turns };
   })();
+}
+
+/**
+ * reconcile, then the sandbox files a killed tars left (its socket and run record), which
+ * otherwise stay until the next script run. A left child group's leader is the pid its run
+ * record names.
+ */
+export async function reconcileAtStart(
+  db: Database,
+  data: string,
+  now: Date,
+  kill: (pid: number, signal: NodeJS.Signals) => void = process.kill,
+): Promise<ReconcileReport> {
+  const dying = new Set<number>();
+  const report = reconcile(db, now, (pid, signal) => {
+    kill(pid, signal);
+    dying.add(-pid);
+  });
+  await removeStaleRuns(data, dying);
+  return report;
 }
 
 /** The script whose outcome is unknown: an approved call that may have run, by its approval. */
