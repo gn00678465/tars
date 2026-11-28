@@ -122,11 +122,11 @@ describe("openSqlite", () => {
 });
 
 describe("openDb", () => {
-  test("an empty database migrates to version 8 with every table", async () => {
+  test("an empty database migrates to version 9 with every table", async () => {
     const { db } = await agentDb();
-    expect(MIGRATIONS.length).toBe(8);
+    expect(MIGRATIONS.length).toBe(9);
     expect(db.query("SELECT value FROM meta WHERE key = 'schema_version'").get()).toEqual({
-      value: "8",
+      value: "9",
     });
     const tables = (
       db.query("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name").all() as {
@@ -216,7 +216,7 @@ describe("openDb", () => {
     },
   );
 
-  test("version 2 to 8 adds parent_id, request_id and its index, the epoch, the deletion columns and Auto's", async () => {
+  test("version 2 to 9 adds parent_id, request_id and its index, the epoch, the deletion columns, Auto's and the run keys", async () => {
     const paths = isolatedPaths();
     mkdirSync(paths.agent, { recursive: true });
     const v2 = new Database(paths.agentDb, { create: true });
@@ -229,12 +229,13 @@ describe("openDb", () => {
     const dump = (db: Database) =>
       ["conversations", "turns"].map((t) => db.query(`SELECT * FROM ${t} ORDER BY 1, 2`).all());
     const changed = (m: Master) =>
-      m.type === "table" && ["conversations", "turns", "approvals"].includes(m.name);
+      m.type === "table" && ["conversations", "turns", "approvals", "tool_calls"].includes(m.name);
     const added = new Set([
       "turns_request_id",
       "conversations_active",
       "deletions",
       "approval_modes",
+      "tool_calls_action",
     ]);
     const before = { master: master(v2), rows: dump(v2) };
     v2.close();
@@ -257,7 +258,11 @@ describe("openDb", () => {
     expect(sqlOf(after, "approvals")).toBe(
       plus(sqlOf(before.master, "approvals"), "auto_basis TEXT"),
     );
+    expect(sqlOf(after, "tool_calls")).toBe(
+      plus(plus(sqlOf(before.master, "tool_calls"), "idempotency_key TEXT"), "action_hash TEXT"),
+    );
     expect(after.find((m) => m.name === "turns_request_id")?.type).toBe("index");
+    expect(after.find((m) => m.name === "tool_calls_action")?.type).toBe("index");
     expect(dump(db)).toEqual(
       before.rows.map((rows, i) =>
         rows.map((r) => ({
@@ -269,7 +274,7 @@ describe("openDb", () => {
       ),
     );
     expect(db.query("SELECT value FROM meta WHERE key = 'schema_version'").get()).toEqual({
-      value: "8",
+      value: "9",
     });
     expect(readEpoch(db)).toMatch(/^[0-9a-f]{32}$/);
     db.close();
@@ -293,6 +298,27 @@ describe("openDb", () => {
       before.map((r) => ({ ...(r as object), auto_basis: null })),
     );
     expect(db.query("SELECT COUNT(*) AS n FROM approval_modes").get()).toEqual({ n: 0 });
+    db.close();
+  });
+
+  test("version 8 to 9 (M5 G1): every tool call keeps its row, with no key and no action", async () => {
+    const paths = isolatedPaths();
+    mkdirSync(paths.agent, { recursive: true });
+    const v8 = new Database(paths.agentDb, { create: true });
+    for (const sql of MIGRATIONS.slice(0, 8)) if (!sql.startsWith("--")) v8.exec(sql);
+    v8.run("INSERT INTO meta (key, value) VALUES ('schema_version', '8')");
+    const { turnId, convId } = seedTurn(v8);
+    v8.run(
+      `INSERT INTO tool_calls (id, turn_id, conv_id, step, provider_call_id, name, input, state)
+       VALUES ('c1', ?, ?, 1, 'p1', 'tars', '{}', 'interrupted')`,
+      [turnId, convId],
+    );
+    const before = v8.query("SELECT * FROM tool_calls").all();
+    v8.close();
+    const db = await openDb(paths);
+    expect(db.query("SELECT * FROM tool_calls").all()).toEqual(
+      before.map((r) => ({ ...(r as object), idempotency_key: null, action_hash: null })),
+    );
     db.close();
   });
 

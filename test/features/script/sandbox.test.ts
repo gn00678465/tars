@@ -33,6 +33,7 @@ describe("the script's filesystem", () => {
     args: [],
     network: { kind: "none" } as const,
     timeoutMs: 1000,
+    key: "a".repeat(32),
   };
   const host = {
     realHome: "/home/u",

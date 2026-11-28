@@ -54,6 +54,8 @@ export interface ScriptCommandContext {
   approveCommand(name: string): string;
   /** Whether an agent session started this tars (TARS_IN_SESSION). */
   inSession(): boolean;
+  /** TARS_IDEMPOTENCY_KEY from tars chat, when it is one; a run without gets a fresh key. */
+  idempotencyKey(): string | undefined;
   /** Opens the user's terminal; a TarsError when the process has none. */
   terminal(): Terminal;
   exitWith(code: number): void;
@@ -287,6 +289,7 @@ Examples:
   const executeOptions = async (args: string[], opts: RunOptions) => ({
     args,
     timeoutMs: opts.timeout * 1000,
+    ...(ctx.idempotencyKey() === undefined ? {} : { key: ctx.idempotencyKey() as string }),
     ...(opts.out === undefined ? {} : { outDir: await prepareOutDir(opts.out, ctx.outDirRules()) }),
   });
 

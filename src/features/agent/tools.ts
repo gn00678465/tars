@@ -8,7 +8,7 @@ import type { SkillEntry } from "./prompt.ts";
 import type { ToolCallEndState } from "./types.ts";
 
 export interface ToolOutcome {
-  readonly status: Extract<ToolCallEndState, "done" | "failed">;
+  readonly status: Extract<ToolCallEndState, "done" | "failed" | "interrupted">;
   readonly text: string;
   readonly truncated: boolean;
   readonly exit?: number;

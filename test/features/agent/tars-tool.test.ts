@@ -439,6 +439,13 @@ describe("childEnv", () => {
       TARS_OUT_ROOT_ONLY: "1",
     });
   });
+
+  test("a script run's key goes in as TARS_IDEMPOTENCY_KEY; the parent's own never passes", () => {
+    const paths = isolatedPaths();
+    const env = { PATH: "/usr/bin", TARS_IDEMPOTENCY_KEY: "f".repeat(32) };
+    expect(childEnv(env, paths).TARS_IDEMPOTENCY_KEY).toBeUndefined();
+    expect(childEnv(env, paths, "a".repeat(32)).TARS_IDEMPOTENCY_KEY).toBe("a".repeat(32));
+  });
 });
 
 describe("toolText", () => {
@@ -455,6 +462,32 @@ describe("toolText", () => {
     expect(bad.truncated).toBe(true);
     expect(bad.text).toContain("boom");
   });
+
+  const at = (exit: number) =>
+    toolText({ exit, stdout: "o", stderr: "e", truncated: false, ms: 1 });
+  // M5 G4: tars's own stops may come after the write; the script's codes are 0 to 123.
+  test.each([
+    [124, "逾時"],
+    [129, "被訊號 1 結束"],
+    [137, "被訊號 9 結束"],
+    [143, "被訊號 15 結束"],
+    [192, "被訊號 64 結束"],
+  ])("exit %d is unknown, said first: %s", (exit, why) => {
+    const r = at(exit);
+    expect(r.status).toBe("interrupted");
+    expect(r.exit).toBe(exit);
+    expect(r.text).toStartWith(`結果不明：執行${why}，動作可能已在服務端完成。`);
+    expect(r.text).toContain(`exit ${exit}\n--- stdout ---\no`);
+  });
+
+  test.each([1, 2, 4, 123, 125, 126, 127, 128, 193, 255])(
+    "exit %d stays failed (1, a network error among others, cannot be told apart)",
+    (exit) => {
+      const r = at(exit);
+      expect(r.status).toBe("failed");
+      expect(r.text).toStartWith(`exit ${exit}\n`);
+    },
+  );
 });
 
 describe("classify: wiki", () => {

@@ -63,6 +63,7 @@ import {
 } from "./request.ts";
 import * as store from "./store.ts";
 import { classify, REFUSAL_TEXT, runSelf, toolText, type Classified } from "./tars-tool.ts";
+import { reusedFields, runKey } from "./idempotency.ts";
 import { runTool, type ToolOutcome } from "./tools.ts";
 import { uiShow } from "./ui-form.ts";
 import {
@@ -828,8 +829,19 @@ export function createEngine(deps: EngineDeps) {
       t.frontend.emit({ type: "notice", code: "blocked", data: { reason: first.reason } });
       return undefined;
     }
+    // Before the card: a run that reuses an earlier key says so on it, and Auto does not take it.
+    const run =
+      first.canonicalArgv[0] === "script" && first.canonicalArgv[1] === "run"
+        ? runKey(
+            db,
+            { id: call.body.callId, convId: t.convId },
+            first.kind === "approve" ? first.fields : undefined,
+          )
+        : undefined;
     if (first.kind === "approve") {
-      const halt = await approve(t, call, first);
+      const reused = run?.reused === true;
+      const shown = reused ? { ...first, fields: reusedFields(first.fields) } : first;
+      const halt = await approve(t, call, shown, reused);
       if (halt !== undefined) return halt;
     }
     const budget = budgetHalt(t, call);
@@ -846,7 +858,7 @@ export function createEngine(deps: EngineDeps) {
       ended(t, call, "refused", `${REFUSAL_TEXT}\n原因：${TEXT.changed}`, "changed");
       return undefined;
     }
-    return execute(t, call, first);
+    return execute(t, call, first, run?.key);
   }
 
   /** Budget first: with the quota spent, the owner should not be asked to approve anything. */
@@ -872,6 +884,7 @@ export function createEngine(deps: EngineDeps) {
     t: Turn,
     call: ToolCallItem,
     c: Extract<Classified, { kind: "approve" }>,
+    reused: boolean,
   ): Promise<Halt | undefined> {
     const budget = budgetHalt(t, call);
     if (budget !== undefined) return budget;
@@ -881,7 +894,8 @@ export function createEngine(deps: EngineDeps) {
     // may spend money. Never from the terminal, and only on a person's approval, not on Auto's.
     // A subcommand the owner listed in config.toml runs whatever its script's effects and key:
     // the owner checked that it only reads.
-    if (t.frontend.via === "remote" && approvals.mode(db) === "auto") {
+    // M5 G3b: a run that reuses the key of one whose end is unknown is always the owner's to decide.
+    if (!reused && t.frontend.via === "remote" && approvals.mode(db) === "auto") {
       const basis =
         approvals.listedBasis(c.fields, t.s.autoSubcommands) ??
         (c.fields.effects !== "external-write" && c.fields.secret === null
@@ -948,6 +962,7 @@ export function createEngine(deps: EngineDeps) {
     t: Turn,
     call: ToolCallItem,
     c: Exclude<Classified, { kind: "refuse" }>,
+    key: string | undefined,
   ): Promise<Halt | undefined> {
     const id = call.body.callId;
     store.setToolCallState(db, id, "running", { now: deps.now().getTime() });
@@ -958,6 +973,7 @@ export function createEngine(deps: EngineDeps) {
         paths: deps.paths,
         env: deps.env,
         signal: t.signal,
+        ...(key === undefined ? {} : { key }),
         onSpawn: (pid, start) =>
           store.setToolCallState(db, id, "running", { childPid: pid, childStart: start }),
       });

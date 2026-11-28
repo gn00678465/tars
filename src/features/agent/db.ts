@@ -169,6 +169,15 @@ CREATE TABLE approval_modes (
   via TEXT NOT NULL
 );
 `,
+  // M5 G1: the key a script run gave its service (TARS_IDEMPOTENCY_KEY), and the action it ran
+  // (approvals.actionHash), so a later run of the same action after an unknown end reuses the key.
+  // NULL for every call before this and for every one that is not a script run. One step of its
+  // own: it may be renumbered when another migration lands first.
+  `
+ALTER TABLE tool_calls ADD COLUMN idempotency_key TEXT;
+ALTER TABLE tool_calls ADD COLUMN action_hash TEXT;
+CREATE INDEX tool_calls_action ON tool_calls (conv_id, action_hash) WHERE action_hash IS NOT NULL;
+`,
 ];
 
 export interface LockInfo {

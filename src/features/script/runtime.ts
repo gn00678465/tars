@@ -3,6 +3,8 @@ import { accountHome } from "../../core/account.ts";
 import { TarsError } from "../../core/exit.ts";
 import {
   DATA_DIR_VAR,
+  IDEMPOTENCY_KEY,
+  IDEMPOTENCY_KEY_VAR,
   inSession,
   LAUNCH_DIR_VAR,
   resolvePaths,
@@ -44,6 +46,10 @@ export function scriptRuntime(env: Env, cwd: string) {
   const bins = () => [...new Set([resolvePaths(env).bin, join(realHome(), ".local", "bin")])];
   return {
     inSession: () => inSession(env),
+    idempotencyKey: () => {
+      const key = env[IDEMPOTENCY_KEY_VAR];
+      return key !== undefined && IDEMPOTENCY_KEY.test(key) ? key : undefined;
+    },
     osv: () => OSV,
     google: () => GOOGLE,
     approveCommand: (name: string) => approveCommand(name, resolvePaths(env).data, realHome()),

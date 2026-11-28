@@ -66,6 +66,7 @@ print(json.dumps({
   "canary": attempt(lambda: open("/tmp/canary.txt").read()),
   "bus": attempt(bus),
   "env": sorted(k for k in os.environ if k.startswith("TARS") or k in ("DBUS_SESSION_BUS_ADDRESS", "E2E_KEYRING_PASSWORD")),
+  "runKey": os.environ.get("TARS_IDEMPOTENCY_KEY", ""),
 }))
 `;
 
@@ -315,9 +316,10 @@ async function inner(): Promise<number> {
     );
     check(
       "env",
-      "only TARS_SECRET of tars's variables reaches the script",
-      JSON.stringify(report.env) === '["TARS_SECRET"]',
-      JSON.stringify(report.env),
+      "of tars's variables only TARS_SECRET and TARS_IDEMPOTENCY_KEY reach the script; a run from the terminal gets a key of its own",
+      JSON.stringify(report.env) === '["TARS_IDEMPOTENCY_KEY","TARS_SECRET"]' &&
+        /^[0-9a-f]{32}$/.test(String(report.runKey)),
+      `${JSON.stringify(report.env)} ${JSON.stringify(report.runKey)}`,
     );
 
     check(
@@ -346,7 +348,7 @@ async function inner(): Promise<number> {
         hostReport.base === true &&
         hostReport.allowed === 200 &&
         String(hostReport.other).startsWith("DENIED") &&
-        JSON.stringify(hostReport.env) === '["TARS_SECRET","TARS_URL_FAKE"]',
+        JSON.stringify(hostReport.env) === '["TARS_IDEMPOTENCY_KEY","TARS_SECRET","TARS_URL_FAKE"]',
       `exit ${hostRun.exitCode}: ${hostRun.stdout.trim().replaceAll("\n", " | ")} ${hostRun.stderr.slice(0, 200)}`,
     );
     check(

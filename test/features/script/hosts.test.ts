@@ -216,6 +216,24 @@ describe("a run of a host: script", () => {
     const env = sandboxEnv(sandboxJob("/s", venv, { args: [], timeoutMs: 60_000 }, net, given));
     expect(env.TARS_URL_MEMOS).toBe(ADDRESS);
     expect(env.TARS_SECRET).toBe(KEY);
+    // M5 G1: the run's key, not a secret; one of its own when the run was given none.
+    expect(env.TARS_IDEMPOTENCY_KEY).toMatch(/^[0-9a-f]{32}$/);
+    expect(Object.keys(env).toSorted()).toEqual([
+      "HOME",
+      "LANG",
+      "PATH",
+      "TARS_IDEMPOTENCY_KEY",
+      "TARS_SECRET",
+      "TARS_URL_MEMOS",
+    ]);
+    const given2 = sandboxJob(
+      "/s",
+      venv,
+      { args: [], timeoutMs: 1, key: "b".repeat(32) },
+      net,
+      given,
+    );
+    expect(sandboxEnv(given2).TARS_IDEMPOTENCY_KEY).toBe("b".repeat(32));
   });
 
   test("an unregistered name names the line to add, before the keyring is read", async () => {

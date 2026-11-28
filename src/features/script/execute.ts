@@ -1,3 +1,4 @@
+import { randomBytes } from "node:crypto";
 import { appendFile } from "node:fs/promises";
 import { join } from "node:path";
 import { TarsError } from "../../core/exit.ts";
@@ -36,6 +37,8 @@ export interface ExecuteOptions {
   readonly args: readonly string[];
   readonly timeoutMs: number;
   readonly outDir?: string;
+  /** The run's TARS_IDEMPOTENCY_KEY; without one the run gets a fresh key of its own. */
+  readonly key?: string;
 }
 
 export async function runApproved(
@@ -260,6 +263,7 @@ export function sandboxJob(
     urls: given.urls,
     ...(opts.outDir === undefined ? {} : { outDir: opts.outDir }),
     timeoutMs: opts.timeoutMs,
+    key: opts.key ?? randomBytes(16).toString("hex"),
   };
 }
 
