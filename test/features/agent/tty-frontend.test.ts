@@ -322,7 +322,8 @@ describe("askApproval", () => {
     }
   });
 
-  test("a cancelled read is cancelled; another terminal error denies", async () => {
+  // M5 E1: a read that failed is no answer, so it does not end a reused key as the owner's no.
+  test("a cancelled read is cancelled; another terminal error is unanswered", async () => {
     const failing = (message: string) =>
       scriptedTerminal([
         () => {
@@ -337,7 +338,7 @@ describe("askApproval", () => {
         APPROVAL,
         signal(),
       ),
-    ).toBe("denied");
+    ).toBe("unanswered");
   });
 
   test("an aborted signal while waiting is cancelled", async () => {

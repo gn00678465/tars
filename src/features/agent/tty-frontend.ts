@@ -188,7 +188,8 @@ export class TtyFrontend implements Frontend {
       return answer?.trim() === "yes" ? "approved" : "denied";
     } catch (err) {
       if (!(err instanceof TarsError)) throw err;
-      return err.message === "cancelled" ? "cancelled" : "denied";
+      // A read that failed is no answer: a "denied" would end a reused key as the owner's no.
+      return err.message === "cancelled" ? "cancelled" : "unanswered";
     }
   }
 

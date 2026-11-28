@@ -218,6 +218,20 @@ describe("an unknown end is only an external-write run's (D4)", () => {
     },
   );
 
+  // M5 E2: the owner listed the subcommand as one that only reads, so its end is not unknown.
+  test.each([124, 137])(
+    "a listed read-only subcommand of an external-write script: exit %d is failed, said as before",
+    async (exit) => {
+      const h = await harness();
+      const first = await call(h, run("ledger", "query"), exit);
+      expect(first.result?.status).toBe("failed");
+      expect(first.result?.text).toStartWith(`exit ${exit}\n`);
+      await call(h, run("ledger", "query"), 0, first.convId);
+      const [a, b] = keys();
+      expect(b).not.toBe(a);
+    },
+  );
+
   test("an external-write run killed by a signal is unknown", async () => {
     const h = await harness();
     const r = await call(h, run("push"), 137);
@@ -227,19 +241,40 @@ describe("an unknown end is only an external-write run's (D4)", () => {
 });
 
 describe("a reused key always asks (G3b)", () => {
-  test("Auto does not let it run on the earlier approval", async () => {
+  test("under Auto the reused key's card is shown: an external-write run is never Auto's", async () => {
+    const h = await harness();
+    approvals.setMode(h.db, "auto", TEST_NOW);
+    const { convId } = await call(h, run("push"), 0);
+    crashed(h);
+    await call(h, run("push"), 0, convId);
+    expect(h.frontend.approvals).toHaveLength(2);
+    expect(cards(h)[1]).toBe(`${HEAD}本次：新增 「午餐」`);
+    const [first, second] = keys();
+    expect(second).toBe(first);
+  });
+
+  // M5 E3: a cut-off run (a crash as reconcile leaves it, or the owner's stop) whose writes stay
+  // on this machine was not seen by any service: the next one gets its own key and no reuse card.
+  test("a local-write run cut off reuses nothing: Auto runs it again on the earlier approval", async () => {
     const h = await harness();
     approvals.setMode(h.db, "auto", TEST_NOW);
     const { convId } = await call(h, run("note"), 0);
-    // The same action again: Auto runs it on the owner's first approval; then a crash cuts it off.
     await call(h, run("note"), 0, convId);
-    expect(h.frontend.approvals).toHaveLength(1);
     crashed(h);
     await call(h, run("note"), 0, convId);
-    expect(h.frontend.approvals).toHaveLength(2);
-    expect(cards(h)[1]).toBe(`${HEAD}腳本說明：做一件事`);
+    expect(h.frontend.approvals).toHaveLength(1);
     const [, second, third] = keys();
-    expect(third).toBe(second);
+    expect(third).not.toBe(second);
+  });
+
+  test("in Manual, a cut-off local-write run's next card has no reuse line", async () => {
+    const h = await harness();
+    const { convId } = await call(h, run("note"), 0);
+    crashed(h);
+    await call(h, run("note"), 0, convId);
+    expect(cards(h).some((c) => c?.startsWith(REUSED_NOTE))).toBe(false);
+    const [a, b] = keys();
+    expect(b).not.toBe(a);
   });
 
   // M5 D3: the owner checked that a listed subcommand only reads; reading again needs no old key.
@@ -247,6 +282,17 @@ describe("a reused key always asks (G3b)", () => {
     const h = await harness();
     approvals.setMode(h.db, "auto", TEST_NOW);
     const { convId } = await call(h, run("ledger", "query"), 124);
+    await call(h, run("ledger", "query"), 0, convId);
+    expect(h.frontend.approvals).toHaveLength(0);
+    const [a, b] = keys();
+    expect(b).not.toBe(a);
+  });
+
+  test("a listed subcommand cut off (a crash, the owner's stop) reuses nothing either", async () => {
+    const h = await harness();
+    approvals.setMode(h.db, "auto", TEST_NOW);
+    const { convId } = await call(h, run("ledger", "query"), 0);
+    crashed(h);
     await call(h, run("ledger", "query"), 0, convId);
     expect(h.frontend.approvals).toHaveLength(0);
     const [a, b] = keys();

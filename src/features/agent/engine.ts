@@ -829,6 +829,11 @@ export function createEngine(deps: EngineDeps) {
       t.frontend.emit({ type: "notice", code: "blocked", data: { reason: first.reason } });
       return undefined;
     }
+    // M5 D3: a subcommand the owner listed as read-only reads again with a key of its own, and its
+    // timeout is a plain failure: the owner has said it writes nothing.
+    const listed =
+      first.kind === "approve" &&
+      approvals.listedBasis(first.fields, t.s.autoSubcommands) !== undefined;
     // Before the card: a run that reuses an earlier key says so on it, and Auto does not take it.
     const run =
       first.canonicalArgv[0] === "script" && first.canonicalArgv[1] === "run"
@@ -836,9 +841,7 @@ export function createEngine(deps: EngineDeps) {
             db,
             { id: call.body.callId, convId: t.convId },
             first.kind === "approve" ? first.fields : undefined,
-            // M5 D3: a subcommand the owner listed as read-only reads again with a key of its own.
-            first.kind === "approve" &&
-              approvals.listedBasis(first.fields, t.s.autoSubcommands) === undefined,
+            !listed,
           )
         : undefined;
     if (first.kind === "approve") {
@@ -861,7 +864,13 @@ export function createEngine(deps: EngineDeps) {
       ended(t, call, "refused", `${REFUSAL_TEXT}\n原因：${TEXT.changed}`, "changed");
       return undefined;
     }
-    return execute(t, call, first, run?.key);
+    return execute(
+      t,
+      call,
+      first,
+      run?.key,
+      first.kind === "approve" && first.fields.effects === "external-write" && !listed,
+    );
   }
 
   /** Budget first: with the quota spent, the owner should not be asked to approve anything. */
@@ -968,6 +977,7 @@ export function createEngine(deps: EngineDeps) {
     call: ToolCallItem,
     c: Exclude<Classified, { kind: "refuse" }>,
     key: string | undefined,
+    writesOutside: boolean,
   ): Promise<Halt | undefined> {
     const id = call.body.callId;
     store.setToolCallState(db, id, "running", { now: deps.now().getTime() });
@@ -991,11 +1001,7 @@ export function createEngine(deps: EngineDeps) {
       return { end: { state: "aborted" } };
     }
     // M5 D4: only a script that writes outside may have done its write before it stopped.
-    finish(
-      t,
-      call,
-      toolText(result, c.kind === "approve" && c.fields.effects === "external-write"),
-    );
+    finish(t, call, toolText(result, writesOutside));
     return undefined;
   }
 

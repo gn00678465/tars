@@ -24,9 +24,9 @@ export interface RunKey {
  * by a signal), or whose reused key the owner refused, ended in interrupted: then this one reuses
  * that key, and the service sees the same write again. A refusal ends the reuse: the owner has
  * said they know how the unknown run ended (M5 D1).
- * A run with no card (`fields` undefined: read-only, one host, no --out) or one the owner listed
- * as read-only (`mayReuse` false) always gets its own: reading twice does no harm, and a card
- * there would ask the owner for nothing.
+ * Only a script that writes outside reuses: a run with no card (`fields` undefined: read-only,
+ * one host, no --out), one whose writes stay on this machine, or one the owner listed as
+ * read-only (`mayReuse` false) always gets its own, as no service would see the write twice.
  */
 export function runKey(
   db: Database,
@@ -48,7 +48,11 @@ export function runKey(
        ORDER BY rowid DESC LIMIT 1`,
     )
     .get(call.convId, hash, call.id) as { key: string | null; state: string } | null;
-  const reused = mayReuse && last?.state === "interrupted" && last.key !== null;
+  const reused =
+    mayReuse &&
+    fields.effects === "external-write" &&
+    last?.state === "interrupted" &&
+    last.key !== null;
   const key = reused ? (last.key as string) : own;
   db.run("UPDATE tool_calls SET idempotency_key = ?, action_hash = ?, key_reuse = ? WHERE id = ?", [
     key,
