@@ -1,9 +1,10 @@
+import { Database } from "bun:sqlite";
 import { describe, expect, test } from "bun:test";
 import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { resolvePaths } from "../../../src/core/paths.ts";
 import { CONFIG_TEMPLATE } from "../../../src/features/agent/config.ts";
-import { openDb } from "../../../src/features/agent/db.ts";
+import { MIGRATIONS, openDb, openSqlite } from "../../../src/features/agent/db.ts";
 import { insertReserved, recordFailure } from "../../../src/features/agent/ledger.ts";
 import { run } from "../../../src/main.ts";
 import { scriptedTerminal, tempHome, TEST_NOW, testDeps } from "../../helpers.ts";
@@ -230,6 +231,60 @@ describe("tars cost adjust", () => {
     const deps = testDeps({ env, openTerminal: () => terminal });
     expect(await run(["cost", "adjust", "anthropic", "--spent", "3"], deps)).toBe(1);
     expect(terminal.transcript.join("")).toContain("本機帳的本期已用：1.50 USD");
+  });
+
+  describe("agent.db of another version (it takes no lock, so it never upgrades)", () => {
+    const version = (file: string) => {
+      const db = new Database(file, { readonly: true });
+      const row = db.query("SELECT value FROM meta WHERE key = 'schema_version'").get() as {
+        value: string;
+      };
+      const adjustments = (db.query("SELECT COUNT(*) AS n FROM adjustments").get() as { n: number })
+        .n;
+      db.close();
+      return { version: Number(row.value), adjustments };
+    };
+
+    test("an older one is refused before the question and left as it is", async () => {
+      const { env, paths } = setup();
+      mkdirSync(join(paths.agentDb, ".."), { recursive: true });
+      (await openSqlite(paths.agentDb, MIGRATIONS.slice(0, -1))).close();
+      const terminal = scriptedTerminal(["yes"]);
+      const deps = testDeps({ env, openTerminal: () => terminal });
+      expect(await run(["cost", "adjust", "anthropic", "--spent", "3"], deps)).toBe(1);
+      expect(deps.io.stderr.join("\n")).toContain(
+        `對話資料庫是舊的格式（版本 ${MIGRATIONS.length - 1}，這個 tars 是 ${MIGRATIONS.length}）`,
+      );
+      expect(terminal.transcript.join("")).not.toContain("確定？");
+      expect(version(paths.agentDb)).toEqual({ version: MIGRATIONS.length - 1, adjustments: 0 });
+    });
+
+    test("an older one made between the question and the yes is refused too", async () => {
+      const { env, paths } = setup();
+      const terminal = scriptedTerminal([
+        async () => {
+          mkdirSync(join(paths.agentDb, ".."), { recursive: true });
+          (await openSqlite(paths.agentDb, MIGRATIONS.slice(0, -1))).close();
+          return "yes";
+        },
+      ]);
+      const deps = testDeps({ env, openTerminal: () => terminal });
+      expect(await run(["cost", "adjust", "anthropic", "--spent", "3"], deps)).toBe(1);
+      expect(version(paths.agentDb)).toEqual({ version: MIGRATIONS.length - 1, adjustments: 0 });
+    });
+
+    test("a newer one is refused", async () => {
+      const { env, paths } = setup();
+      const db = await openDb(paths);
+      db.run("UPDATE meta SET value = ? WHERE key = 'schema_version'", [
+        String(MIGRATIONS.length + 1),
+      ]);
+      db.close();
+      const deps = testDeps({ env, openTerminal: () => scriptedTerminal(["yes"]) });
+      expect(await run(["cost", "adjust", "anthropic", "--spent", "3"], deps)).toBe(1);
+      expect(deps.io.stderr.join("\n")).toContain("這個資料庫由較新的 tars 建立");
+      expect(version(paths.agentDb)).toEqual({ version: MIGRATIONS.length + 1, adjustments: 0 });
+    });
   });
 
   test("no leaves nothing on disk and exits 1", async () => {

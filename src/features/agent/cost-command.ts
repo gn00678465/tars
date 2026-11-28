@@ -7,7 +7,7 @@ import type { Provider } from "../../core/secrets.ts";
 import { confirmOnTty, parseProvider, refuseInSession, type AgentCommandContext } from "./cli.ts";
 import { wikiSpend, type WikiSpend } from "../wiki/db.ts";
 import { loadConfig, type TarsConfig, type WikiConfig } from "./config.ts";
-import { openDb } from "./db.ts";
+import { asIsProblem, openDb, openDbAsIs } from "./db.ts";
 import { adjust, recentRequests, status, type BudgetStatus, type RecentRequest } from "./ledger.ts";
 import { REASON_TEXT } from "./request.ts";
 
@@ -105,9 +105,11 @@ Examples:
       "after",
       `
 From now on the period's spend is this figure plus the requests made after it. Asks on
-/dev/tty; does not need tars chat to stop.
+/dev/tty; does not need tars chat to stop, so it never upgrades agent.db: a database of
+another version is refused until tars chat or tars serve has opened it.
 
-Exit codes: 0 recorded, 1 not confirmed, no terminal or inside a tars session, 2 usage error.
+Exit codes: 0 recorded, 1 not confirmed, no terminal, inside a tars session or agent.db of
+another version, 2 usage error.
 
 Examples:
   tars cost adjust anthropic --spent 12.40 --note "console 2026-11-19"`,
@@ -118,6 +120,9 @@ Examples:
       const { config } = await loadConfig(paths);
       const cfg = config.providers[provider];
       if (cfg === undefined) throw new TarsError(`config.toml 沒有 [providers.${provider}]`);
+      // Asked before the question too, so a refusal does not wait for a yes.
+      const problem = asIsProblem(paths);
+      if (problem !== undefined) throw new TarsError(problem);
       const current = withReadDb(paths, (db) => {
         const wiki = wikiSpend(paths, db, provider, cfg, ctx.now());
         if (wiki === undefined) throw new TarsError(REASON_TEXT.budget_unreadable);
@@ -130,7 +135,7 @@ Examples:
       if (!(await confirmOnTty(ctx.openTerminal, lines))) throw new TarsError("沒有確認，帳不變");
       // Opened for writing only now, so a "no" leaves nothing on disk. The adjustment is placed
       // at confirmation: requests made while the question was open are part of what it covers.
-      const db = await openDb(paths);
+      const db = await openDbAsIs(paths);
       try {
         adjust(db, provider, opts.spent, opts.note, ctx.now());
         ctx.io.out(`adjusted ${provider}: ${usd(opts.spent)} USD`);

@@ -193,8 +193,9 @@ export const heldSince = (info: LockInfo) =>
   `（pid ${info.pid}，${new Date(info.startedAt).toISOString()} 開始）`;
 
 /**
- * The single-writer lock on agent.db, for tars chat, tars serve and cost adjust: an exclusive
- * lock on lock.db, held by a connection that stays open. The OS drops it when the process ends,
+ * The single-writer lock on agent.db, for tars chat, tars serve and the archive and delete
+ * commands: an exclusive lock on lock.db, held by a connection that stays open. cost adjust
+ * takes none (openDbAsIs). The OS drops it when the process ends,
  * kill -9 included. The refusal names the holder's command, since more than one takes it.
  */
 export const acquireLock = (paths: TarsPaths, now: Date, command = "chat"): Promise<LockHandle> =>
@@ -271,6 +272,43 @@ export function openDb(
 }
 
 const NEWER = "這個資料庫由較新的 tars 建立，請更新 tars";
+
+/**
+ * agent.db for a writer that holds no lock (cost adjust): beside a running tars chat or serve,
+ * an upgrade would change the tables under a process that checked them only at its start. So a
+ * database of another version is refused, never migrated; a missing one is created, which no
+ * running tars can be using.
+ */
+export async function openDbAsIs(paths: TarsPaths): Promise<Database> {
+  if (!existsSync(paths.agentDb)) return openDb(paths);
+  const db = new Database(paths.agentDb);
+  db.exec("PRAGMA foreign_keys=ON");
+  db.exec("PRAGMA busy_timeout=5000");
+  const version = schemaVersion(db);
+  if (version !== MIGRATIONS.length) {
+    db.close();
+    throw new TarsError(versionText(version));
+  }
+  return db;
+}
+
+/** Why openDbAsIs would refuse, read without writing; undefined when it would open. */
+export function asIsProblem(paths: TarsPaths): string | undefined {
+  if (!existsSync(paths.agentDb)) return undefined;
+  const db = new Database(paths.agentDb, { readonly: true });
+  try {
+    db.exec("PRAGMA busy_timeout=5000");
+    const version = schemaVersion(db);
+    return version === MIGRATIONS.length ? undefined : versionText(version);
+  } finally {
+    db.close();
+  }
+}
+
+const versionText = (version: number) =>
+  version > MIGRATIONS.length
+    ? NEWER
+    : `對話資料庫是舊的格式（版本 ${version}，這個 tars 是 ${MIGRATIONS.length}）。tars cost adjust 不升級資料庫：先執行一次 tars chat 或 tars serve，再調整`;
 
 /**
  * One SQLite file with its own migrations. A reader gets undefined when there is nothing to read
