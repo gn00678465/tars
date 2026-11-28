@@ -47,7 +47,7 @@ describe("reconcile", () => {
   test.each([
     ["received", "skipped", "程式中斷，這個動作沒有執行"],
     ["pending_approval", "expired", "等待核准時程式中斷，沒有執行"],
-    ["approved", "interrupted", INTERRUPTED],
+    ["approved", "skipped", "核准後程式中斷，沒有執行"],
     ["running", "interrupted", INTERRUPTED],
   ] as const)("a %s call becomes %s with its result", async (from, to, text) => {
     const { db } = await agentDb();

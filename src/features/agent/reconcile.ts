@@ -20,7 +20,8 @@ const TURN_INTERRUPTED = "程式在回合進行中結束，這個回合中斷，
 const SETTLE: Record<Exclude<ToolCallState, ToolCallEndState>, [ToolCallEndState, string]> = {
   received: ["skipped", "程式中斷，這個動作沒有執行"],
   pending_approval: ["expired", "等待核准時程式中斷，沒有執行"],
-  approved: ["interrupted", INTERRUPTED],
+  // execute() records running before it spawns, so an approved call never had a child.
+  approved: ["skipped", "核准後程式中斷，沒有執行"],
   running: ["interrupted", INTERRUPTED],
 };
 
