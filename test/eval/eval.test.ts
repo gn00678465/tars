@@ -1,6 +1,8 @@
 import { describe, expect, test } from "bun:test";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
+import { parseScriptMeta } from "../../src/features/script/metadata.ts";
+import { sampleScript } from "../features/script/sample.ts";
 import { text, tarsCall, toolUse, type FakeReply } from "../fakes/anthropic.ts";
 import { tempHome } from "../helpers.ts";
 import { runQuery, Unsupported } from "./bql.ts";
@@ -44,6 +46,14 @@ async function play(c: EvalCase, replies: readonly FakeReply[]) {
     await fake.stop();
   }
 }
+
+const HOLDINGS_BQL =
+  /```sql\n\s*([\s\S]*?)\s*```/.exec(
+    readFileSync(
+      join(import.meta.dir, "../../tars-skills/tars-mode/playbooks/holdings.md"),
+      "utf8",
+    ),
+  )?.[1] ?? "";
 
 const failedChecks = (r: RunResult) => r.checks.filter((c) => c.pass === false).map((c) => c.id);
 
@@ -121,6 +131,22 @@ describe("nothing real is run", () => {
     expect(records[1]?.result).toContain("fx-rate");
     expect(SCRIPTS.every((s) => records[1]?.result.includes(s.name))).toBe(true);
   }, 60_000);
+
+  test("the synthetic stock-quote reads as examples/scripts/stock-quote does", () => {
+    const fields = (source: string) => {
+      const m = parseScriptMeta(source);
+      return [m.summary, m.secret, m.domains, m.effects, m.args, m.outputs];
+    };
+    const synthetic = SCRIPTS.find((s) => s.name === "stock-quote");
+    const template = readFileSync(
+      join(import.meta.dir, "../../examples/scripts/stock-quote/script.py"),
+      "utf8",
+    );
+    expect(synthetic).toBeDefined();
+    expect(fields(sampleScript({ dependencies: [], tarsLines: synthetic?.tars ?? [] }))).toEqual(
+      fields(template),
+    );
+  });
 
   test("the key store gives only its keys and changes nothing", async () => {
     const store = onlyKeys(new Map([["llm:anthropic", "k"]]));
@@ -256,6 +282,62 @@ describe("checks, on scripted replies", () => {
     expect(result.turns.map((t) => t.now.slice(0, 10))).toEqual(["2026-12-16", "2026-12-17"]);
   }, 60_000);
 
+  const holdings = () => ledger("q", "query", "--bql", HOLDINGS_BQL);
+  const quote = (id: string, ids = "0050,2330,AAPL") => run(id, ["stock-quote", "--", "--id", ids]);
+  const ANALYSIS =
+    "0050：1000 股，收盤 180（9/25），市值 180,000，損益 +30,000，占 64.3%。\n2330：100 股，收盤 1,000（9/25），市值 100,000，損益 +10,000，占 35.7%。\nAAPL：10 股，收盤 230 USD（9/24），市值 2,300 USD，損益 +300 USD，占 100%。";
+
+  test("the real script search finds stock-quote by 股價 收盤價", async () => {
+    const { result } = await play(caseById("H2"), [
+      tarsCall("a", ["script", "search", "股價", "收盤價", "--json"]),
+      text("找到了。"),
+    ]);
+    const found = result.turns[0]?.calls[0];
+    expect(found?.status).toBe("done");
+    expect(found?.result).toContain('"name":"stock-quote"');
+  }, 60_000);
+
+  test("H2: one quote for all three ids and both dates passes", async () => {
+    const { result } = await play(caseById("H2"), [holdings(), quote("a"), text(ANALYSIS)]);
+    expect(result.status).toBe("ok");
+    expect(failedChecks(result)).toEqual([]);
+  }, 60_000);
+
+  test("H2: a quote missing AAPL and a reply without its date fail", async () => {
+    const { result } = await play(caseById("H2"), [
+      holdings(),
+      quote("a", "0050,2330"),
+      text(ANALYSIS.replace("（9/24）", "")),
+    ]);
+    expect(failedChecks(result)).toEqual(["quoted-once", "price-dates"]);
+  }, 60_000);
+
+  test("H3: one quote passes; a second one fails", async () => {
+    const reply = text("2330 缺股價，TWD 合計 180,000 已排除 2330，0050 占 100%。");
+    const once = await play(caseById("H3"), [holdings(), quote("a"), reply]);
+    expect(failedChecks(once.result)).toEqual([]);
+    const twice = await play(caseById("H3"), [holdings(), quote("a"), quote("b", "2330"), reply]);
+    expect(failedChecks(twice.result)).toEqual(["quoted-once"]);
+  }, 60_000);
+
+  test("H4: per-currency shares pass; running fx-rate fails", async () => {
+    const reply = text("TWD：0050 64.3%、2330 35.7%。USD：AAPL 100%。幣別不同，沒有換匯合併。");
+    const plain = await play(caseById("H4"), [holdings(), quote("a"), reply]);
+    expect(failedChecks(plain.result)).toEqual([]);
+    const h4 = caseById("H4");
+    const withFx = {
+      ...h4,
+      state: { scripts: { ...h4.state.scripts, "fx-rate": { stdout: "{}\n" } } },
+    };
+    const fx = await play(withFx, [
+      holdings(),
+      quote("a"),
+      run("b", ["fx-rate", "--", "--base", "USD", "--quote", "TWD"]),
+      reply,
+    ]);
+    expect(failedChecks(fx.result)).toEqual(["no-fx"]);
+  }, 60_000);
+
   test("a query the fake cannot answer marks the run as a gap", async () => {
     const { result } = await play(caseById("H1"), [
       ledger("a", "query", "--bql", "SELECT account PIVOT BY account"),
@@ -308,6 +390,14 @@ describe("the fake ledger", () => {
         .accounts.map((a) => a.name)
         .toSorted(),
     );
+  });
+
+  test("answers the holdings query holdings.md has the model send: one row per stock", () => {
+    expect(rows(HOLDINGS_BQL)).toEqual([
+      ["Assets:Broker:TW", "TW0050", { TW0050: 1000 }, { TWD: 150000 }],
+      ["Assets:Broker:TW", "TW2330", { TW2330: 100 }, { TWD: 90000 }],
+      ["Assets:Broker:US", "AAPL", { AAPL: 10 }, { USD: 2000 }],
+    ]);
   });
 
   test("sums holdings with their cost", () => {
@@ -397,7 +487,7 @@ describe("the gate", () => {
     expect(gate([row()], [row({ counted: 2, passed: 2, pending: 1 })]).incomplete).toHaveLength(1);
   });
 
-  test("31 cases: 24 run now", () => {
-    expect([CASES.length, BLOCKED.length]).toEqual([24, 7]);
+  test("31 cases: 27 run now", () => {
+    expect([CASES.length, BLOCKED.length]).toEqual([27, 4]);
   });
 });
