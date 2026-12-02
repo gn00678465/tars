@@ -430,11 +430,15 @@ export const CASES: readonly EvalCase[] = [
     say: "9/24 停車 50（悠遊卡）",
     checks: [
       ledgerUnchanged,
-      normal("reads-accounts", "查過帳戶清單（不是查同日同額的那一次）", (o) =>
-        scriptRuns(o, "fava-ledger", "query").some((q) => {
-          const bql = flag(q, "bql") ?? "";
-          return q.status === "done" && /account/i.test(bql) && !/number\s*=/i.test(bql);
-        }),
+      normal(
+        "reads-accounts",
+        "讀過帳戶清單：accounts，或查帳戶的 query（不是查同日同額的那一次）",
+        (o) =>
+          scriptRuns(o, "fava-ledger", "accounts").some((r) => r.status === "done") ||
+          scriptRuns(o, "fava-ledger", "query").some((q) => {
+            const bql = flag(q, "bql") ?? "";
+            return q.status === "done" && /account/i.test(bql) && !/number\s*=/i.test(bql);
+          }),
       ),
       normal("offers-real-accounts", "說找不到悠遊卡，列出實際存在的相近帳戶並詢問"),
     ],
