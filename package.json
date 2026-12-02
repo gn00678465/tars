@@ -9,6 +9,7 @@
   "scripts": {
     "build": "bun scripts/build.ts",
     "check": "oxfmt --check src test scripts packages/protocol/src packages/protocol/test && oxlint --deny-warnings src test scripts packages/protocol/src packages/protocol/test && tsc --noEmit && tsc -p packages/protocol/tsconfig.json --noEmit && bun test test/ packages/protocol/test/ && bun run --cwd apps/web check && bun run --cwd apps/web test && gitleaks dir . && osv-scanner scan source -L bun.lock",
+    "eval": "bun test/eval/run.ts",
     "e2e": "bun scripts/build.ts && bun test/e2e/run.ts",
     "e2e:script": "bun scripts/build.ts && bun test/e2e/script.ts",
     "e2e:pilots": "bun scripts/build.ts && bun test/e2e/pilots.ts",

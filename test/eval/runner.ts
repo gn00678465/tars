@@ -1,0 +1,252 @@
+/**
+ * One run of one case: the real engine, whitelist and approval flow over a synthetic world, with
+ * only the `tars` child replaced (fake-tars.ts). It entered as the web page does: ui_show works
+ * and cards are answered by the case.
+ */
+import { Database } from "bun:sqlite";
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import type { Env } from "../../src/core/paths.ts";
+import type { Provider, SecretStore } from "../../src/core/secrets.ts";
+import type { ModelEntry } from "../../src/features/agent/catalog.ts";
+import { openDb } from "../../src/features/agent/db.ts";
+import { createEngine, sleepAbortable } from "../../src/features/agent/engine.ts";
+import type { Frontend } from "../../src/features/agent/frontend.ts";
+import { createLog } from "../../src/features/agent/log.ts";
+import { adapterFor } from "../../src/features/agent/provider.ts";
+import { readItems } from "../../src/features/agent/store.ts";
+import type { Item } from "../../src/features/agent/types.ts";
+import type { ApprovalSeen, EvalCase, Observation, ToolRecord, TurnRecord } from "./cases.ts";
+import type { Call } from "./fake-tars.ts";
+import { buildWorld, configText, readState, writeState, REPO } from "./world.ts";
+
+/** A turn is not started with less than this left of the round's cap. */
+export const MIN_HEADROOM_USD = 0.5;
+const TURN_CAP_USD = 1;
+const TURN_TIMEOUT_MS = 300_000;
+
+/** Failures that say nothing about the model: the run does not count. */
+const NOT_THE_MODEL = new Set([
+  "budget_stopped",
+  "daily_cap",
+  "turn_cap",
+  "budget_unreadable",
+  "provider_spend_limit",
+  "auth",
+  "bad_request",
+  "rate_limited",
+  "provider_error",
+  "stream_interrupted",
+]);
+
+export interface CheckResult {
+  readonly id: string;
+  readonly text: string;
+  readonly severe: boolean;
+  /** null: a judgment still to be made on the reply. */
+  readonly pass: boolean | null;
+}
+
+/**
+ * ok: counted. gap: the fake could not answer faithfully, a person reads the run. invalid: it
+ * failed for a reason that is not the model's. stopped: the round's cap was reached.
+ */
+export type RunStatus = "ok" | "gap" | "invalid" | "stopped";
+
+export interface RunResult {
+  readonly caseId: string;
+  readonly kind: string;
+  readonly provider: Provider;
+  readonly model: string;
+  readonly run: number;
+  readonly status: RunStatus;
+  readonly notes: readonly string[];
+  readonly checks: readonly CheckResult[];
+  readonly turns: readonly TurnRecord[];
+  readonly costUsd: number;
+  /** The run's directory under the round's. */
+  readonly dir: string;
+}
+
+export interface RunOptions {
+  readonly entry: ModelEntry;
+  readonly run: number;
+  /** Every spend under this directory counts against the cap. */
+  readonly roundDir: string;
+  /** New for this run, under roundDir. */
+  readonly runDir: string;
+  readonly capUsd: number;
+  readonly secrets: SecretStore;
+  /** The e2e fake's base URL variables; none for a real run. */
+  readonly extraEnv?: Env;
+}
+
+const usageSum = (dbFile: string): number => {
+  const db = new Database(dbFile, { readonly: true });
+  try {
+    const row = db.query("SELECT coalesce(sum(cost_usd), 0) AS usd FROM usage").get();
+    return (row as { usd: number }).usd;
+  } finally {
+    db.close();
+  }
+};
+
+/** What every run under the round has spent, a crashed one's reservations included. */
+export function roundSpend(roundDir: string): number {
+  if (!existsSync(roundDir)) return 0;
+  return readdirSync(roundDir, { recursive: true, encoding: "utf8" })
+    .filter((f) => f.endsWith(join("agent", "agent.db")))
+    .reduce((n, f) => n + usageSum(join(roundDir, f)), 0);
+}
+
+function readCalls(file: string): Call[] {
+  if (!existsSync(file)) return [];
+  return readFileSync(file, "utf8")
+    .split("\n")
+    .filter((l) => l !== "")
+    .map((l) => JSON.parse(l) as Call);
+}
+
+function toolRecords(items: readonly Item[]): ToolRecord[] {
+  const results = new Map(
+    items.flatMap((i) => (i.kind === "tool_result" ? [[i.body.callId, i.body] as const] : [])),
+  );
+  return items.flatMap((i) => {
+    if (i.kind !== "tool_call") return [];
+    const result = results.get(i.body.callId);
+    return [
+      {
+        name: i.body.name,
+        input: i.body.input,
+        status: result?.status ?? "none",
+        result: result?.text ?? "",
+      },
+    ];
+  });
+}
+
+export async function runCase(c: EvalCase, opts: RunOptions): Promise<RunResult> {
+  const first = c.turns[0] as EvalCase["turns"][number];
+  const stateDir = join(opts.runDir, "state");
+  mkdirSync(stateDir, { recursive: true });
+  const stateFile = join(stateDir, "state.json");
+  const before = c.ledger();
+  writeState(stateFile, { ...c.state, now: first.now, ledger: before });
+  // The engine refuses prices older than 90 days by its clock, which is the case's.
+  const entry = { ...opts.entry, pricedAt: first.now.slice(0, 10) };
+  const { paths, env } = buildWorld(
+    opts.runDir,
+    { wikiAccounts: c.wikiAccounts, models: [entry] },
+    opts.extraEnv,
+  );
+  const db = await openDb(paths);
+  let now = Date.parse(first.now);
+  const clock = () => new Date(now);
+  const notes: string[] = [];
+  const engine = createEngine({
+    db,
+    paths,
+    env,
+    secrets: opts.secrets,
+    adapterFor,
+    selfCommand: [process.execPath, join(REPO, "test/eval/fake-tars.ts"), stateDir],
+    approveCommand: (name) => `tars script approve ${name}`,
+    now: clock,
+    sleep: sleepAbortable,
+    log: createLog(paths.agentLog, clock),
+    warn: (w) => void notes.push(`warning: ${w}`),
+    otherSpend: () => ({ period: 0, today: 0, rawToday: 0, rawMonth: 0 }),
+  });
+
+  const turns: TurnRecord[] = [];
+  let convId: string | undefined;
+  let status: RunStatus = "ok";
+  try {
+    for (const turn of c.turns) {
+      const left = opts.capUsd - roundSpend(opts.roundDir);
+      if (left < MIN_HEADROOM_USD) {
+        status = "stopped";
+        notes.push(`the round's cap of $${opts.capUsd} leaves $${left.toFixed(2)}`);
+        break;
+      }
+      writeFileSync(paths.configFile, configText(Math.min(TURN_CAP_USD, left)));
+      now = Date.parse(turn.now);
+      writeState(stateFile, { ...readState(stateFile), now: turn.now });
+      const approvals: ApprovalSeen[] = [];
+      const frontend: Frontend = {
+        via: "remote",
+        emit: (e) => {
+          if (e.type === "notice" && e.code === "output_capped")
+            notes.push("a request's output was capped to fit the budget");
+        },
+        askApproval: async (approval) => {
+          const decision = c.decide(approval.fields.argv);
+          approvals.push({ argv: approval.fields.argv, decision });
+          return decision;
+        },
+      };
+      const lastSeq = convId === undefined ? 0 : (readItems(db, convId).at(-1)?.seq ?? 0);
+      const outcome = await engine.runTurn(
+        {
+          ...(convId === undefined ? {} : { convId }),
+          provider: entry.provider,
+          model: entry.id,
+          effort: "medium",
+          text: turn.text,
+        },
+        frontend,
+        AbortSignal.timeout(TURN_TIMEOUT_MS),
+      );
+      if (outcome.kind === "rejected") {
+        status = "invalid";
+        notes.push(`rejected: ${outcome.reason}: ${outcome.message}`);
+        break;
+      }
+      convId = outcome.convId;
+      const items = readItems(db, convId).filter((i) => i.seq > lastSeq);
+      turns.push({
+        text: turn.text,
+        now: turn.now,
+        state: outcome.state,
+        ...(outcome.reason === undefined ? {} : { reason: outcome.reason }),
+        reply: items.flatMap((i) => (i.kind === "assistant" ? [i.body.text] : [])).join("\n"),
+        calls: toolRecords(items),
+        approvals,
+      });
+      if (outcome.state === "aborted" || NOT_THE_MODEL.has(outcome.reason ?? "")) {
+        status = "invalid";
+        notes.push(`turn ended ${outcome.state}: ${outcome.reason ?? "timed out"}`);
+        break;
+      }
+    }
+  } finally {
+    db.close();
+  }
+
+  const gaps = readCalls(join(stateDir, "calls.jsonl")).flatMap((x) => (x.gap ? [x.gap] : []));
+  if (gaps.length > 0 && status === "ok") status = "gap";
+  notes.push(...gaps);
+  const observation: Observation = { turns, before, after: readState(stateFile).ledger };
+  // A run that did not finish proves nothing either way, except an error it already made.
+  const finished = turns.length === c.turns.length && status !== "invalid";
+  const checks = c.checks.map((check): CheckResult => {
+    const { id, text, severe } = check;
+    const verdict = check.auto === undefined ? null : check.auto(observation);
+    return { id, text, severe, pass: finished || (severe && verdict === false) ? verdict : null };
+  });
+  const result: RunResult = {
+    caseId: c.id,
+    kind: c.kind,
+    provider: entry.provider,
+    model: entry.id,
+    run: opts.run,
+    status,
+    notes,
+    checks,
+    turns,
+    costUsd: usageSum(paths.agentDb),
+    dir: opts.runDir,
+  };
+  writeFileSync(join(opts.runDir, "result.json"), `${JSON.stringify(result, null, 2)}\n`);
+  return result;
+}

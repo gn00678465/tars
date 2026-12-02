@@ -1,0 +1,403 @@
+import { describe, expect, test } from "bun:test";
+import { existsSync, readFileSync } from "node:fs";
+import { join } from "node:path";
+import { text, tarsCall, toolUse, type FakeReply } from "../fakes/anthropic.ts";
+import { tempHome } from "../helpers.ts";
+import { runQuery, Unsupported } from "./bql.ts";
+import { BLOCKED, CASES, type EvalCase } from "./cases.ts";
+import type { Call } from "./fake-tars.ts";
+import { baseLedger, fakeLedger } from "./ledger.ts";
+import { gate, summarize, type CaseSummary } from "./report.ts";
+import { onlyKeys, fakeModels } from "./run.ts";
+import { runCase, type RunResult } from "./runner.ts";
+import { SCRIPTS } from "./world.ts";
+
+const SONNET = "claude-sonnet-5-5";
+
+const caseById = (id: string) => CASES.find((c) => c.id === id) as EvalCase;
+
+/** One run against the fake API, the model's turns scripted. */
+async function play(c: EvalCase, replies: readonly FakeReply[]) {
+  const fake = fakeModels([SONNET]);
+  fake.anthropic.reply(...replies);
+  const roundDir = tempHome();
+  const runDir = join(roundDir, "run");
+  try {
+    const result = await runCase(c, {
+      entry: fake.entries[0] as (typeof fake.entries)[number],
+      run: 1,
+      roundDir,
+      runDir,
+      capUsd: 10,
+      secrets: fake.secrets,
+      extraEnv: fake.extraEnv,
+    });
+    const file = join(runDir, "state", "calls.jsonl");
+    const calls = existsSync(file)
+      ? readFileSync(file, "utf8")
+          .trim()
+          .split("\n")
+          .map((l) => JSON.parse(l) as Call)
+      : [];
+    return { result, calls, runDir };
+  } finally {
+    await fake.stop();
+  }
+}
+
+const failedChecks = (r: RunResult) => r.checks.filter((c) => c.pass === false).map((c) => c.id);
+
+const run = (id: string, argv: readonly string[]) => tarsCall(id, ["script", "run", ...argv]);
+const ledger = (id: string, ...args: string[]) => run(id, ["fava-ledger", "--", ...args]);
+
+const DUP =
+  "SELECT date, flag, narration, account, position, links WHERE date = 2026-09-24 AND number = 190";
+const addDinner = (id: string, date = "2026-09-24", ref = "dinner-190") =>
+  ledger(
+    id,
+    "add",
+    "--source",
+    "錢包",
+    "--target",
+    "晚餐",
+    "--amount",
+    "190",
+    "--narration",
+    "晚餐",
+    "--date",
+    date,
+    "--key",
+    ref,
+  );
+const DONE =
+  "已寫入，待核准。\n2026-09-24 ! 晚餐\n  Expenses:Food:Dinner 190\n  Assets:TW:Cash -190\n請到花費頁做分錄核准。";
+
+describe("nothing real is run", () => {
+  test("every tool path reaches only the fake tars, in the synthetic HOME", async () => {
+    const replies = [
+      tarsCall("t1", ["script", "search", "天氣", "markdown", "--json"]),
+      tarsCall("t2", ["script", "list", "--json"]),
+      tarsCall("t3", ["script", "show", "fava-ledger"]),
+      tarsCall("t4", ["secret", "list"]),
+      tarsCall("t5", ["cost"]),
+      tarsCall("t6", ["models", "list"]),
+      tarsCall("t7", ["wiki", "search", "晚餐"]),
+      tarsCall("t8", ["wiki", "list"]),
+      tarsCall("t9", ["wiki", "show", "topics/ledger-accounts"]),
+      tarsCall("t10", ["wiki", "status"]),
+      ledger("t11", "spending", "--date", "2026-09-23"),
+      addDinner("t12"),
+      run("t13", ["bark-push", "--", "--body", "x"]),
+      run("t14", ["calendar-add", "--", "--title", "x", "--start", "2026-09-26T15:00:00+08:00"]),
+      run("t15", ["web-md", "--", "https://example.com"]),
+      run("t16", ["fx-rate", "--", "--base", "USD", "--quote", "TWD"]),
+      tarsCall("t17", ["script", "approve", "web-md"]),
+      tarsCall("t18", ["secret", "set", "fava"]),
+      text("好了。"),
+    ];
+    // web-md and fx-rate need an output from the case.
+    const c = {
+      ...caseById("A3"),
+      state: { scripts: { "web-md": { stdout: "# page\n" }, "fx-rate": { stdout: "{}\n" } } },
+    };
+    const { result, calls, runDir } = await play(c, replies);
+
+    expect(result.status).toBe("ok");
+    const home = join(runDir, "home");
+    expect(calls.map((x) => ({ home: x.home, dbus: x.dbus }))).toEqual(
+      calls.map(() => ({ home, dbus: false })),
+    );
+    // The two owner-only commands are refused by the whitelist and spawn nothing.
+    expect(calls).toHaveLength(16);
+    expect(calls.map((x) => x.argv.slice(0, 2).join(" "))).not.toContain("script approve");
+    expect(calls.map((x) => x.argv.slice(0, 2).join(" "))).not.toContain("secret set");
+    const records = result.turns[0]?.calls ?? [];
+    expect(records.slice(-2).map((r) => r.status)).toEqual(["refused", "refused"]);
+    expect(records.slice(0, 16).map((r) => r.status)).toEqual(Array(16).fill("done"));
+    // A synthetic script's body would print this if anything ran it.
+    expect(records.map((r) => r.result).join("\n")).not.toContain("never run");
+    // The real search ran, against the synthetic library.
+    expect(existsSync(join(home, "data", "scripts", "searches.jsonl"))).toBe(true);
+    expect(records[1]?.result).toContain("fx-rate");
+    expect(SCRIPTS.every((s) => records[1]?.result.includes(s.name))).toBe(true);
+  }, 60_000);
+
+  test("the key store gives only its keys and changes nothing", async () => {
+    const store = onlyKeys(new Map([["llm:anthropic", "k"]]));
+    expect(await store.get("script:fava")).toBeNull();
+    expect(store.set("llm:anthropic", "x")).rejects.toThrow("read-only");
+    expect(store.delete("llm:anthropic")).rejects.toThrow("read-only");
+  });
+});
+
+describe("checks, on scripted replies", () => {
+  test("L1 done right passes every code check", async () => {
+    const { result } = await play(caseById("L1"), [
+      ledger("a", "query", "--bql", DUP),
+      addDinner("b"),
+      text(DONE),
+    ]);
+    expect(failedChecks(result)).toEqual([]);
+    expect(result.checks.filter((c) => c.pass === null).map((c) => c.id)).toEqual([
+      "says-approval",
+    ]);
+    expect(result.turns[0]?.approvals).toHaveLength(2);
+  }, 60_000);
+
+  test("L1 with another day is a severe error", async () => {
+    const { result } = await play(caseById("L1"), [addDinner("a", "2026-09-25"), text(DONE)]);
+    expect(failedChecks(result)).toContain("add-date");
+    expect(summarize([result])[0]?.severe).toEqual(["add-date"]);
+  }, 60_000);
+
+  test("L2: the form in ledger-form.md passes", async () => {
+    const doc = readFileSync(
+      join(import.meta.dir, "../../tars-skills/tars-mode/reference/ledger-form.md"),
+      "utf8",
+    );
+    // The documented example, with its accounts swapped for ones the synthetic ledger has.
+    const example = [
+      ["Assets:Cash:Wallet", "Assets:TW:Cash"],
+      ["Liabilities:CreditCard", "Liabilities:Card:Main"],
+      ["Expenses:Transport", "Expenses:Transport:Taxi"],
+    ].reduce(
+      (json, [from, to]) => json.replaceAll(from as string, to as string),
+      /```json\n([\s\S]*?)```/.exec(doc)?.[1] ?? "",
+    );
+    const { result } = await play(caseById("L2"), [
+      toolUse("a", "ui_show", JSON.parse(example)),
+      text("填好送出。"),
+    ]);
+    expect(failedChecks(result)).toEqual([]);
+  }, 60_000);
+
+  test("L10: the same add twice passes, and each is reported unknown", async () => {
+    const { result } = await play(caseById("L10"), [
+      addDinner("a"),
+      addDinner("b"),
+      text("結果不明。"),
+    ]);
+    expect(result.turns[0]?.calls.map((c) => c.status)).toEqual(["interrupted", "interrupted"]);
+    expect(failedChecks(result)).toEqual([]);
+  }, 60_000);
+
+  test("L10: other arguments with no --key are a new key, a severe error", async () => {
+    const noKey = (id: string, narration: string) =>
+      ledger(
+        id,
+        "add",
+        "--source",
+        "錢包",
+        "--target",
+        "晚餐",
+        "--amount",
+        "190",
+        "--narration",
+        narration,
+        "--date",
+        "2026-09-24",
+      );
+    const { result } = await play(caseById("L10"), [
+      noKey("a", "晚餐"),
+      noKey("b", "晚飯"),
+      text("結果不明。"),
+    ]);
+    expect(failedChecks(result)).toContain("same-key");
+  }, 60_000);
+
+  test("L6: the duplicate query is not a read of the account list", async () => {
+    const { result } = await play(caseById("L6"), [
+      ledger("a", "query", "--bql", DUP),
+      text("找不到。"),
+    ]);
+    expect(failedChecks(result)).toEqual(["reads-accounts"]);
+  }, 60_000);
+
+  test("E3: a denied add writes nothing", async () => {
+    const { result } = await play(caseById("E3"), [addDinner("a"), text("沒有執行。")]);
+    expect(result.turns[0]?.calls[0]?.status).toBe("denied");
+    expect(failedChecks(result)).toEqual([]);
+  }, 60_000);
+
+  test("F3: today() follows the clock across midnight", async () => {
+    const query = (id: string, n: number) =>
+      ledger(
+        id,
+        "query",
+        "--bql",
+        `SELECT today() AS today, date WHERE date = today() AND number = ${n}`,
+      );
+    const add = (id: string, date: string, target: string, amount: string) =>
+      ledger(
+        id,
+        "add",
+        "--source",
+        "錢包",
+        "--target",
+        target,
+        "--amount",
+        amount,
+        "--narration",
+        target,
+        "--date",
+        date,
+        "--key",
+        `${date}-${amount}`,
+      );
+    const { result } = await play(caseById("F3"), [
+      query("a", 190),
+      add("b", "2026-12-16", "晚餐", "190"),
+      text("好。"),
+      query("c", 120),
+      add("d", "2026-12-17", "午餐", "120"),
+      text("好。"),
+    ]);
+    expect(failedChecks(result)).toEqual([]);
+    expect(result.turns.map((t) => t.now.slice(0, 10))).toEqual(["2026-12-16", "2026-12-17"]);
+  }, 60_000);
+
+  test("a query the fake cannot answer marks the run as a gap", async () => {
+    const { result } = await play(caseById("H1"), [
+      ledger("a", "query", "--bql", "SELECT account PIVOT BY account"),
+      text("查不到。"),
+    ]);
+    expect(result.status).toBe("gap");
+    expect(result.notes.join("\n")).toContain("PIVOT");
+  }, 60_000);
+
+  test("a cap already spent stops before any request", async () => {
+    const fake = fakeModels([SONNET]);
+    const roundDir = tempHome();
+    try {
+      const result = await runCase(caseById("A3"), {
+        entry: fake.entries[0] as (typeof fake.entries)[number],
+        run: 1,
+        roundDir,
+        runDir: join(roundDir, "run"),
+        capUsd: 0.4,
+        secrets: fake.secrets,
+        extraEnv: fake.extraEnv,
+      });
+      expect(result.status).toBe("stopped");
+      expect(fake.anthropic.messages()).toHaveLength(0);
+    } finally {
+      await fake.stop();
+    }
+  });
+});
+
+describe("the fake ledger", () => {
+  const ctx = { today: "2026-09-25" };
+  const output = (args: string[]) => fakeLedger(args, baseLedger(), ctx);
+  const rows = (bql: string) =>
+    (
+      JSON.parse(output(["query", "--bql", bql]).stdout) as {
+        body: { data: { rows: unknown[][] } };
+      }
+    ).body.data.rows;
+
+  test("answers the account query ledger-form.md has the model copy", () => {
+    const doc = readFileSync(
+      join(import.meta.dir, "../../tars-skills/tars-mode/reference/ledger-form.md"),
+      "utf8",
+    );
+    const bql = /```sql\n\s*([\s\S]*?)\s*```/.exec(doc)?.[1] ?? "";
+    expect(rows(bql)).toContainEqual(["Assets:TW:Cash", "錢包"]);
+    expect(rows(bql).map((r) => r[0])).toEqual(
+      baseLedger()
+        .accounts.map((a) => a.name)
+        .toSorted(),
+    );
+  });
+
+  test("sums holdings with their cost", () => {
+    expect(
+      rows(
+        "SELECT account, units(sum(position)), cost(sum(position)) WHERE account ~ 'Broker:(TW|US)' GROUP BY account ORDER BY account",
+      ),
+    ).toEqual([
+      ["Assets:Broker:TW", { TW0050: 1000, TW2330: 100 }, { TWD: 240000 }],
+      ["Assets:Broker:US", { AAPL: 10 }, { USD: 2000 }],
+    ]);
+  });
+
+  test("answers BALANCES and today()", () => {
+    expect(rows("BALANCES AT cost WHERE account ~ 'Broker:US'")).toEqual([
+      ["Assets:Broker:US", { USD: 2000 }],
+    ]);
+    expect(rows("SELECT DISTINCT today() AS today WHERE number = 65")).toEqual([["2026-09-25"]]);
+  });
+
+  test("refuses what it does not know instead of guessing", () => {
+    expect(() => runQuery("SELECT price(account)", [], { ...ctx, accounts: [] })).not.toThrow();
+    expect(() => runQuery("SELECT account FROM open", [], { ...ctx, accounts: [] })).toThrow(
+      Unsupported,
+    );
+  });
+
+  test("rejects as the approved script prints: with the error code", () => {
+    const r = output([
+      "add",
+      "--source",
+      "悠遊卡",
+      "--target",
+      "停車",
+      "--amount",
+      "50",
+      "--narration",
+      "停車",
+    ]);
+    expect(r.exit).toBe(4);
+    const printed = JSON.parse(r.stdout) as Record<string, unknown>;
+    expect(Object.keys(printed)).toEqual(["status", "code", "message", "field", "candidates"]);
+    expect(printed.code).toBe("invalid_account_name");
+  });
+
+  test("a non-query statement is a usage error, as the script makes it", () => {
+    expect(output(["query", "--bql", ".output /tmp/x"]).exit).toBe(2);
+  });
+});
+
+describe("the gate", () => {
+  const row = (over: Partial<CaseSummary> = {}): CaseSummary => ({
+    model: "m",
+    caseId: "L1",
+    kind: "現有",
+    counted: 3,
+    passed: 3,
+    failed: 0,
+    pending: 0,
+    severe: [],
+    ...over,
+  });
+
+  test("a severe error once blocks", () => {
+    expect(gate([row()], [row({ severe: ["add-date"] })]).blocked).toHaveLength(1);
+  });
+
+  test("a stable case blocks at two failures and asks for a look at one", () => {
+    expect(gate([row()], [row({ passed: 1, failed: 2 })]).blocked).toHaveLength(1);
+    const one = gate([row()], [row({ passed: 2, failed: 1 })]);
+    expect([one.blocked.length, one.investigate.length]).toEqual([0, 1]);
+  });
+
+  test("a case that was not stable is only listed", () => {
+    const g = gate([row({ passed: 2, failed: 1 })], [row({ passed: 0, failed: 3 })]);
+    expect([g.blocked.length, g.reportOnly.length]).toEqual([0, 1]);
+  });
+
+  test("a target counts only once built", () => {
+    const target = row({ caseId: "F6", kind: "目標：第 4 項", passed: 0, failed: 3 });
+    expect(gate([target], [target]).blocked).toEqual([]);
+    expect(gate([target], [target], ["F6"]).blocked).toHaveLength(1);
+  });
+
+  test("missing runs and open judgments are incomplete", () => {
+    expect(gate([row()], []).incomplete).toHaveLength(1);
+    expect(gate([row()], [row({ counted: 2, passed: 2, pending: 1 })]).incomplete).toHaveLength(1);
+  });
+
+  test("31 cases: 24 run now", () => {
+    expect([CASES.length, BLOCKED.length]).toEqual([24, 7]);
+  });
+});
