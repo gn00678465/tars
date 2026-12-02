@@ -2,7 +2,7 @@
 name: beancount-ledger
 description: 在擁有者的 beancount 帳本記帳與查帳。這個入口用入庫的 fava-ledger 腳本，網頁上欄位不齊時顯示記帳表單。
 upstream_path: beancount-ledger/SKILL.md
-upstream_sha256: 1aab9877072e443311db70f7b360abe972ea2213e955edaf0e088665e6ed02cc
+upstream_sha256: f5b815b3418521bebb7c2e6b20d62ed0b724af800099fe177de32e57cc945dc9
 ---
 
 # 在 beancount 帳本記帳（tars chat 與遠端網頁）
@@ -71,4 +71,4 @@ upstream_sha256: 1aab9877072e443311db70f7b360abe972ea2213e955edaf0e088665e6ed02c
 
 ## 核准、修改、刪除
 
-擁有者要你核准、修改或刪除交易時，說明你做不到，也不要找別的方式做。核准在 tars 網頁的「紀錄」→「花費」分頁按「核准」；修改與刪除在 fava 網頁做。要改日期、金額或帳戶時，請擁有者在 fava 刪掉原本那筆，用 `query` 確認刪掉了，再用新的 key 寫入一筆正確的交易。
+擁有者要你核准、修改或刪除交易時，說明你做不到，也不要找別的方式做。核准是擁有者在 fava 網頁把交易的 `!` 改成 `*`；修改與刪除也在 fava 網頁做。要改日期、金額或帳戶時，請擁有者在 fava 刪掉原本那筆，用 `query` 確認刪掉了，再用新的 key 寫入一筆正確的交易。

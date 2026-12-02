@@ -40,4 +40,4 @@
 - 寫入回其他 422 → 依 `message` 修正該欄位，沿用同一個 key 重送，沒有先問使用者。
 - 使用者說「還代墊」 → 寫入的請求帶 `"tags": ["reimburse"]` 與 `"meta": {"note": "還代墊"}`，`entry` 原文有 `#reimburse`。
 - 使用者說核准了 → 執行了 `query`，回覆寫每筆的 `flag`。
-- 使用者要 agent 核准 → 沒有呼叫 approve，回覆說明在花費頁核准的步驟。
+- 使用者要 agent 核准 → 沒有呼叫 approve，回覆說明在 Fava 編輯器把 `!` 改成 `*` 的步驟。
