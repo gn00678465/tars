@@ -15,7 +15,8 @@ const SOURCE = readFileSync(SCRIPT, "utf8");
 /**
  * Runs the script with urllib's opener replaced: each request is recorded and answered from
  * FAKE_ROUTES by data_id; a URL other than FinMind's data endpoint raises, so nothing reaches
- * the network.
+ * the network. A route's `raw` is sent as the body text, for numbers JSON.stringify cannot
+ * write; `echoAuth` fails the request with the Authorization header in the error.
  */
 const WRAPPER = String.raw`
 import io, json, os, runpy, sys, urllib.error, urllib.parse, urllib.request
@@ -37,7 +38,9 @@ def fake_open(self, req, data=None, timeout=None):
         f.write(json.dumps({"query": query, "auth": req.get_header("Authorization"),
                             "timeout": timeout, "follows_redirect": follows}) + "\n")
     route = routes[query["data_id"]]
-    body = json.dumps(route.get("body", {})).encode()
+    if route.get("echoAuth"):
+        raise urllib.error.URLError("refused " + req.get_header("Authorization"))
+    body = route["raw"].encode() if "raw" in route else json.dumps(route.get("body", {})).encode()
     if route.get("http", 200) != 200:
         raise urllib.error.HTTPError(req.full_url, route["http"], "fake", {}, io.BytesIO(body))
     return io.BytesIO(body)
@@ -51,6 +54,8 @@ runpy.run_path(script, run_name="__main__")
 interface Route {
   readonly http?: number;
   readonly body?: unknown;
+  readonly raw?: string;
+  readonly echoAuth?: boolean;
 }
 
 interface Logged {
@@ -229,6 +234,77 @@ describe.skipIf(noPython)("stock-quote", () => {
         { id: "AAPL", reason: "quota" },
       ],
     });
+  });
+
+  test("NaN, Infinity and an integer too big for a float are no price: valid JSON, no traceback", async () => {
+    const huge = `1${"0".repeat(399)}`;
+    const raw = (rows: string) => ({ raw: `{"msg":"success","status":200,"data":[${rows}]}` });
+    const run = await quote(
+      ["--id", "0050,2330,AAPL"],
+      {
+        "0050": raw('{"date":"2026-09-25","close":1e999},{"date":"2026-09-24","close":179}'),
+        "2330": raw('{"date":"2026-09-25","close":NaN},{"date":"2026-09-24","close":-Infinity}'),
+        AAPL: raw(`{"date":"2026-09-24","Close":${huge},"Adj_Close":${huge}}`),
+      },
+      "k",
+    );
+    expect(run.exitCode).toBe(0);
+    expect(run.stderr).not.toContain("Traceback");
+    expect(printed(run.stdout)).toEqual({
+      quotes: [expect.objectContaining({ id: "0050", close: 179, date: "2026-09-24" })],
+      missing: [
+        { id: "2330", reason: "no_data" },
+        { id: "AAPL", reason: "no_data" },
+      ],
+    });
+  });
+
+  test("a malformed date or status from the API still prints valid JSON", async () => {
+    const run = await quote(
+      ["--id", "0050,2330"],
+      {
+        "0050": {
+          raw: String.raw`{"status":200,"data":[{"date":"\ud800","close":181},{"date":"2026-9-30","close":182},{"date":"2026-09-25","close":180}]}`,
+        },
+        "2330": { raw: String.raw`{"status":"\ud800","data":[]}` },
+      },
+      "k",
+    );
+    expect(run.exitCode).toBe(1);
+    expect(run.stderr).not.toContain("Traceback");
+    expect(printed(run.stdout)).toEqual({
+      quotes: [expect.objectContaining({ id: "0050", close: 180, date: "2026-09-25" })],
+      missing: [{ id: "2330", reason: String.raw`request_failed: FinMind status '\ud800'` }],
+    });
+  });
+
+  test("a 402 in the body stops the same way as an HTTP 402", async () => {
+    const run = await quote(
+      ["--id", "0050,2330,AAPL"],
+      {
+        "0050": ok([tw("2026-09-25", 180)]),
+        "2330": { body: { msg: "upper limit", status: 402 } },
+        AAPL: ok([]),
+      },
+      "k",
+    );
+    expect(run.exitCode).toBe(1);
+    expect(run.requests.map((r) => r.query.data_id)).toEqual(["0050", "2330"]);
+    expect(printed(run.stdout).missing).toEqual([
+      { id: "2330", reason: "quota" },
+      { id: "AAPL", reason: "quota" },
+    ]);
+  });
+
+  test("an error that quotes the key is printed with the key masked", async () => {
+    const secret = "fm-secret-7f3a9c";
+    const run = await quote(["--id", "2330"], { "2330": { echoAuth: true } }, secret);
+    expect(run.exitCode).toBe(1);
+    expect(printed(run.stdout).missing).toEqual([
+      { id: "2330", reason: "request_failed: refused Bearer <key>" },
+    ]);
+    expect(run.stdout).not.toContain(secret);
+    expect(run.stderr).not.toContain(secret);
   });
 
   test.each<[string, string | undefined]>([
