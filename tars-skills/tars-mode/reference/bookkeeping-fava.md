@@ -4,17 +4,9 @@
 
 ## 核准的做法
 
-agent 不能核准。fava 的 approve 端點只由 tars daemon 呼叫，而且只在使用者在花費頁按下核准時呼叫。agent 只告訴使用者怎麼核准。
+agent 不能核准，也不呼叫 fava 的 approve 端點。agent 只告訴使用者怎麼核准。
 
-主要做法是在 tars 網頁的花費頁核准：
-
-1. 開網頁的「紀錄」，選「花費」分頁，再選交易的日期。
-2. 按那筆交易的「核准」。同一天有兩筆以上待核准時，也可以按「核准這天的待核准 N 筆」。
-3. 核對確認區的筆數與合計，按「確認核准 N 筆」。
-
-網頁不能取消核准，也不能修改或刪除交易。這三件事都在 Fava 做。
-
-另一種做法是在 Fava 編輯器改。使用者從自己的 fava 網頁開 fava（網址由環境變數 `BEANCOUNT_FAVA_WEB_URL` 提供，下文寫成 `<BEANCOUNT_FAVA_WEB_URL>`；瀏覽器直接開 `BEANCOUNT_FAVA_URL` 會得到 401），在「編輯器」選 `txns/<年份>.beancount`，搜尋 `ik-<key 的開頭>`，找到交易後：
+核准在 Fava 編輯器做。使用者從自己的 fava 網頁開 fava（網址由環境變數 `BEANCOUNT_FAVA_WEB_URL` 提供，下文寫成 `<BEANCOUNT_FAVA_WEB_URL>`；瀏覽器直接開 `BEANCOUNT_FAVA_URL` 會得到 401），在「編輯器」選 `txns/<年份>.beancount`，搜尋 `ik-<key 的開頭>`，找到交易後：
 
 - 把 `!` 改成 `*`。
 - `^ik-...` 保持原樣。它用來防止同一筆交易重複寫入。
