@@ -232,6 +232,17 @@ describe("M1-D5: fava-ledger with update and accounts listed, delete not", () =>
     await call(h, ledger("--", "accounts"));
     asked(h);
   });
+
+  // The card is the owner's setting, not a property of delete: ledger-chat.md must not promise one.
+  test("an owner who lists delete gets Auto running it with no card", async () => {
+    const list = '\n[chat.auto_subcommands]\nfava-ledger = ["query", "delete"]\n';
+    expect(parseConfig(Bun.TOML.parse(withList(list))).problems).toEqual([]);
+    const h = await harness(list);
+    auto(h);
+    await call(h, ledger("--", "delete", "--key", "k"));
+    expect(h.frontend.approvals).toHaveLength(0);
+    expect(rows(h.db).map((r) => r.auto_basis)).toEqual(["allowlist:fava-ledger delete"]);
+  });
 });
 
 describe("[chat.auto_subcommands] in config.toml", () => {

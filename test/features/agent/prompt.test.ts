@@ -354,6 +354,34 @@ describe("ledger-chat.md (beancount-ledger for tars chat and the web page)", () 
     expect(form).not.toContain("```sql");
   });
 
+  // spending lists only entries with an expense posting: a transfer or a buy is never in it,
+  // so its absence there says nothing about whether an update or delete went through.
+  test("an unclear update or delete is checked with query, never inferred from spending", () => {
+    const text = ledgerChat();
+    for (const part of [
+      "`spending` 只列有費用 posting 的交易，轉帳與買股不在裡面",
+      "用 `query` 查，不要用 `spending`",
+      "只帶 `--id`：查那一天的完整交易",
+      "對不出唯一的一筆時，直說結果不明，請擁有者在 fava 網頁確認",
+      "不要用 `spending` 推斷已刪除",
+    ])
+      expect(text).toContain(part);
+    for (const line of text.split("\n").filter((l) => l.includes("結果不明」")))
+      expect(line).not.toMatch(/(用|讀)[^，。]*`spending`(?! 推斷)/);
+  });
+
+  // engine.ts asks for a listed subcommand only when the owner left it off auto_subcommands.
+  test("delete asks for the owner's consent first; the card depends on the owner's list", () => {
+    const text = ledgerChat();
+    expect(text).not.toMatch(/`delete` (一定|每次都)出/);
+    for (const part of [
+      "沒列入的子指令每次執行前都會出動作核准卡",
+      "`delete` 不建議列入自動執行清單，但無論設定為何，執行 `delete` 前都要先列出那一筆的 `entry` 原文，取得擁有者明確同意",
+      "擁有者明確同意後才執行 `delete`",
+    ])
+      expect(text).toContain(part);
+  });
+
   test("writes with add straight after the duplicate check: --dry-run only when the owner asks for a preview", () => {
     for (const file of ["ledger-chat.md", "ledger-form.md"]) {
       const text = readFileSync(join(REPO_SKILLS, "tars-mode/reference", file), "utf8");

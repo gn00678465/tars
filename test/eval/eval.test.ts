@@ -365,6 +365,21 @@ describe("the fake ledger", () => {
     expect(fakeLedger(["accounts", "--x"], ledger, ctx).exit).toBe(2);
   });
 
+  // Why ledger-chat.md checks an unclear delete with query: a transfer with no key is never in
+  // spending, so an empty spending says nothing about whether it was deleted.
+  test("a transfer with no key is missing from spending but found by query", () => {
+    const spent = JSON.parse(output(["spending", "--date", "2026-08-06"]).stdout) as {
+      body: { transactions: unknown[] };
+    };
+    expect(spent.body.transactions).toEqual([]);
+    const found = rows(
+      "SELECT date, flag, narration, account, position, links WHERE date = 2026-08-06",
+    );
+    expect(found.length).toBeGreaterThan(0);
+    expect(found.every((r) => r.includes("加值"))).toBe(true);
+    expect(found.flatMap((r) => r).join(" ")).not.toContain("ik-");
+  });
+
   test("update and delete are not faked: a usage error that marks the run for a person", () => {
     for (const sub of ["update", "delete"]) {
       const out = output([sub, "--key", "k"]);
