@@ -9,7 +9,7 @@
 # domains = ["host:fava"]
 # effects = "external-write"
 # args = "add --source <帳戶> --target <帳戶> --amount <金額> --narration <描述> [--date YYYY-MM-DD | --time RFC3339] [--payee <人>] [--tag <標籤>]... [--meta k=v]... [--key <key>] [--dry-run] | query --bql <BQL> | spending --date YYYY-MM-DD | buy --commodity <商品代號> --units <股數> --price <單價> (--total <扣款總額> | --fee <手續費>) --holdings <持倉帳戶> --settlement <付款帳戶> [--fees-account <費用帳戶>] [--currency TWD] [--symbol <顯示代號>] [--date YYYY-MM-DD] [--narration <描述>] [--key <key>] [--flag * | !] [--write [--dry-run]] | update (--id <id> | --key <key>)... --source <帳戶> --target <帳戶> --amount <金額> --narration <描述> (--date YYYY-MM-DD | --time RFC3339) [--payee <人>] [--tag <標籤>]... [--meta k=v]... [--dry-run] | delete (--id <id> | --key <key>)... | accounts"
-# outputs = "add、query、spending、update、delete、accounts 成功時 stdout 印一行 JSON：{status: <HTTP 狀態>, body: <fava 回應>}，add 另外多一個 key，同一個 key 已寫入過（fava 回 created: false、不是 dry_run）時再多 existing: true 與 note，表示是同一筆、帳本沒有變；fava 拒絕請求時（結束碼 4）印 {status, code: <錯誤代碼，例如 key_conflict、ambiguous_account、unknown_account、invalid_account_name、not_found、stale、approved>, message, ...}，另有 field、candidates 時一併帶出，fava 回應最外層有 id、entry（那筆交易目前的樣子）時也帶出；fava 回的是平的 {error: <代碼>} 時印 error；fava 出錯（5xx）而回應是 JSON 錯誤時用同樣格式印出，結束碼 1；update、delete 連線中斷或逾時時不重送，結束碼 1，stderr 寫結果不明。buy 不加 --write 時不連網路、不用金鑰，只印 {entry, gross, fee, total}；加 --write 時經 fava 的 trades 端點寫入待核准交易，印 {status, key, preview: <本機算出的分錄>, body: <fava 回應>}，同一個 key 已寫入過（不是 --dry-run）時也多 existing: true 與 note"
+# outputs = "add、query、spending、update、delete、accounts 成功時 stdout 印一行 JSON：{status: <HTTP 狀態>, body: <fava 回應>}，add 另外多一個 key，同一個 key 已寫入過（fava 回 created: false、不是 dry_run）時再多 existing: true 與 note，表示是同一筆、帳本沒有變；fava 拒絕請求時（結束碼 4）印 {status, code: <錯誤代碼，例如 key_conflict、ambiguous_account、unknown_account、invalid_account_name、not_found、stale、approved>, message, ...}，另有 field、candidates 時一併帶出，fava 回應最外層有 id、entry（那筆交易目前的樣子）時也帶出；fava 回的是平的 {error: <代碼>} 時印 error；fava 出錯（5xx）而回應是 JSON 錯誤時用同樣格式印出，結束碼 1；update、delete 連線中斷、逾時或回應不是 JSON 時不重送，結束碼 1，stderr 寫結果不明。buy 不加 --write 時不連網路、不用金鑰，只印 {entry, gross, fee, total}；加 --write 時經 fava 的 trades 端點寫入待核准交易，印 {status, key, preview: <本機算出的分錄>, body: <fava 回應>}，同一個 key 已寫入過（不是 --dry-run）時也多 existing: true 與 note"
 # exit = { 0 = "成功", 1 = "連不上 fava、轉址或服務出錯", 2 = "參數錯", 3 = "沒有金鑰或 fava 網址、金鑰或網址格式不符、token 被拒", 4 = "fava 拒絕這個請求（帳戶不明、key 衝突、403 等），細節在 stdout" }
 #
 # [tool.tars.cards]
@@ -161,10 +161,13 @@ def request(method: str, url: str, token: str, body: dict | None = None, hint_40
         except (urllib.error.URLError, http.client.HTTPException, OSError, ValueError) as e:
             if not resend_unsure:
                 # 請求可能已經寫入：重送 delete 會得到 not_found 或 stale，被誤讀成「沒有這筆」
-                die(f"結果不明（{type(e).__name__}）：可能已經改了，先用 spending 或 query 查那一筆再決定", 1)
+                die(f"結果不明（{type(e).__name__}）：可能已經改了，先用 query 查那一筆再決定", 1)
             last = f"連不上 fava：{type(e).__name__}"
             continue
         if parsed is None:
+            if not resend_unsure:
+                # 回應壞了不代表沒寫入，例如 proxy 換掉了 fava 的 200
+                die(f"結果不明（fava 回應不是 JSON：{status}）：可能已經寫入，先用 query 查那一筆再決定", 1)
             die(f"fava 回應不是 JSON（{status}）", 1)
         return status, parsed
     die(last, 1)

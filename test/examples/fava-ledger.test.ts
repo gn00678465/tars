@@ -18,7 +18,9 @@ interface Seen {
 
 interface Answer {
   readonly status: number;
-  readonly json: unknown;
+  readonly json?: unknown;
+  /** Sent as text/html instead of `json`: a proxy page or a broken body. */
+  readonly raw?: string;
 }
 
 /** A fake fava on 127.0.0.1: records each request and answers from `answers`, then 200 {}. */
@@ -39,6 +41,8 @@ const fava = Bun.serve({
     });
     everyPath.push(url.pathname + url.search);
     const a = answers.shift() ?? { status: 200, json: {} };
+    if (a.raw !== undefined)
+      return new Response(a.raw, { status: a.status, headers: { "content-type": "text/html" } });
     return Response.json(a.json, { status: a.status });
   },
 });
@@ -350,7 +354,59 @@ describe.skipIf(noPython)("fava-ledger errors", () => {
     expect(dropped).toBe(1);
     expect(r.stderr.trim().split("\n")).toHaveLength(1);
     expect(r.stderr).toContain("結果不明");
+    // spending never lists a transfer or a buy: only query can tell whether it went through
+    expect(r.stderr).toContain("query");
+    expect(r.stderr).not.toContain("spending");
     expect(r.stderr).not.toContain("Traceback");
+  });
+
+  test.each([
+    ["update", UPDATE],
+    ["delete", ["delete", "--key", "k"]],
+  ])("%s: a 200 that is not JSON may have written, so it is reported unknown", async (_, args) => {
+    answers = [{ status: 200, raw: "<html>proxy</html>" }];
+    const r = await run(args as string[]);
+    expect(r.exitCode).toBe(1);
+    expect(seen).toHaveLength(1);
+    expect(r.stderr).toContain("結果不明");
+    expect(r.stderr).toContain("query");
+    expect(r.stderr).not.toContain("spending");
+  });
+
+  // add and buy carry a key, so the chat resends them with the same key; reads change nothing.
+  test.each([
+    ["add", ["add", ...FIELDS, "--date", "2026-09-24", "--key", "dinner-190"]],
+    [
+      "buy",
+      [
+        "buy",
+        "--commodity",
+        "TW0050",
+        "--units",
+        "10",
+        "--price",
+        "150",
+        "--fee",
+        "20",
+        "--holdings",
+        "Assets:TW:Broker",
+        "--settlement",
+        "Assets:TW:Bank",
+        "--key",
+        "b1",
+        "--write",
+      ],
+    ],
+    ["query", ["query", "--bql", "SELECT account"]],
+    ["spending", ["spending", "--date", "2026-09-24"]],
+    ["accounts", ["accounts"]],
+  ])("%s: a 200 that is not JSON is a plain failure, sent once", async (_, args) => {
+    answers = [{ status: 200, raw: "<html>proxy</html>" }];
+    const r = await run(args as string[]);
+    expect(r.exitCode).toBe(1);
+    expect(seen).toHaveLength(1);
+    expect(r.stderr).toContain("fava 回應不是 JSON（200）");
+    expect(r.stderr).not.toContain("結果不明");
   });
 
   test("query on a dropped connection still tries twice", async () => {

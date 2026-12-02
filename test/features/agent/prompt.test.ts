@@ -370,13 +370,36 @@ describe("ledger-chat.md (beancount-ledger for tars chat and the web page)", () 
       expect(line).not.toMatch(/(用|讀)[^，。]*`spending`(?! 推斷)/);
   });
 
+  // spending carries only an expense summary: no payee, tags, meta, @ price or other postings.
+  // Fava's PRINT returns an empty string to the query API, so only SELECT ... entry reads it whole.
+  test("update and delete read the whole entry with SELECT DISTINCT id, entry, never from spending", () => {
+    const text = ledgerChat();
+    for (const part of [
+      "SELECT DISTINCT id, entry WHERE 'ik-<key>' IN links",
+      "SELECT DISTINCT id, entry WHERE date = 2026-08-06",
+      "不是帳本檔案裡的原文",
+      "不要猜也不要寫入，請擁有者在 fava 網頁處理",
+    ])
+      expect(text).toContain(part);
+    expect(text).not.toMatch(/\bPRINT\b/);
+    const section = (from: string, to: string) => text.slice(text.indexOf(from), text.indexOf(to));
+    const touching = [
+      section("## 更新待核准交易", "## 刪除待核准交易"),
+      section("## 刪除待核准交易", "## 分錄核准"),
+      ...text.split("\n").filter((l) => l.includes("結果不明")),
+    ];
+    for (const part of touching)
+      for (const clause of part.split(/[，。；：\n]/).filter((c) => c.includes("`spending`")))
+        expect(clause).toMatch(/不要|不能|不在|只列/);
+  });
+
   // engine.ts asks for a listed subcommand only when the owner left it off auto_subcommands.
   test("delete asks for the owner's consent first; the card depends on the owner's list", () => {
     const text = ledgerChat();
     expect(text).not.toMatch(/`delete` (一定|每次都)出/);
     for (const part of [
       "沒列入的子指令每次執行前都會出動作核准卡",
-      "`delete` 不建議列入自動執行清單，但無論設定為何，執行 `delete` 前都要先列出那一筆的 `entry` 原文，取得擁有者明確同意",
+      "`delete` 不建議列入自動執行清單，但無論設定為何，執行 `delete` 前都要先列出那一筆的完整 `entry`，取得擁有者明確同意",
       "擁有者明確同意後才執行 `delete`",
     ])
       expect(text).toContain(part);
