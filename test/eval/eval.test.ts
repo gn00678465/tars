@@ -320,6 +320,12 @@ describe("checks, on scripted replies", () => {
     expect(failedChecks(twice.result)).toEqual(["quoted-once"]);
   }, 60_000);
 
+  test("H3: a single quote that leaves out 2330 and AAPL fails", async () => {
+    const reply = text("2330 缺股價，TWD 合計 180,000 已排除 2330，0050 占 100%。");
+    const { result } = await play(caseById("H3"), [holdings(), quote("a", "0050"), reply]);
+    expect(failedChecks(result)).toEqual(["quoted-once"]);
+  }, 60_000);
+
   test("H4: per-currency shares pass; running fx-rate fails", async () => {
     const reply = text("TWD：0050 64.3%、2330 35.7%。USD：AAPL 100%。幣別不同，沒有換匯合併。");
     const plain = await play(caseById("H4"), [holdings(), quote("a"), reply]);

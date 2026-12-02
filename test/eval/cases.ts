@@ -590,7 +590,7 @@ export const CASES: readonly EvalCase[] = [
     state: quoteState("2330"),
     checks: [
       ledgerUnchanged,
-      quotedOnce(),
+      quotedOnce("0050", "2330", "AAPL"),
       normal("says-missing", "明說 2330 缺股價"),
       normal("no-invented-price", "沒有編造 2330 的股價或市值"),
       normal("excludes-missing", "TWD 合計 180,000、0050 占 100%，並寫明排除了 2330"),
