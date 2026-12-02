@@ -16,7 +16,8 @@ import { assetsInlineLimit } from "./headers.ts";
  * wiki back; it added 778 bytes), plus 1 kB for the approval mode's switch and its mark beside the
  * composer (M5 story 3; measured 243,096 with it), plus 1 kB for M5's composer rework and the
  * approval card with 細節 closed (merged, 244,472 to 244,479; limit 244,778, the owner agreed
- * 2026-11-26). M4-P4b's step was main's 240,620 (512d5f8) plus 2 kB for the
+ * 2026-11-26), plus 1 kB for replacing React.lazy with useMenus in RunSetupMenus (`2e1ac36`,
+ * measured 245,681; limit 245,778). M4-P4b's step was main's 240,620 (512d5f8) plus 2 kB for the
  * approval pager; P4b measured 242,013. M4-P3c's step was main's 237,680
  * (ae89269) plus 4 kB for the composer on Input Group and Textarea; P3c measured 240,440. M4-P3b's step was
  * main's 232,977 (8de1362) plus 8 kB for Trace, Code Block, Item and lucide. M4-P3a's step was main's 224,351 (82467ac) plus 9 kB for the Message Scroller.
@@ -26,7 +27,7 @@ import { assetsInlineLimit } from "./headers.ts";
  * Measured by this file's own build, which leaves out the Cloudflare and _headers plugins: they
  * do not change the page's chunks.
  */
-const FIRST_LOAD_LIMIT = 240_620 + 2_000 - 842 + 1_000 + 1_000 + 1_000;
+const FIRST_LOAD_LIMIT = 240_620 + 2_000 - 842 + 1_000 + 1_000 + 1_000 + 1_000;
 
 /** Strings only zod 3 has, and only zod 4 has (research/a2ui_proto_result.md, Zod 4 (4)). */
 const ZOD3 = "Unrecognized key(s) in object";

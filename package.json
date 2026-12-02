@@ -34,7 +34,9 @@
   "trustedDependencies": [],
   "overrides": {
     "dompurify": "3.4.17",
+    "node-forge": "1.4.4",
     "vite": "npm:@voidzero-dev/vite-plus-core@1.6.0",
-    "vitest": "5.1.0"
+    "vitest": "5.1.0",
+    "ws": "8.23.0"
   }
 }
