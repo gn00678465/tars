@@ -2,7 +2,7 @@
 name: beancount-ledger
 description: 在擁有者的 beancount 帳本記帳與查帳。這個入口用入庫的 fava-ledger 腳本，網頁上欄位不齊時顯示記帳表單。
 upstream_path: beancount-ledger/SKILL.md
-upstream_sha256: 1aab9877072e443311db70f7b360abe972ea2213e955edaf0e088665e6ed02cc
+upstream_sha256: f5b815b3418521bebb7c2e6b20d62ed0b724af800099fe177de32e57cc945dc9
 ---
 
 # 在 beancount 帳本記帳（tars chat 與遠端網頁）

@@ -1,10 +1,10 @@
 {
   "beancount-ledger": {
     "repo": "https://github.com/gn00678465/beancount-fava",
-    "commit": "2201d176420dd33453320b7e1d5e78000e5e80c1",
+    "commit": "63f85c04702681e5b6e7439dc22198ee0ce8f184",
     "path": "skills/beancount-ledger",
     "license": "none (upstream has no license file; owner's own repo)",
-    "copied": "2026-11-15",
+    "copied": "2026-12-02",
     "files": [
       "SKILL.md"
     ]
