@@ -23,7 +23,7 @@
   - `label` 寫「中文名（帳戶全名）」，例如 `錢包（Assets:Cash:Wallet）`。`name_zh` 是 null 時，`label` 就只寫帳戶全名。
   - `label` 只能是帳戶全名本身，或「中文名」接全形括號包住的同一個 `value`。括號裡的帳戶和 `value` 不同、用半形括號、括號後面還有字，`ui_show` 都會拒絕。`value` 不能是空字串，不要加「請選擇」之類的空選項。
 - `dataModel` 的預填值：
-  - `date` 是 `YYYY-MM-DD`，預設今天。
+  - `date` 是 `YYYY-MM-DD`，預設是最後一個 `<tars-time>` 的日期。下面範例的 `2026-11-23` 只示範格式。
   - `amount`、`narration`、`payee` 是字串，不知道時給空字串。
   - `target`、`source` 是字串：預選一個帳戶時寫帳戶全名，不預選時寫空字串，欄位會先是空的。預選的帳戶要在選項裡。
 

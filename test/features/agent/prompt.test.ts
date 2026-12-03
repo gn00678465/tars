@@ -286,7 +286,7 @@ describe("ledger-chat.md (beancount-ledger for tars chat and the web page)", () 
       "先用 wiki 的帳戶對應頁",
       "wiki 頁已經能決定 `source` 與 `target` 時，不要讀帳戶清單",
       "用 `accounts` 讀一次帳戶清單，同一個對話讀過就沿用。不要用 `query` 查帳戶",
-      "不要另外查今天的日期：在這一次查詢裡用 `today()`",
+      "日期用最後一個 `<tars-time>` 的日期，不要另外查今天的日期，也不要在查詢裡用 `today()`",
       "這一筆總共兩張核准卡：查重複與 `add`。要讀帳戶清單時最多三張",
     ])
       expect(text).toContain(part);

@@ -35,7 +35,7 @@ upstream_sha256: 9df4516b2bebabd0ac3c9998501d0e512241bddbd600c6c81cf587181fec115
    - 在終端的 tars chat 沒有表單，用一個問題問完缺的欄位。
 2. 決定帳戶：先用 wiki 的帳戶對應頁（`<wiki-index>` 裡記帳帳戶的那一頁，還沒讀過就 `file_read` 讀一次）。wiki 頁已經能決定 `source` 與 `target` 時，不要讀帳戶清單。wiki 頁沒有那個帳戶、或對到不只一個時，用 `accounts` 讀一次帳戶清單，同一個對話讀過就沿用。不要用 `query` 查帳戶。清單裡 `name_zh` 對到擁有者的用詞時，直接用那個帳戶。
 3. 用 `query` 查同一天、同金額的交易，例如 `SELECT date, flag, narration, account, position, links WHERE date = 2026-09-24 AND number = 190`。查到時列出那筆並問擁有者是否仍要新增，不要寫入。
-   - 擁有者沒給日期、只說今天或只給時刻時，不要另外查今天的日期：在這一次查詢裡用 `today()`，例如 `SELECT today() AS today, date, flag, narration, account, position, links WHERE date = today() AND number = 128`，`add` 的日期用回應裡的 `today`。
+   - 擁有者沒給日期、只說今天或只給時刻時，日期用最後一個 `<tars-time>` 的日期，不要另外查今天的日期，也不要在查詢裡用 `today()`。
    - 欄位齊全、wiki 頁能決定帳戶時，這一筆總共兩張核准卡：查重複與 `add`。要讀帳戶清單時最多三張；擁有者把 `accounts` 設成自動執行時，讀帳戶清單不出卡。
 4. 欄位齊全、查過重複後，直接執行 `add` 寫入。`add` 的核准卡會列出完整的指令與參數，擁有者在那張卡確認，不另外預覽。只有擁有者要求預覽時才帶 `--dry-run`。
    - 帳戶可以寫全名或中文名稱。照擁有者的用詞送出，不要自己換成別的帳戶。
