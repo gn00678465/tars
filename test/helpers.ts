@@ -6,6 +6,7 @@ import { TarsError } from "../src/core/exit.ts";
 import type { Io } from "../src/core/io.ts";
 import type { SecretName, SecretStore } from "../src/core/secrets.ts";
 import type { Terminal } from "../src/core/terminal.ts";
+import type { ApprovalFields, ScriptApprovalFields } from "../src/features/agent/types.ts";
 import type { Deps } from "../src/main.ts";
 
 export interface CapturedIo extends Io {
@@ -122,4 +123,10 @@ export function scriptedTerminal(answers: readonly Answer[]): ScriptedTerminal {
       closed = true;
     },
   };
+}
+
+/** A script card's fields; an MCP card here is the test's mistake. */
+export function scriptFields(f: ApprovalFields | undefined): ScriptApprovalFields {
+  if (f?.action !== "run_script") throw new Error(`not a script card: ${JSON.stringify(f)}`);
+  return f;
 }

@@ -97,9 +97,17 @@ export type KnownSkill = {
   readonly description: string;
 };
 
-/** The skill index and MEMORY.md the model knows after a message. */
+/** An active MCP server as layer 2 lists it. */
+export type KnownMcp = {
+  readonly name: string;
+  readonly summary: string;
+};
+
+/** The skill index, the MCP servers and MEMORY.md the model knows after a message. */
 export type Known = {
   readonly skills: KnownSkill[];
+  /** Absent in a known written before M4: no server was listed then. */
+  readonly mcp?: KnownMcp[];
   readonly memorySha256: string;
 };
 
@@ -119,14 +127,23 @@ export type TarsUserData = {
 
 const byName = (a: KnownSkill, b: KnownSkill) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0);
 const skillLine = (s: KnownSkill) => escapeTarsTags(`${s.name}：${s.description}`);
+const mcpByName = (a: KnownMcp, b: KnownMcp) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0);
+const mcpLine = (m: KnownMcp) => escapeTarsTags(`${m.name}：${m.summary}`);
 
-export function contextBlock(skills: readonly KnownSkill[], memory: BootFile): string {
+export function contextBlock(
+  skills: readonly KnownSkill[],
+  mcp: readonly KnownMcp[],
+  memory: BootFile,
+): string {
   const lines = skills.toSorted(byName).map(skillLine);
+  const servers = mcp.toSorted(mcpByName).map(mcpLine);
   return [
     "<tars-context>",
-    "這是對話開始時的 skill 索引與擁有者記憶，由程式產生。之後有變動時，會另外附 <tars-change>。",
+    "這是對話開始時的 skill 索引、可用的 MCP server 與擁有者記憶，由程式產生。之後有變動時，會另外附 <tars-change>。",
     "可用的 skills：",
     ...(lines.length === 0 ? ["（沒有）"] : lines),
+    "可用的 MCP server（用 mcp_call 呼叫，工具清單用 mcp_list 看）：",
+    ...(servers.length === 0 ? ["（沒有）"] : servers),
     `${composeBootBlock(memory)}</tars-context>`,
   ].join("\n");
 }
@@ -135,6 +152,7 @@ export function contextBlock(skills: readonly KnownSkill[], memory: BootFile): s
 export function changeBlock(
   base: Known,
   skills: readonly KnownSkill[],
+  mcp: readonly KnownMcp[],
   memory: BootFile,
   at: Date,
   timeZone: string,
@@ -152,8 +170,22 @@ export function changeBlock(
     .filter((s) => was.has(s.name) && was.get(s.name) !== s.description)
     .map((s) => `說明改過：${skillLine(s)}`);
   const skillLines = [...added, ...removed, ...described];
+  const wasMcp = new Map((base.mcp ?? []).map((m) => [m.name, m.summary]));
+  const isMcp = new Map(mcp.map((m) => [m.name, m.summary]));
+  const mcpSorted = mcp.toSorted(mcpByName);
+  const mcpLines = [
+    ...mcpSorted.filter((m) => !wasMcp.has(m.name)).map((m) => `新增：${mcpLine(m)}`),
+    ...(base.mcp ?? [])
+      .toSorted(mcpByName)
+      .filter((m) => !isMcp.has(m.name))
+      .map((m) => escapeTarsTags(`移除：${m.name}`)),
+    ...mcpSorted
+      .filter((m) => wasMcp.has(m.name) && wasMcp.get(m.name) !== m.summary)
+      .map((m) => `說明改過：${mcpLine(m)}`),
+  ];
   const parts: string[] = [];
   if (skillLines.length > 0) parts.push(`skills 索引在 ${when} 前改過。`, ...skillLines);
+  if (mcpLines.length > 0) parts.push(`MCP server 在 ${when} 前改過。`, ...mcpLines);
   if (memory.sha256 !== base.memorySha256)
     parts.push(
       `MEMORY.md 在 ${when} 前改過（sha256 ${memory.sha256}）。下面是現在的全文，以這份為準：`,
@@ -183,6 +215,8 @@ export interface InputParts {
   readonly via: "tty" | "remote";
   readonly mode: StatusMode;
   readonly skills: readonly KnownSkill[];
+  /** The active MCP servers, from deps.mcp.listed() each turn. */
+  readonly mcp: readonly KnownMcp[];
   readonly memory: BootFile;
   /** knownFrom the conversation's context view; undefined puts the whole context in. */
   readonly base: Known | undefined;
@@ -198,13 +232,14 @@ export function composeInput(p: InputParts): {
   const blocks: [BlockRole, string][] = [];
   const known: Known = {
     skills: p.skills.map((s) => ({ name: s.name, description: s.description })),
+    mcp: p.mcp.map((m) => ({ name: m.name, summary: m.summary })),
     memorySha256: p.memory.sha256,
   };
   const change =
     p.base === undefined
       ? undefined
-      : changeBlock(p.base, p.skills, p.memory, p.receivedAt, p.timeZone);
-  if (p.base === undefined) blocks.push(["context", contextBlock(p.skills, p.memory)]);
+      : changeBlock(p.base, p.skills, p.mcp, p.memory, p.receivedAt, p.timeZone);
+  if (p.base === undefined) blocks.push(["context", contextBlock(p.skills, p.mcp, p.memory)]);
   if (p.wiki !== undefined) blocks.push(["wiki", p.wiki.text]);
   if (change !== undefined) blocks.push(["change", change]);
   const owner = escapeTarsTags(p.text);

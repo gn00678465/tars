@@ -32,13 +32,7 @@ import {
   status as budgetStatus,
   turnSpent,
 } from "../ledger.ts";
-import {
-  buildSystem,
-  loadSkillIndex,
-  thinkingKey,
-  TOOL_SPECS,
-  type SkillEntry,
-} from "../prompt.ts";
+import { buildSystem, loadSkillIndex, thinkingKey, type SkillEntry } from "../prompt.ts";
 import { reconcileRows, writeMissingTurnErrors, type ReconcileReport } from "../reconcile.ts";
 import {
   errorText,
@@ -64,7 +58,8 @@ import {
 } from "../types.ts";
 import type { Frontend } from "../frontend.ts";
 import type { CancelTimer, CoreDeps } from "./deps.ts";
-import { createTarsExtension, type ExtensionHost, type Summarizer } from "./extension.ts";
+import { createTarsExtension, toolKit, type ExtensionHost, type Summarizer } from "./extension.ts";
+import { createMcpExtension, MODEL_TOOL_SPECS } from "./mcp-plugin.ts";
 import {
   ApprovalWake,
   createApprovalBus,
@@ -251,10 +246,13 @@ export function createEngine(deps: CoreDeps, opts: EngineOptions = {}) {
     system: () => system,
     ...(opts.faults === undefined ? {} : { faults: opts.faults }),
   };
-  const extension = createTarsExtension(host, {
-    summary: opts.summary ?? "pi",
-    ...(opts.summarize === undefined ? {} : { summarize: opts.summarize }),
-  });
+  const extensions = [
+    createTarsExtension(host, {
+      summary: opts.summary ?? "pi",
+      ...(opts.summarize === undefined ? {} : { summarize: opts.summarize }),
+    }),
+    createMcpExtension(host, toolKit(host)),
+  ];
 
   const projector = createProjector({
     db,
@@ -362,7 +360,7 @@ export function createEngine(deps: CoreDeps, opts: EngineOptions = {}) {
   /** The tokens the next request of this context is expected to take, from its bytes. */
   function estimateContext(messages: readonly Message[], sys: readonly SystemBlock[]): number {
     const bytes =
-      utf8Bytes(JSON.stringify(TOOL_SPECS)) +
+      utf8Bytes(JSON.stringify(MODEL_TOOL_SPECS)) +
       sys.reduce((n, b) => n + utf8Bytes(b.text), 0) +
       utf8Bytes(JSON.stringify(messages));
     return estimateInput({ fullBytes: bytes, newBytes: 0, lastTotal: 0 });
@@ -488,6 +486,7 @@ export function createEngine(deps: CoreDeps, opts: EngineOptions = {}) {
       via: frontend.via,
       mode: frontend.via === "remote" && approvals.mode(db) === "auto" ? "Auto" : "Manual",
       skills,
+      mcp: deps.mcp.listed(),
       memory,
       base: knownFrom(current?.view.entries ?? []),
       ...(fresh === undefined ? {} : { wiki: fresh }),
@@ -629,7 +628,7 @@ export function createEngine(deps: CoreDeps, opts: EngineOptions = {}) {
     const view = await piConv.context(BG);
     const key = thinkingKey({
       system: a.sys,
-      tools: TOOL_SPECS,
+      tools: MODEL_TOOL_SPECS,
       compactionId: view.head === undefined ? "" : String(view.head),
     });
     const t: Live = {
@@ -1050,7 +1049,7 @@ export function createEngine(deps: CoreDeps, opts: EngineOptions = {}) {
   async function start(): Promise<StartReport> {
     harness = await openTarsHarness(deps, {
       models: tarsModels.models,
-      extension,
+      extensions,
       limits: () => limits,
       // Only Pi's own word for what happened: a report's error may hold a provider's text.
       onReport: (r: Report) =>

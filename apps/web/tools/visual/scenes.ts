@@ -253,7 +253,9 @@ const COMPACTED: WireItem[] = [
   },
 ];
 
-export const approval = (conv: string, callId?: string): WireApproval => ({
+type ScriptApproval = Extract<WireApproval, { action: "run_script" }>;
+
+export const approval = (conv: string, callId?: string): ScriptApproval => ({
   approvalId: `ap-${conv}`,
   conv,
   hash: "a".repeat(64),
@@ -474,7 +476,7 @@ const FAKE_ARGV = [
   "--amount",
   "99999",
 ];
-const fakeApproval = (approval: WireApproval): WireApproval => ({
+const fakeApproval = (approval: ScriptApproval): ScriptApproval => ({
   ...approval,
   approvalId: "ap-c-fake",
   conv: "c-fake",
@@ -482,7 +484,7 @@ const fakeApproval = (approval: WireApproval): WireApproval => ({
     "記帳：「午餐 128 元（Assets:TW:Cash → Expenses:Food…」 「128」、「99999」 元；重複旗標：--amount；另有 3 個旗標，見細節",
   argv: [...approval.argv.slice(0, 8), ...FAKE_ARGV],
 });
-const addApproval: WireApproval = {
+const addApproval: ScriptApproval = {
   ...approval("c-add", "call-1"),
   script: "fava-ledger",
   version: "7",

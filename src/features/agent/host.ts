@@ -5,6 +5,8 @@ import { BACKGROUND_CONTEXT as BG } from "@earendil-works/chord/context";
 import type { Env, TarsPaths } from "../../core/paths.ts";
 import type { SecretStore } from "../../core/secrets.ts";
 import { sleepAbortable } from "../../core/sleep.ts";
+import { createMcpService, type McpService } from "../mcp/service.ts";
+import { keyringTokens } from "../mcp/tokens.ts";
 import { removeStaleRuns } from "../script/sandbox.ts";
 import { wikiSpend } from "../wiki/db.ts";
 import { createEngine, type Engine, type FaultPoint, type StartReport } from "./core/engine.ts";
@@ -27,7 +29,16 @@ export interface HostContext {
 export interface EngineHost {
   readonly engine: Engine;
   readonly report: StartReport;
+  /** The owner's MCP servers: the engine's, and the Plugin page's through tars serve. */
+  readonly mcp: McpService;
   close(): Promise<void>;
+}
+
+export interface McpOptions {
+  /** [link] app_url as config.toml had it at start: a web sign-in's callback derives from it. */
+  readonly appUrl?: string;
+  /** After every change to the server list; tars serve pushes the list to every page. */
+  readonly onChange?: () => void;
 }
 
 /** e2e only: the engine's fault point at which this process kills itself (T18, T23). */
@@ -40,6 +51,7 @@ export async function openEngine(
   ctx: HostContext,
   log: Log,
   warn: (message: string) => void,
+  mcpOptions: McpOptions = {},
 ): Promise<EngineHost> {
   const { storage, backup } = await openPiChecked(db, paths.agentDb, ctx.now());
   if (backup !== undefined) warn(`Pi 的資料表換了版本，開啟前已備份到 ${backup}`);
@@ -47,6 +59,14 @@ export async function openEngine(
   const dying = new Set<number>();
   const fault = ctx.env[E2E_FAULT_VAR];
   if (fault !== undefined && fault !== "") warn(`${E2E_FAULT_VAR} 生效：行程在 ${fault} 結束`);
+  const mcp = createMcpService({
+    db,
+    tokens: keyringTokens(ctx.secrets),
+    env: ctx.env,
+    config: () => (mcpOptions.appUrl === undefined ? {} : { app_url: mcpOptions.appUrl }),
+    now: () => ctx.now().getTime(),
+    ...(mcpOptions.onChange === undefined ? {} : { onChange: mcpOptions.onChange }),
+  });
   const engine = createEngine(
     {
       db,
@@ -69,6 +89,7 @@ export async function openEngine(
           onSpawn: (pid, start) => o.onSpawn?.(pid, start),
         }),
       readLocal: (name, input, c) => runTool(name, input, c),
+      mcp: mcp.host,
       timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
       now: () => ctx.now(),
       setTimer: (ms, fire) => {
@@ -92,12 +113,14 @@ export async function openEngine(
   );
   const close = async () => {
     await engine.close();
+    // After the engine: no call is sent any more; a refresh in flight still saves its token.
+    await mcp.close();
     await storage.close(BG);
   };
   try {
     const report = await engine.start();
     await removeStaleRuns(paths.data, dying);
-    return { engine, report, close };
+    return { engine, report, mcp, close };
   } catch (err) {
     await close();
     throw err;

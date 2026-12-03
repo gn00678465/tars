@@ -1,4 +1,4 @@
-// T93, the notices half: THIRD_PARTY_NOTICES.md covers pi-mcp and what it brings.
+// T93: THIRD_PARTY_NOTICES.md covers pi-mcp and what it brings; GLOSSARY.md has M4's words.
 import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -21,4 +21,15 @@ test("T93 THIRD_PARTY_NOTICES.md names pi-mcp, its dependencies and the MCP Type
     "The ISC License",
   ])
     expect(section).toContain(part);
+});
+
+test("T93 GLOSSARY.md: four ways to run unasked, and the three M4 terms", () => {
+  const glossary = readFileSync(join(REPO, "GLOSSARY.md"), "utf8");
+  const unasked = glossary.slice(glossary.indexOf("**免核准**"));
+  const entry = unasked.slice(0, unasked.indexOf("\n\n", unasked.indexOf("\n") + 1));
+  expect(entry).toContain("有四條路徑");
+  expect(entry).toContain("readOnlyHint: true");
+  expect(entry).toContain("destructiveHint: true");
+  for (const term of ["**Plugin（內建）**", "**Remote MCP server**", "**釘選**"])
+    expect(glossary).toContain(term);
 });

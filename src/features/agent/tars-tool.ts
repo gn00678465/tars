@@ -37,10 +37,10 @@ import {
 } from "../script/out-dir.ts";
 import { cutUtf8 } from "./bytes.ts";
 import type { ToolOutcome } from "./tools.ts";
-import type { ApprovalFields, ToolSpec } from "./types.ts";
+import type { ScriptApprovalFields, ToolSpec } from "./types.ts";
 
 /** The approval card's fields that come from the script; the approval adds its id and expiry. */
-export type ScriptFields = Omit<ApprovalFields, "approvalId" | "expiresAt">;
+export type ScriptFields = Omit<ScriptApprovalFields, "approvalId" | "expiresAt">;
 
 export type Classified =
   | { readonly kind: "allow"; readonly canonicalArgv: string[]; readonly timeoutMs: number }

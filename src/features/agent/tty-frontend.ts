@@ -76,10 +76,27 @@ export const argvText = (argv: readonly string[]) =>
     )
     .join(" ");
 
+const MCP_REASON_TEXT = {
+  destructive: "工具標示會刪改資料",
+  not_read_only: "工具沒有標示唯讀",
+  changed: "工具定義和連線時釘選的不同",
+} as const;
+
 /** The card the owner approves from: everything the hash covers, in words. */
 export function approvalCard(a: ApprovalRecord): string {
   const f = a.fields;
   const line = (text: string) => visible(text).replace(/\n/g, "\\n");
+  if (f.action === "mcp_call")
+    return [
+      "── 需要你核准 ──",
+      line(`MCP 工具：${f.server}/${f.tool}${f.title === undefined ? "" : `（${f.title}）`}`),
+      line(`server 網址：${f.serverUrl}`),
+      line(`說明：${f.description}`),
+      line(`參數：${f.arguments}`),
+      line(`需要核准的原因：${f.reasons.map((r) => MCP_REASON_TEXT[r]).join("；")}`),
+      `期限：${new Date(f.expiresAt).toISOString()}（核准編號 ${shortId(f.approvalId)}）`,
+      "",
+    ].join("\n");
   return [
     "── 需要你核准 ──",
     line(`腳本：${f.script}（版本 ${f.version}）`),

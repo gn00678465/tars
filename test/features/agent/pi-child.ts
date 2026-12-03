@@ -2,6 +2,7 @@
 // bun pi-child.ts '<ChildPlan JSON>'
 import type { FaultPoint } from "../../../src/features/agent/core/engine.ts";
 import type { FakeAnthropic } from "../../fakes/anthropic.ts";
+import { activate } from "../mcp/engine-fixture.ts";
 import { all, piHarness } from "./pi-fixture.ts";
 
 export interface ChildPlan {
@@ -19,6 +20,8 @@ export interface ChildPlan {
   readonly summary?: "pi" | "tars";
   /** A message on a new conversation, sent first and left running. */
   readonly parallel?: string;
+  /** A fake MCP server's origin: "search" on it is added and signed in before the turn. */
+  readonly mcp?: string;
 }
 
 const plan = JSON.parse(process.argv[2] ?? "{}") as ChildPlan;
@@ -45,6 +48,9 @@ const at = (p: string) => {
 const h = await piHarness({
   home: plan.home,
   fake: { url: plan.url } as FakeAnthropic,
+  ...(plan.mcp === undefined
+    ? {}
+    : { extraEnv: { TARS_E2E_MCP_ORIGIN: plan.mcp }, appUrl: "https://app.example.test" }),
   engine: {
     faults: at,
     ...(plan.summary === undefined ? {} : { summary: plan.summary }),
@@ -74,6 +80,7 @@ h.frontend.show = async (r) => {
       void h.engine.decide({ approvalId: r.id, decision: "approved", hash: r.hash, via: "tty" });
     });
 };
+if (plan.mcp !== undefined) await activate(h.mcp, "search", `${plan.mcp}/mcp`);
 const signal = new AbortController().signal;
 if (plan.parallel !== undefined) {
   void h.turn(plan.parallel);

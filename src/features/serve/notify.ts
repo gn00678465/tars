@@ -116,7 +116,9 @@ export class Notifier {
     return this.enqueue(
       "approval",
       "TARS 等待核准",
-      `執行腳本 ${a.fields.script}（${shortId(a.id)}）`,
+      a.fields.action === "mcp_call"
+        ? `呼叫 MCP 工具 ${a.fields.server}/${a.fields.tool}（${shortId(a.id)}）`
+        : `執行腳本 ${a.fields.script}（${shortId(a.id)}）`,
       () => true,
       true,
     );

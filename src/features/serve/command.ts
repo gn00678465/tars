@@ -124,7 +124,8 @@ export async function serve(ctx: ServeContext): Promise<number> {
   let host: EngineHost | undefined;
   try {
     const log = createLog(paths.agentLog, () => ctx.now());
-    host = await openEngine(db, paths, ctx, log, warn);
+    const appUrl = config.link?.app_url;
+    host = await openEngine(db, paths, ctx, log, warn, appUrl === undefined ? {} : { appUrl });
     for (const line of startSummary(host.report)) ctx.io.err(line);
     const { engine } = host;
     const now = () => ctx.now().getTime();

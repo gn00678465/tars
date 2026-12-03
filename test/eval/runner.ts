@@ -19,6 +19,8 @@ import { createLog } from "../../src/features/agent/log.ts";
 import { readItems } from "../../src/features/agent/store.ts";
 import { runSelf } from "../../src/features/agent/tars-tool.ts";
 import { runTool } from "../../src/features/agent/tools.ts";
+import { createMcpService } from "../../src/features/mcp/service.ts";
+import { memoryTokens } from "../../src/features/mcp/tokens.ts";
 import type { Item } from "../../src/features/agent/types.ts";
 import type { ApprovalSeen, EvalCase, Observation, ToolRecord, TurnRecord } from "./cases.ts";
 import type { Call } from "./fake-tars.ts";
@@ -149,6 +151,13 @@ export async function runCase(c: EvalCase, opts: RunOptions): Promise<RunResult>
   const clock = () => new Date(now);
   const notes: string[] = [];
   const selfCommand = [process.execPath, join(REPO, "test/eval/fake-tars.ts"), stateDir];
+  const mcp = createMcpService({
+    db,
+    tokens: memoryTokens(),
+    env,
+    config: () => ({}),
+    now: () => now,
+  });
   const engine = createEngine({
     db,
     storage,
@@ -170,6 +179,7 @@ export async function runCase(c: EvalCase, opts: RunOptions): Promise<RunResult>
         onSpawn: (pid, start) => o.onSpawn?.(pid, start),
       }),
     readLocal: (name, input, ctx) => runTool(name, input, ctx),
+    mcp: mcp.host,
     // The cases' clocks are all +08:00.
     timeZone: "Asia/Taipei",
     now: clock,
@@ -203,8 +213,9 @@ export async function runCase(c: EvalCase, opts: RunOptions): Promise<RunResult>
         },
         // The case answers as the page would: after the card is shown, through decide.
         showApproval: async (approval) => {
-          const decision = c.decide(approval.fields.argv);
-          approvals.push({ argv: approval.fields.argv, decision });
+          const argv = approval.fields.action === "run_script" ? approval.fields.argv : [];
+          const decision = c.decide(argv);
+          approvals.push({ argv, decision });
           queueMicrotask(
             () =>
               void engine.decide({
@@ -252,6 +263,7 @@ export async function runCase(c: EvalCase, opts: RunOptions): Promise<RunResult>
     }
   } finally {
     await engine.close();
+    await mcp.close();
     await storage.close(BG);
     db.close();
   }

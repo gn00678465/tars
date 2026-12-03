@@ -2,6 +2,7 @@
 import type { SqliteStorage } from "@earendil-works/pi-durable/storage/sqlite";
 import type { Env, TarsPaths } from "../../../core/paths.ts";
 import type { Provider, SecretStore } from "../../../core/secrets.ts";
+import type { McpHost } from "../../mcp/service.ts";
 import type { WikiSpend } from "../../wiki/db.ts";
 import type { ProviderConfig } from "../config.ts";
 import type { Log } from "../log.ts";
@@ -44,6 +45,8 @@ export interface CoreDeps {
     input: unknown,
     ctx: ReadToolContext,
   ): Promise<ToolOutcome>;
+  /** The owner's MCP servers, for layer 2, the gate and the three MCP tools. */
+  readonly mcp: McpHost;
   /** `<tars-time>` 的時區：tars 本機端的 IANA 名稱。 */
   readonly timeZone: string;
   /** The one clock: approval deadlines, budget days, Pi's sleeps, the start wait. */

@@ -115,6 +115,8 @@ export class McpUnavailableError extends Error {
 export interface McpHost {
   /** The active servers by name, for layer 2. Reads the database only. */
   listed(): { name: string; summary: string }[];
+  /** Every server by name, needs_auth ones too, for mcp_list. */
+  rows(): McpServerRow[];
   row(name: string): McpServerRow | undefined;
   /** Finds the server by name and reads tools/list; returns the binding it read them under. */
   tools(
@@ -190,6 +192,9 @@ const isAuthError = (err: unknown) =>
   err instanceof McpOAuthAuthorizationRequiredError ||
   err instanceof McpAuthRequiredError ||
   err instanceof McpCallRejectedError;
+
+const byName = (a: { name: string }, b: { name: string }) =>
+  a.name < b.name ? -1 : a.name > b.name ? 1 : 0;
 
 const errorText = (err: unknown) => (err instanceof Error ? err.message : String(err));
 
@@ -358,7 +363,8 @@ export function createMcpService(deps: McpServiceDeps): McpService {
         .all(db)
         .filter((r) => r.status === "active")
         .map((r) => ({ name: r.name, summary: r.summary }))
-        .toSorted((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0)),
+        .toSorted(byName),
+    rows: () => store.all(db).toSorted(byName),
     row: (name) => store.byName(db, name),
     tools: async (name, signal) => {
       const row = store.byName(db, name);

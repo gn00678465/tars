@@ -4,7 +4,7 @@ import { Registry, type Timers } from "../../../src/features/serve/access.ts";
 import { Notifier, type NotifyDeps } from "../../../src/features/serve/notify.ts";
 import { linkSend, type Hub } from "../../../src/features/serve/remote-frontend.ts";
 import type { Log, LogEvent, LogFields } from "../../../src/features/agent/log.ts";
-import type { ApprovalRecord } from "../../../src/features/agent/types.ts";
+import type { ApprovalRecord, ScriptApprovalFields } from "../../../src/features/agent/types.ts";
 
 /** Timers the test moves by hand; nothing fires until advance() passes its time. */
 export interface ManualTimers extends Timers {
@@ -129,7 +129,9 @@ export function ready(hub: TestHub, conn: string, subscribed?: string): void {
 export const APPROVAL_ID = "01a1fd71-be41-71e7-809a-4bb1e56800aa";
 
 /** A pending approval for script `notes`, its argv holding text no notification may carry. */
-export const approvalRecord = (over: Partial<ApprovalRecord> = {}): ApprovalRecord => ({
+export const approvalRecord = (
+  over: Partial<Omit<ApprovalRecord, "fields">> & { readonly fields?: ScriptApprovalFields } = {},
+): ApprovalRecord & { readonly fields: ScriptApprovalFields } => ({
   id: APPROVAL_ID,
   toolCallId: "call-1",
   convId: "01a1fd71-be41-71e7-809a-4bb1e56800cc",

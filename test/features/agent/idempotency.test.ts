@@ -10,7 +10,7 @@ import type { TurnOutcome } from "../../../src/features/agent/core/engine.ts";
 import { REFUSE_NOTE, REUSED_NOTE } from "../../../src/features/agent/idempotency.ts";
 import { readItems } from "../../../src/features/agent/store.ts";
 import { tarsCall, text } from "../../fakes/anthropic.ts";
-import { TEST_NOW, tempHome } from "../../helpers.ts";
+import { scriptFields, TEST_NOW, tempHome } from "../../helpers.ts";
 import { installSample, sampleScript } from "../script/sample.ts";
 import { engineHarness, MODEL_ID, type EngineHarness } from "./engine-fixture.ts";
 
@@ -108,7 +108,8 @@ const run = (name: string, sub = "add", what = "午餐") => [
   "--what",
   what,
 ];
-const cards = (h: EngineHarness) => h.frontend.approvals.map((a) => a.fields.actionText);
+const cards = (h: EngineHarness) =>
+  h.frontend.approvals.map((a) => scriptFields(a.fields).actionText);
 const HEAD = `${REUSED_NOTE}；${REFUSE_NOTE}。`;
 /** A crash after the run started, as reconcile leaves it: the last call is interrupted. */
 const crashed = (h: EngineHarness) =>

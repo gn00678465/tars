@@ -1,12 +1,21 @@
 // The neutral format the loop speaks. S3 moves these to packages/protocol.
 
 import type { Provider } from "../../core/secrets.ts";
+import type { McpReason } from "../mcp/policy.ts";
 import type { Price } from "./catalog.ts";
 
 export const EFFORTS = ["low", "medium", "high", "xhigh", "max"] as const;
 export type Effort = (typeof EFFORTS)[number];
 
-export const TOOL_NAMES = ["skill_load", "file_read", "tars", "ui_show"] as const;
+export const TOOL_NAMES = [
+  "skill_load",
+  "file_read",
+  "tars",
+  "ui_show",
+  "mcp_list",
+  "mcp_describe",
+  "mcp_call",
+] as const;
 export type ToolName = (typeof TOOL_NAMES)[number];
 export const isToolName = (name: string): name is ToolName =>
   (TOOL_NAMES as readonly string[]).includes(name);
@@ -318,7 +327,7 @@ export const NOTICE_CODES = [
 ] as const;
 export type NoticeCode = (typeof NOTICE_CODES)[number];
 
-export interface ApprovalFields {
+export interface ScriptApprovalFields {
   readonly action: "run_script";
   readonly script: string;
   readonly version: string;
@@ -335,6 +344,33 @@ export interface ApprovalFields {
   readonly expiresAt: number;
   readonly approvalId: string;
 }
+
+export interface McpApprovalFields {
+  readonly action: "mcp_call";
+  readonly serverId: string;
+  /** The server's generation when the gate read the definitions; a different one refuses the run. */
+  readonly generation: number;
+  readonly server: string;
+  readonly serverUrl: string;
+  readonly tool: string;
+  readonly title?: string;
+  /**
+   * The tool's description, cut at 1000 characters with "…": only a reference. What runs is
+   * server, tool and arguments.
+   */
+  readonly description: string;
+  /** canonicalJson(arguments ?? {}), never cut. */
+  readonly arguments: string;
+  readonly reasons: readonly McpReason[];
+  readonly toolsSha256: string;
+  readonly pinnedSha256: string;
+  readonly expiresAt: number;
+  readonly approvalId: string;
+}
+
+/** Rows wiped by migration 10 hold '{}': a reader tells the kinds apart by action. */
+export type ApprovalFields = ScriptApprovalFields | McpApprovalFields;
+export type McpFields = Omit<McpApprovalFields, "approvalId" | "expiresAt">;
 
 export type ApprovalState = "pending" | "approved" | "denied" | "expired" | "cancelled";
 

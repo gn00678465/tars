@@ -926,8 +926,13 @@ export function App({ socket, now }: { socket: Socket; now: () => number }) {
                   cards={pinned.map((card) => ({
                     id: card.approval.approvalId,
                     ...originOf(card.approval),
-                    script: card.approval.script,
-                    external: card.approval.effects === "external-write",
+                    // The dock's 寫外部 tag is a script's declared effect; an MCP call has none.
+                    ...(card.approval.action === "mcp_call"
+                      ? { script: `${card.approval.server}/${card.approval.tool}`, external: false }
+                      : {
+                          script: card.approval.script,
+                          external: card.approval.effects === "external-write",
+                        }),
                     state: card.resolved !== undefined ? "done" : toDecide(card) ? "wait" : "sent",
                     ...(card.resolved === undefined
                       ? {}

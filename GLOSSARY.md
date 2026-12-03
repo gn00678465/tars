@@ -85,7 +85,18 @@ _Avoid_: 核可（留給入庫核可與套件核可）
 網頁入口上的 Manual 或 Auto，決定哪些動作核准可以不出卡。
 
 **免核准**：
-一次工具呼叫不出核准卡就執行。有三條路徑：影響為 `read-only` 且只連一個固定主機的腳本、唯讀子指令名單、Auto 模式下重複已核准過的動作。
+一次工具呼叫不出核准卡就執行。有四條路徑：影響為 `read-only` 且只連一個固定主機的腳本、唯讀子指令名單、Auto 模式下重複已核准過的動作，以及標示 `readOnlyHint: true`、沒有標示 `destructiveHint: true`、而且 `tools/list` 和連線時釘選的相同的 MCP 工具。
+
+## Plugin 與 MCP
+
+**Plugin（內建）**：
+隨 tars 安裝的 Pi extension，網頁的 Plugin 頁列出它們，不能從網頁安裝。
+
+**Remote MCP server**：
+擁有者用 HTTPS 網址與 OAuth 2.1 接上的 MCP server。
+
+**釘選**：
+第一次授權成功或擁有者按「重新整理定義」時，記下 `tools/list` 的 SHA-256；之後的呼叫拿它比對。重試連線與重新授權都不改它。
 
 ## 中止與副作用
 

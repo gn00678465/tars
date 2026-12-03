@@ -1,4 +1,4 @@
-// tars inside Pi: the four tools, the system sections, and the tool and compaction hooks.
+// tars inside Pi: its four tools, the system sections, and the tool and compaction hooks.
 import type { Context } from "@earendil-works/chord/context";
 import {
   CompactionTask,
@@ -121,18 +121,29 @@ const fromOutcome = (o: ToolOutcome) =>
     ...(o.captured === undefined ? {} : { captured: o.captured }),
   });
 
+/** What a tool of tars's or of the MCP extension needs to find its turn and settle its row. */
+export function toolKit(host: GateHost) {
+  const { deps } = host;
+  const now = () => deps.now().getTime();
+  return {
+    now,
+    liveOf: (api: { conversationId: unknown }) => host.liveTurn(Number(api.conversationId)),
+    placeOf: (api: Pick<ToolExecutionApi, "memo">, ctx: Context) =>
+      api.memo<{ key: string; step: number }>(CALL_MEMO, ctx) as Promise<CallPlace | undefined>,
+    settle: (id: string, o: ToolOutcome | { status: ToolCallEndState }) => {
+      store.settleToolCall(deps.db, id, o.status, now());
+      deps.log.log("tool", { state: o.status });
+    },
+    result,
+    fromOutcome,
+  };
+}
+export type ToolKit = ReturnType<typeof toolKit>;
+
 export function createTarsExtension(host: ExtensionHost, opts: ExtensionOptions) {
   const { deps } = host;
   const { db } = deps;
-  const now = () => deps.now().getTime();
-  const liveOf = (api: { conversationId: unknown }) => host.liveTurn(Number(api.conversationId));
-  const placeOf = (api: Pick<ToolExecutionApi, "memo">, ctx: Context) =>
-    api.memo<{ key: string; step: number }>(CALL_MEMO, ctx) as Promise<CallPlace | undefined>;
-
-  const settle = (id: string, o: ToolOutcome | { status: ToolCallEndState }) => {
-    store.settleToolCall(db, id, o.status, now());
-    deps.log.log("tool", { state: o.status });
-  };
+  const { now, liveOf, placeOf, settle } = toolKit(host);
 
   async function local(
     name: "skill_load" | "file_read",
@@ -169,6 +180,7 @@ export function createTarsExtension(host: ExtensionHost, opts: ExtensionOptions)
       record === undefined
         ? again.kind === "allow"
         : again.kind === "approve" &&
+          record.fields.action === "run_script" &&
           JSON.stringify(again.canonicalArgv) === JSON.stringify(record.fields.argv) &&
           JSON.stringify(again.fields.domains) === JSON.stringify(record.fields.domains);
     if (!same || again.kind === "refuse") {

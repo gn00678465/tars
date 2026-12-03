@@ -18,6 +18,13 @@ import {
   SKILLS,
   TOOL_TEXT_BYTES,
 } from "./limits.ts";
+import {
+  MCP_ARGUMENTS_CHARS,
+  MCP_CARD_DESCRIPTION_CHARS,
+  MCP_URL_CHARS,
+  mcpName,
+  mcpReasons,
+} from "./plugin.ts";
 
 // .max() counts UTF-16 units and the limits are bytes, so these are the second line: the local
 // end cuts by bytes before sending, and every parse checks the whole message's bytes first.
@@ -176,7 +183,7 @@ export const wireConv = z.strictObject({
   effort: wireEffort.optional(),
 });
 
-export const wireApproval = z.strictObject({
+const scriptCard = z.strictObject({
   approvalId: id,
   conv: id,
   hash: z.string().length(64),
@@ -204,12 +211,41 @@ export const wireApproval = z.strictObject({
 });
 
 /**
+ * A call to an owner's MCP server: shown whole, arguments included; the hash binds the server's
+ * id and generation and the definitions read, none of which the page needs. A page older than
+ * this card refuses it, so the page is deployed before the local end is updated.
+ */
+const mcpCard = z.strictObject({
+  approvalId: id,
+  conv: id,
+  hash: z.string().length(64),
+  action: z.literal("mcp_call"),
+  server: mcpName,
+  serverUrl: z.string().max(MCP_URL_CHARS),
+  tool: z.string().min(1).max(128),
+  title: z.string().max(200).optional(),
+  description: z.string().max(MCP_CARD_DESCRIPTION_CHARS),
+  arguments: z.string().max(MCP_ARGUMENTS_CHARS),
+  reasons: mcpReasons,
+  toolsSha256: z.string().length(64),
+  pinnedSha256: z.string().length(64),
+  expiresAt: z.number(),
+  callId: id.optional(),
+});
+
+export const wireApproval = z.discriminatedUnion("action", [scriptCard, mcpCard]);
+
+type CardFields<T> = T extends unknown
+  ? Omit<T, "approvalId" | "conv" | "hash" | "expiresAt">
+  : never;
+
+/**
  * Why an approval card with these fields could not reach a browser whole, or undefined when it
  * can. Checked before the approval exists: a card cut to fit would let the owner approve
  * something other than what runs, and one over the limits never shows at all.
  */
 export function approvalProblem(
-  fields: Omit<z.infer<typeof wireApproval>, "approvalId" | "conv" | "hash" | "expiresAt">,
+  fields: CardFields<z.infer<typeof wireApproval>>,
 ): string | undefined {
   // The fields tars fills in later, at their largest.
   const big = "0".repeat(ID_CHARS);
