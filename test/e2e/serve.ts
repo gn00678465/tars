@@ -1,14 +1,15 @@
 import { Database } from "bun:sqlite";
-import { appendFileSync, mkdirSync, symlinkSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { exportJWK, generateKeyPair, SignJWT, type JWK } from "jose";
 import { PROTOCOL_VERSION } from "@tars/protocol";
-import { E2E_BASE_URL_VAR } from "../../src/features/agent/provider.ts";
+import { E2E_BASE_URL_VAR, E2E_BASE_URL_VARS } from "../../src/features/agent/provider.ts";
 import { E2E_MCP_ORIGIN_VAR } from "../../src/features/mcp/url.ts";
 import { E2E_ACCESS_CERTS_URL_VAR, E2E_LINK_URL_VAR } from "../../src/features/serve/command.ts";
 import { capabilities, startFakeAnthropic, tarsCall, text, toolUse } from "../fakes/anthropic.ts";
 import sample from "../../apps/web/src/components/ledger-form.sample.json";
 import { authorize, startFakeMcp } from "../fakes/mcp.ts";
+import { startFakeStt, sttText } from "../fakes/openrouter-stt.ts";
 import { startFakeRelay } from "../fakes/relay.ts";
 import { runDialog } from "./pty.ts";
 import {
@@ -53,6 +54,24 @@ const pusher = `# /// script
 print("PUSHED")
 `;
 
+/** T137: an external-write script whose delete is a dangerous subcommand (M5-D8). */
+const ledgerish = `# /// script
+# requires-python = ">=3.12"
+# dependencies = []
+#
+# [tool.tars]
+# name = "ledgerish"
+# summary = "e2e ledger with a dangerous delete"
+# domains = ["example.com"]
+# effects = "external-write"
+# dangerous = ["delete"]
+# args = "<subcommand> <anything>"
+# outputs = "one line"
+# exit = { 0 = "ok" }
+# ///
+print("DELETED")
+`;
+
 /** Browser connection ids, as the DO makes them. */
 const conn = (n: number) =>
   `${String(n).repeat(8)}-${String(n).repeat(4)}-4${String(n).repeat(3)}-8${String(n).repeat(3)}-${String(n).repeat(12)}`;
@@ -78,6 +97,8 @@ async function inner(): Promise<number> {
     },
   ];
   const relay = startFakeRelay();
+  // T137(4): OpenRouter's transcription endpoint for the page's microphone.
+  const stt = startFakeStt();
   // T92: a search server the page signs in to; one read-only tool, one that asks.
   const mcp = await startFakeMcp({
     tools: [
@@ -111,6 +132,7 @@ async function inner(): Promise<number> {
     [E2E_LINK_URL_VAR]: relay.url,
     [E2E_ACCESS_CERTS_URL_VAR]: `http://127.0.0.1:${certs.port}`,
     [E2E_MCP_ORIGIN_VAR]: mcp.origin,
+    [E2E_BASE_URL_VARS.openrouter]: stt.url,
   };
   /** An Access JWT as the team would sign it; `exp` in seconds from now. */
   const jwt = (opts: { email?: string; exp?: number } = {}) => {
@@ -210,6 +232,26 @@ async function inner(): Promise<number> {
       turns: [{ expect: "API 金鑰：", send: `${KEY}\n` }],
     });
     if (key.exitCode !== 0) throw new Error(`llm key set failed: ${brief(key)}`);
+    // T137(4): voice needs OpenRouter on and its key; no chat request goes there.
+    const orKey = await runDialog(host, {
+      name: "llm-key-set-openrouter",
+      command: "tars llm key set openrouter",
+      tty: true,
+      env,
+      turns: [{ expect: "API 金鑰：", send: "sk-or-e2e-fake-key\n" }],
+    });
+    if (orKey.exitCode !== 0) throw new Error(`llm key set openrouter failed: ${brief(orKey)}`);
+    const configFile = join(host.fakeHome, ".config/tars/config.toml");
+    const configText = readFileSync(configFile, "utf8");
+    if (!configText.includes("[providers.openrouter]\nenabled = false"))
+      throw new Error("config.toml has no [providers.openrouter] to turn on");
+    writeFileSync(
+      configFile,
+      configText.replace(
+        "[providers.openrouter]\nenabled = false",
+        "[providers.openrouter]\nenabled = true",
+      ),
+    );
     const models = await run(
       "models",
       `tars models refresh && tars models set anthropic/${MODEL} --input 3 --output 15 --cache-read 0.3 --cache-write 3.75 && tars models enable anthropic/${MODEL} && tars models default anthropic/${MODEL}`,
@@ -218,6 +260,12 @@ async function inner(): Promise<number> {
     const script = install(host, "pusher", pusher);
     const venv = await run("venv", `python3 -m venv --without-pip ${script}/venv-${python}`);
     if (venv.exitCode !== 0) throw new Error(`venv failed: ${brief(venv)}`);
+    const ledgerDir = install(host, "ledgerish", ledgerish);
+    const ledgerVenv = await run(
+      "venv-ledgerish",
+      `python3 -m venv --without-pip ${ledgerDir}/venv-${python}`,
+    );
+    if (ledgerVenv.exitCode !== 0) throw new Error(`venv failed: ${brief(ledgerVenv)}`);
     appendFileSync(join(host.fakeHome, ".config/tars/config.toml"), LINK);
     // A throwaway self-signed pair: the link is ws:// here, so it never leaves the keyring.
     const made = Bun.spawnSync(
@@ -678,6 +726,176 @@ async function inner(): Promise<number> {
       `${JSON.stringify(card).slice(0, 200)}; calls ${mcp.calls("web_search")}/${mcp.calls("post_message")} (${beforeApproval} before); ${JSON.stringify(mcpCalls.map((c) => c.state))}; ${JSON.stringify(mcpApprovals)}`,
     );
 
+    // --- T137(1). Full access on a new conversation: an external-write script runs with no
+    // card; a dangerous subcommand still asks, and denied it does not run.
+    type Card = {
+      approvalId: string;
+      hash: string;
+      dangerous?: boolean;
+      allowConversation?: boolean;
+    };
+    const cardsSince = (c: string, from: number) =>
+      msgsTo(c, from).filter((m) => m.kind === "approval.request");
+    const turnCalls = (requestId: string) =>
+      query<{ id: string; state: string }>(
+        `SELECT c.id, c.state FROM tool_calls c JOIN turns t ON t.id = c.turn_id
+         WHERE t.request_id = ? ORDER BY c.rowid`,
+        requestId,
+      );
+    const cardOf = (callId: string) =>
+      query<{ state: string; decided_via: string; auto_basis: string | null }>(
+        "SELECT state, decided_via, auto_basis FROM approvals WHERE tool_call_id = ?",
+        callId,
+      )[0];
+    const fromFull = relay.frames.length;
+    fake.reply(
+      tarsCall("f1", ["script", "run", "pusher", "--", "full"]),
+      tarsCall("f2", ["script", "run", "ledgerish", "--", "delete", "--id", "1"]),
+      text("刪除被拒了"),
+    );
+    const fullSent = send(A, "turn.submit", {
+      requestId: "req-full",
+      text: "推播再刪一筆",
+      fullAccess: true,
+    });
+    const fullAck = await reply(A, fullSent);
+    const dangerReq = await waitMsg(A, (m) => m.kind === "approval.request", 30_000, fromFull);
+    const danger = dangerReq.p.approval as Card;
+    await reply(
+      A,
+      send(A, "approval.decide", {
+        approvalId: danger.approvalId,
+        decision: "denied",
+        hash: danger.hash,
+      }),
+    );
+    await turnEnd(A, "req-full");
+    const fullConv =
+      query<{ conv_id: string }>("SELECT conv_id FROM turns WHERE request_id = 'req-full'")[0]
+        ?.conv_id ?? "";
+    const fullCalls = turnCalls("req-full");
+    const pushCard = cardOf(fullCalls[0]?.id ?? "");
+    const deleteCard = cardOf(fullCalls[1]?.id ?? "");
+    check(
+      "T137-1-full-access",
+      "T137(1) turn.submit with fullAccess: the external-write pusher runs with no card (approvals row auto, full_access); ledgerish delete brings a dangerous card; denied, it does not run",
+      fullAck.kind === "ack" &&
+        cardsSince(A, fromFull).length === 1 &&
+        JSON.stringify(dangerReq.p).includes("ledgerish") &&
+        danger.dangerous === true &&
+        fullCalls.length === 2 &&
+        fullCalls[0]?.state === "done" &&
+        pushCard?.state === "approved" &&
+        pushCard.decided_via === "auto" &&
+        pushCard.auto_basis === "full_access" &&
+        fullCalls[1]?.state !== "done" &&
+        fullCalls[1]?.state !== "running" &&
+        deleteCard?.state === "denied" &&
+        deleteCard.decided_via === "remote",
+      `${fullAck.kind}; cards ${cardsSince(A, fromFull).length}; ${JSON.stringify(danger).slice(0, 160)}; calls ${JSON.stringify(fullCalls.map((c) => c.state))}; ${JSON.stringify(pushCard)}; ${JSON.stringify(deleteCard)}`,
+    );
+
+    // --- T137(2). Full access off: the same call asks again; approved for this conversation,
+    // the next of its kind (same script version and subcommand) does not.
+    const offAck = await reply(A, send(A, "conv.access.set", { full: false }, { conv: fullConv }));
+    const fromOff = relay.frames.length;
+    fake.reply(
+      tarsCall("g1", ["script", "run", "pusher", "--", "full"]),
+      tarsCall("g2", ["script", "run", "pusher", "--", "full", "again"]),
+      text("推了兩次"),
+    );
+    send(A, "turn.submit", { requestId: "req-off", text: "再推兩次" }, { conv: fullConv });
+    const offReq = await waitMsg(A, (m) => m.kind === "approval.request", 30_000, fromOff);
+    const off = offReq.p.approval as Card;
+    const scoped = await reply(
+      A,
+      send(A, "approval.decide", {
+        approvalId: off.approvalId,
+        decision: "approved",
+        hash: off.hash,
+        scope: "conversation",
+      }),
+    );
+    await turnEnd(A, "req-off");
+    const offCalls = turnCalls("req-off");
+    const firstOff = cardOf(offCalls[0]?.id ?? "");
+    const secondOff = cardOf(offCalls[1]?.id ?? "");
+    check(
+      "T137-2-allow-conversation",
+      "T137(2) conv.access.set {full:false}: the same pusher call brings a card; approved with scope conversation, the next pusher call with the same subcommand runs with no card (auto, conversation rule)",
+      offAck.kind === "ack" &&
+        cardsSince(A, fromOff).length === 1 &&
+        off.allowConversation === true &&
+        scoped.kind === "ack" &&
+        offCalls.length === 2 &&
+        offCalls.every((c) => c.state === "done") &&
+        firstOff?.decided_via === "remote" &&
+        secondOff?.decided_via === "auto" &&
+        (secondOff.auto_basis ?? "").startsWith("conversation:"),
+      `${offAck.kind}; cards ${cardsSince(A, fromOff).length}; ${JSON.stringify(off).slice(0, 160)}; ${scoped.kind}; calls ${JSON.stringify(offCalls.map((c) => c.state))}; ${JSON.stringify(firstOff)}; ${JSON.stringify(secondOff)}`,
+    );
+
+    // --- T137(3). ask_owner: question.request, question.answer, and the turn goes on.
+    const fromAsk = relay.frames.length;
+    fake.reply(
+      toolUse("q1", "ask_owner", {
+        title: "排行程",
+        questions: [
+          { question: "室內還是戶外？", options: [{ label: "室內" }, { label: "戶外" }] },
+        ],
+      }),
+      text("那就排室內行程"),
+    );
+    send(A, "turn.submit", { requestId: "req-ask", text: "幫我排週六行程" });
+    const qReq = await waitMsg(A, (m) => m.kind === "question.request", 30_000, fromAsk);
+    const question = qReq.p.question as { questionId: string; title: string };
+    const answered = await reply(
+      A,
+      send(A, "question.answer", {
+        questionId: question.questionId,
+        answers: [{ kind: "choice", choices: [0] }],
+      }),
+    );
+    const askEnd = await turnEnd(A, "req-ask");
+    const qResolved = msgsTo(A, fromAsk).find((m) => m.kind === "question.resolved");
+    const askedBack = JSON.stringify(fake.messages().at(-1)?.body ?? {});
+    const askCalls = turnCalls("req-ask");
+    check(
+      "T137-3-ask-owner",
+      "T137(3) ask_owner: every page gets question.request; question.answer is acked, question.resolved answered; the model reads the answer and the turn completes",
+      question.title === "排行程" &&
+        answered.kind === "ack" &&
+        qResolved?.p.state === "answered" &&
+        askedBack.includes("擁有者的回答") &&
+        askedBack.includes("室內") &&
+        askCalls[0]?.state === "done" &&
+        askEnd.p.state === "completed",
+      `${JSON.stringify(qReq.p).slice(0, 200)}; ${answered.kind}; ${JSON.stringify(qResolved?.p)}; calls ${JSON.stringify(askCalls.map((c) => c.state))}; ${askEnd.p.state}`,
+    );
+
+    // --- T137(4). Voice: voice.transcribe goes to the fake OpenRouter, voice.result ok.
+    stt.reply(sttText("  打開 README.md  ", 0.0005));
+    const voiceId = send(A, "voice.transcribe", {
+      audio: Buffer.alloc(1_500, 7).toString("base64"),
+      format: "webm",
+      durationMs: 4_000,
+    });
+    const voice = await waitMsg(A, (m) => m.kind === "voice.result" && m.re === voiceId, 30_000);
+    const voiceRows = query<{ state: string; cost_usd: number }>(
+      "SELECT state, cost_usd FROM usage WHERE turn_id IS NULL AND provider = 'openrouter'",
+    );
+    check(
+      "T137-4-voice",
+      "T137(4) voice.transcribe with TARS_E2E_OPENROUTER_BASE_URL on the fake: one request to /audio/transcriptions, voice.result ok with the text, booked with no turn",
+      voice.p.state === "ok" &&
+        voice.p.text === "打開 README.md" &&
+        stt.requests.length === 1 &&
+        stt.requests[0]?.path === "/audio/transcriptions" &&
+        voiceRows.length === 1 &&
+        voiceRows[0]?.state === "final",
+      `${JSON.stringify(voice.p)}; requests ${JSON.stringify(stt.requests.map((r) => r.path))}; ${JSON.stringify(voiceRows)}`,
+    );
+
     // --- A card still pending when tars serve is killed (T5 after a restart).
     fake.reply(tarsCall("p3", ["script", "run", "pusher", "--", "y"]), text("不會到這裡"));
     const fromKill = relay.frames.length;
@@ -796,6 +1014,7 @@ async function inner(): Promise<number> {
     await certs.stop(true);
     await fake.stop();
     await mcp.close();
+    stt.stop();
   }
   printChecks(checks);
   return finishChecks(checks, host.work);

@@ -301,8 +301,9 @@ const MUTANTS: readonly Mutant[] = [
     patch: [
       [
         ENGINE,
-        '      mode: frontend.via === "remote" && approvals.mode(db) === "auto" ? "Auto" : "Manual",',
-        '      mode: approvals.mode(db) === "auto" ? "Auto" : "Manual",',
+        // M5: the mode line also names full access; the terminal still skips both.
+        '        frontend.via !== "remote"\n          ? "Manual"\n          : input.fullAccess',
+        '        false\n          ? "Manual"\n          : input.fullAccess',
       ],
     ],
     test: LAYERED,
