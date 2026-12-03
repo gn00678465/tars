@@ -3,11 +3,11 @@ import type { Database } from "bun:sqlite";
 import {
   approvalHash,
   cancel,
-  canonicalJson,
   create,
   decide,
   expire,
 } from "../../../src/features/agent/approvals.ts";
+import { canonicalJson } from "../../../src/core/canonical-json.ts";
 import { newId } from "../../../src/features/agent/store.ts";
 import type { ScriptFields } from "../../../src/features/agent/tars-tool.ts";
 import { agentDb, insertToolCalls, NOW, seedTurn } from "./db-fixture.ts";
@@ -175,6 +175,12 @@ describe("cancel and expire", () => {
 });
 
 describe("canonicalJson and approvalHash", () => {
+  test("T66(c) the script approvalHash is the value it had before canonicalJson moved", () => {
+    expect(approvalHash(base)).toBe(
+      "275cf6f5a198cbcc521b15335454f59906f5e9f0dec56f202d35be9820c5b8be",
+    );
+  });
+
   const base = {
     approvalId: "a",
     convId: "c",

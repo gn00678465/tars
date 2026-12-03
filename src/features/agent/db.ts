@@ -232,6 +232,29 @@ INSERT INTO meta (key, value) SELECT 'vacuum_pending', '10'
 WHERE EXISTS (SELECT 1 FROM conversations) OR EXISTS (SELECT 1 FROM items)
   OR EXISTS (SELECT 1 FROM turns);
 `,
+  // M4: the owner's Remote MCP servers. mcp/store.ts is the only reader and writer; the tokens are
+  // in the keyring (mcp:<id>), and a sign-in in progress only in McpService's memory.
+  `
+CREATE TABLE mcp_servers (
+  id TEXT PRIMARY KEY,
+  name TEXT NOT NULL UNIQUE COLLATE NOCASE,
+  url TEXT NOT NULL UNIQUE,
+  description TEXT NOT NULL DEFAULT '',
+  preset TEXT CHECK (preset IN ('cloudflare-browser-run')),
+  status TEXT NOT NULL CHECK (status IN ('needs_auth', 'active')),
+  summary TEXT NOT NULL DEFAULT '',
+  pinned_tools_sha256 TEXT,
+  pinned_tools_json TEXT,
+  pinned_at INTEGER,
+  auth_epoch INTEGER NOT NULL DEFAULT 0,
+  generation INTEGER NOT NULL DEFAULT 0,
+  last_error TEXT,
+  last_error_at INTEGER,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL,
+  CHECK (status = 'needs_auth' OR pinned_tools_sha256 IS NOT NULL)
+);
+`,
 ];
 
 /** The migrations of agent.db that wipe a table's content (Q3); see openSqlite's clears. */
