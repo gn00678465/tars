@@ -290,7 +290,9 @@ export type RejectReason =
   | BudgetReason
   | "budget_unreadable"
   /** The conversation has a turn running, or Pi work start() could not end yet (contract 8). */
-  | "busy";
+  | "busy"
+  /** No finished reply to fork from at that entry (contract 10). */
+  | "fork_point_invalid";
 
 /** Why a turn ended as failed. */
 export type FailReason =

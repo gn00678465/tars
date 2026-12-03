@@ -6,6 +6,7 @@ import {
   ConversationBusy,
   ProviderDoc,
   type Conversation,
+  type ConversationCreateOptions,
   type ConversationId,
   type EntryId,
   type EntryRecord,
@@ -73,7 +74,7 @@ import {
 import { guardApi, tarsDetail, tarsReason, type GuardHost } from "./guard.ts";
 import { openTarsHarness, type PiLimits } from "./harness.ts";
 import { createTarsModels } from "./models.ts";
-import { createProjector, type ProjectionHooks } from "./project.ts";
+import { copyForkHistory, createProjector, type ProjectionHooks } from "./project.ts";
 
 export const START_ABORT_WAIT_MS = 10_000;
 export const QUARANTINE_POLL_MS = 5000;
@@ -91,6 +92,8 @@ export interface PiTurnInput {
   readonly requestId?: string;
   /** The text is a sent form: that ui_show call's, taken once. Only with convId. */
   readonly uiCall?: string;
+  /** Contract 10: a new conversation from this one's reply at `entry` (default: its last one). Only without convId. */
+  readonly fork?: { readonly convId: string; readonly entry?: number };
 }
 
 type EndState = Exclude<TurnState, "running" | "interrupted">;
@@ -370,6 +373,39 @@ export function createPiEngine(deps: CoreDeps, opts: PiEngineOptions = {}) {
 
   // --- Chat turns.
 
+  interface ForkPoint {
+    readonly source: store.Conversation;
+    readonly at: number;
+    /** The source's context as of `at`: what the fork starts with. */
+    readonly from: NonNullable<Awaited<ReturnType<typeof context>>>;
+  }
+
+  /** Contract 10: where a fork of this conversation starts, or why it cannot. */
+  async function forkPoint(f: NonNullable<PiTurnInput["fork"]>): Promise<ForkPoint | Rejected> {
+    let source: store.Conversation;
+    try {
+      source = store.getConversation(db, f.convId);
+    } catch {
+      return rejected("fork_point_invalid");
+    }
+    if (quarantine.has(source.id) || store.runningTurnId(db, source.id) !== undefined)
+      return rejected("busy");
+    const src = await context(source.piConvId);
+    if (src === undefined) return rejected("fork_point_invalid");
+    await project(source.id);
+    const replies = src.view.entries.filter(
+      (e) =>
+        e.kind === "pi.assistant" &&
+        (e.model?.[0] as { stopReason?: string } | undefined)?.stopReason === "stop" &&
+        store.forkable(db, source.id, Number(e.id)),
+    );
+    const at =
+      f.entry === undefined ? replies.at(-1) : replies.find((e) => Number(e.id) === f.entry);
+    if (at === undefined) return rejected("fork_point_invalid");
+    const view = await src.conv.context(BG, { at: at.id });
+    return { source, at: Number(at.id), from: { conv: src.conv, view } };
+  }
+
   async function runTurn(
     input: PiTurnInput,
     frontend: CoreFrontend,
@@ -400,7 +436,13 @@ export function createPiEngine(deps: CoreDeps, opts: PiEngineOptions = {}) {
 
     const existing =
       input.convId === undefined ? undefined : store.getConversation(db, input.convId);
-    let current = await context(existing?.piConvId ?? null);
+    let fork: ForkPoint | undefined;
+    if (existing === undefined && input.fork !== undefined) {
+      const f = await forkPoint(input.fork);
+      if ("kind" in f) return f;
+      fork = f;
+    }
+    let current = fork === undefined ? await context(existing?.piConvId ?? null) : fork.from;
     if (existing !== undefined && current !== undefined) {
       // Judged on the next request with this message, as the reservation will see it.
       const line = effectiveWindow(s.model, s.limits) * s.limits.context_compact_ratio;
@@ -460,6 +502,8 @@ export function createPiEngine(deps: CoreDeps, opts: PiEngineOptions = {}) {
       const busy = db
         .transaction(() => {
           if (existing !== undefined && store.runningTurnId(db, convId) !== undefined) return true;
+          if (fork !== undefined && store.runningTurnId(db, fork.source.id) !== undefined)
+            return true;
           if (input.uiCall !== undefined && store.uiCallSent(db, convId, input.uiCall))
             throw new Error(`the form of ${input.uiCall} was already sent`);
           if (existing === undefined)
@@ -470,7 +514,10 @@ export function createPiEngine(deps: CoreDeps, opts: PiEngineOptions = {}) {
               model: input.model,
               effort: input.effort,
               now: at,
+              ...(fork === undefined ? {} : { fork: { of: fork.source.id, entry: fork.at } }),
             });
+          if (fork !== undefined)
+            copyForkHistory(db, { source: fork.source.id, child: convId, at: fork.at });
           store.beginTurn(db, {
             id: turnId,
             convId,
@@ -520,10 +567,18 @@ export function createPiEngine(deps: CoreDeps, opts: PiEngineOptions = {}) {
     if (conv.piConvId === null) {
       // B1, then B2: a conversation made here and never linked stays an empty orphan.
       tarsModels.use(s.model);
-      piConv = await H().createConversation(
-        { ownership: { kind: "ownerless" }, agent: { model, thinkingLevel } },
-        BG,
-      );
+      const options: ConversationCreateOptions = {
+        ownership: { kind: "ownerless" },
+        agent: { model, thinkingLevel },
+      };
+      if (conv.fork === undefined) piConv = await H().createConversation(options, BG);
+      else {
+        const of = store.getConversation(db, conv.fork.of).piConvId;
+        const from = of === null ? undefined : await H().conversation(piId(of), BG);
+        if (from === undefined)
+          return finish(convId, turnId, s, frontend, "interrupted", undefined);
+        piConv = await from.fork(conv.fork.entry as unknown as EntryId, options, BG);
+      }
       await opts.faults?.("B1");
       store.linkPi(db, convId, Number(piConv.id));
       await opts.faults?.("B2");

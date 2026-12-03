@@ -35,6 +35,7 @@ export const REASON_TEXT: Readonly<Record<ReasonCode, string>> = {
   daily_cap: "今日花費已到上限",
   turn_cap: "這個回合的花費已到上限",
   busy: "這個對話還有進行中的工作，等它結束再送",
+  fork_point_invalid: "這裡不能分叉：只能從對話目前上下文中一則完整的回覆接下去",
   budget_unreadable: "讀不到 wiki.db 的用量帳（它可能由較新的 tars 建立），請更新 tars",
   request_limit: "這個回合的模型請求次數已到上限",
   provider_spend_limit: "provider 端的花費上限已到",

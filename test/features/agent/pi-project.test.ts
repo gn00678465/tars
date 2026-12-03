@@ -425,6 +425,7 @@ describe("T39 the writers of items", () => {
     // appendItems is the old engine's until G5 removes it with that engine.
     expect(sites.toSorted()).toEqual([
       "src/features/agent/core/project.ts#applyEntries",
+      "src/features/agent/core/project.ts#copyForkHistory",
       "src/features/agent/store.ts#appendItems",
       "src/features/agent/store.ts#insertErrorItem",
     ]);

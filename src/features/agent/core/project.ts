@@ -87,6 +87,61 @@ export interface ProjectionHooks {
 }
 
 /**
+ * Contract 10: the child's items start as the source's up to the fork entry, in order, seq from 1;
+ * a copied compaction's firstKeptSeq points at the child's own row. Run inside step A's transaction.
+ */
+export function copyForkHistory(
+  db: TarsDb,
+  f: { source: string; child: string; at: number },
+): number {
+  const last = db
+    .query("SELECT MAX(seq) AS s FROM items WHERE conv_id = ? AND pi_entry = ?")
+    .get(f.source, f.at) as { s: number | null };
+  if (last.s === null) throw new Error(`entry ${f.at} has no row in ${f.source}`);
+  const rows = db
+    .query(
+      `SELECT seq, turn_id, step, kind, body, created_at, pi_entry, sub, COALESCE(from_conv, conv_id) AS origin
+       FROM items WHERE conv_id = ? AND seq <= ? ORDER BY seq`,
+    )
+    .all(f.source, last.s) as {
+    seq: number;
+    turn_id: string;
+    step: number;
+    kind: string;
+    body: string;
+    created_at: number;
+    pi_entry: number | null;
+    sub: number | null;
+    origin: string;
+  }[];
+  const seqOf = new Map(rows.map((r, i) => [r.seq, i + 1]));
+  const insert = db.query(
+    `INSERT INTO items (conv_id, seq, turn_id, step, kind, body, created_at, pi_entry, sub, from_conv)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+  );
+  rows.forEach((r, i) => {
+    let body = r.body;
+    if (r.kind === "compaction") {
+      const b = JSON.parse(r.body) as { firstKeptSeq: number };
+      body = JSON.stringify({ ...b, firstKeptSeq: seqOf.get(b.firstKeptSeq) ?? 0 });
+    }
+    insert.run(
+      f.child,
+      i + 1,
+      r.turn_id,
+      r.step,
+      r.kind,
+      body,
+      r.created_at,
+      r.pi_entry,
+      r.sub,
+      r.origin,
+    );
+  });
+  return rows.length;
+}
+
+/**
  * One projection transaction over entries already read from Pi (step 4 of contract 3). Returns
  * the rows it wrote; a rerun over the same entries writes none.
  */

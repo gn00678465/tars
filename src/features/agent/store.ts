@@ -36,6 +36,8 @@ export interface Conversation {
   readonly piConvId: number | null;
   /** The key the conversation's last request's thinking was made under (contract 11). */
   readonly thinkingKey: string | null;
+  /** Contract 10: the conversation and Pi entry this one was forked from. */
+  readonly fork?: { readonly of: string; readonly entry: number };
 }
 
 /** tars's connection to agent.db. */
@@ -80,6 +82,8 @@ interface ConversationRow {
   /** Absent before version 10. */
   pi_conv_id?: number | null;
   thinking_key?: string | null;
+  fork_of?: string | null;
+  fork_entry?: number | null;
 }
 
 const toConversation = (r: ConversationRow): Conversation => ({
@@ -97,6 +101,9 @@ const toConversation = (r: ConversationRow): Conversation => ({
   ...(r.archived_at == null ? {} : { archivedAt: r.archived_at }),
   piConvId: r.pi_conv_id ?? null,
   thinkingKey: r.thinking_key ?? null,
+  ...(r.fork_of == null || r.fork_entry == null
+    ? {}
+    : { fork: { of: r.fork_of, entry: r.fork_entry } }),
 });
 
 /** A conversation whose content --delete-archived cleared is nobody's to open: only its spend is left. */
@@ -691,14 +698,24 @@ export function createConversation(
     effort: Effort;
     now: number;
     parentId?: string;
+    /** Contract 10: the source conversation and the Pi entry this one forks at. */
+    fork?: { readonly of: string; readonly entry: number };
   },
 ): void {
-  // parent_id is named only for a continuation: test fixtures that build an older schema
-  // (versions 1–3) have no such column and still create conversations through here.
-  const parent = c.parentId === undefined ? [] : [c.parentId];
+  // parent_id and the fork columns are named only when used: test fixtures that build an older
+  // schema (versions 1–3) have no such columns and still create conversations through here.
+  const extra: [string, string | number][] = [
+    ...(c.parentId === undefined ? [] : [["parent_id", c.parentId] as [string, string]]),
+    ...(c.fork === undefined
+      ? []
+      : [
+          ["fork_of", c.fork.of] as [string, string],
+          ["fork_entry", c.fork.entry] as [string, number],
+        ]),
+  ];
   db.run(
-    `INSERT INTO conversations (id, title, provider, model, effort, created_at, updated_at${parent.length > 0 ? ", parent_id" : ""})
-     VALUES (?, ?, ?, ?, ?, ?, ?${parent.length > 0 ? ", ?" : ""})`,
+    `INSERT INTO conversations (id, title, provider, model, effort, created_at, updated_at${extra.map(([k]) => `, ${k}`).join("")})
+     VALUES (?, ?, ?, ?, ?, ?, ?${", ?".repeat(extra.length)})`,
     [
       c.id,
       // A skill's message is titled as the owner typed it, not by its instruction to the model.
@@ -708,7 +725,7 @@ export function createConversation(
       c.effort,
       c.now,
       c.now,
-      ...parent,
+      ...extra.map(([, v]) => v),
     ],
   );
 }
@@ -1246,6 +1263,18 @@ export function insertErrorItem(
       )
       .get(e.convId, e.turnId, e.step, JSON.stringify(e.body), e.now) as { seq: number }
   ).seq;
+}
+
+/** Contract 10, condition 3: the source shows this entry as a reply of a completed turn. */
+export function forkable(db: Database, convId: string, at: number): boolean {
+  return (
+    db
+      .query(
+        `SELECT 1 FROM items i JOIN turns t ON t.id = i.turn_id
+         WHERE i.conv_id = ? AND i.pi_entry = ? AND i.sub = 0 AND i.kind = 'assistant' AND t.state = 'completed'`,
+      )
+      .get(convId, at) !== null
+  );
 }
 
 /**
