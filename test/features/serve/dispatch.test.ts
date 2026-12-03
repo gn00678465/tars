@@ -150,6 +150,7 @@ async function setup(
     changed: () => undefined,
     certExpiresAt: () => CERT_EXPIRES,
     secrets: h.secrets,
+    mcp: h.mcp,
   });
   const s: Setup = {
     h,

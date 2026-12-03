@@ -9,6 +9,7 @@ import {
   UI_KEY,
   UI_VALUE,
 } from "./limits.ts";
+import { mcpAdd, mcpServerRequest, mcpSignInComplete } from "./plugin.ts";
 import { wireEffort, wireModelRef } from "./wire.ts";
 import { WIKI_PATH, wikiSearchRequest, wikiSourceRequest } from "./wiki.ts";
 
@@ -110,6 +111,19 @@ export const clientMessage = z.discriminatedUnion("kind", [
   envelope("wiki.page", z.strictObject({ path: z.string().regex(WIKI_PATH) })),
   envelope("wiki.search", wikiSearchRequest),
   envelope("wiki.source", wikiSourceRequest),
+  /**
+   * The Plugin page (plugin.ts). A local end older than these answers bad_message: the page
+   * offers the Plugin page only after plugin.list.result came.
+   */
+  envelope("plugin.list", empty),
+  envelope("mcp.list", empty),
+  envelope("mcp.add", mcpAdd),
+  envelope("mcp.signin.start", mcpServerRequest),
+  envelope("mcp.signin.complete", mcpSignInComplete),
+  envelope("mcp.reconnect", mcpServerRequest),
+  envelope("mcp.refresh", mcpServerRequest),
+  envelope("mcp.unlink", mcpServerRequest),
+  envelope("mcp.remove", mcpServerRequest),
 ]);
 
 export type ClientMessage = z.infer<typeof clientMessage>;

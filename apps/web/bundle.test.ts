@@ -18,7 +18,8 @@ import { assetsInlineLimit } from "./headers.ts";
  * approval card with 細節 closed (merged, 244,472 to 244,479; limit 244,778, the owner agreed
  * 2026-11-26), plus 1 kB for replacing React.lazy with useMenus in RunSetupMenus (`2e1ac36`,
  * measured 245,681; limit 245,778), plus 2 kB for M4-MCP's first-load share (D10.8: the plugin
- * protocol, the MCP card, the callback, the sidebar button; measured 246,031 with the card).
+ * protocol, the MCP card, the callback, the sidebar button; measured 246,031 with the card and
+ * 247,652 with the rest, the Plugin page itself in its lazy chunk).
  * M4-P4b's step was main's 240,620 (512d5f8) plus 2 kB for the
  * approval pager; P4b measured 242,013. M4-P3c's step was main's 237,680
  * (ae89269) plus 4 kB for the composer on Input Group and Textarea; P3c measured 240,440. M4-P3b's step was
@@ -157,6 +158,12 @@ test("a chunk A2UI shares with the first load holds neither A2UI nor its zod 3",
     expect(code.includes(ZOD3), `${src} has zod 3; ${list}`).toBe(false);
     expect(code.includes(A2UI), `${src} has A2UI; ${list}`).toBe(false);
   }
+});
+
+test("the Plugin page comes only by import(): its add dialog's button is in no first-load file", () => {
+  const BUTTON = "建立並前往授權";
+  for (const src of firstLoad()) expect(js.get(src)?.includes(BUTTON), src).toBe(false);
+  expect(later().some((src) => js.get(src)?.includes(BUTTON))).toBe(true);
 });
 
 test("Noto Sans TC is 108 font files under /assets/, none inlined, nothing from another host", () => {

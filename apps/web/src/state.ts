@@ -6,6 +6,13 @@ import {
   wikiMessage,
   wikiReduce,
 } from "./wiki/state.ts";
+import {
+  pluginInitial,
+  pluginMessage,
+  pluginReduce,
+  type PluginEvent,
+  type PluginState,
+} from "./plugin/state.ts";
 import type {
   NackReason,
   Phase,
@@ -137,6 +144,7 @@ export interface State {
   readonly notices: readonly Notice[];
   readonly error?: string;
   readonly wiki: WikiState;
+  readonly plugin: PluginState;
   /**
    * The open conversation's context, from conv.context. Only a local end that takes
    * conv.compact sends it: the page offers compaction only once it came.
@@ -225,7 +233,8 @@ export type Event =
   | { readonly type: "open_sent"; readonly conv: string; readonly id?: string }
   /** The owner acted on what these notices asked for. */
   | { readonly type: "notices_done"; readonly code: string }
-  | { readonly type: "wiki"; readonly e: WikiEvent };
+  | { readonly type: "wiki"; readonly e: WikiEvent }
+  | { readonly type: "plugin"; readonly e: PluginEvent };
 
 export const initial: State = {
   connection: "connecting",
@@ -236,6 +245,7 @@ export const initial: State = {
   cards: [],
   notices: [],
   wiki: wikiInitial,
+  plugin: pluginInitial,
 };
 
 const NOTICES = 5;
@@ -295,6 +305,7 @@ const fresh = (s: State, epoch: string): State => ({
   ...(s.reconnectedAt === undefined ? {} : { reconnectedAt: s.reconnectedAt }),
   // The knowledge base is not the store that was replaced, and is asked for once per connection.
   wiki: s.wiki,
+  plugin: s.plugin,
   epoch,
 });
 
@@ -337,6 +348,15 @@ const leaveArchived = (s: State, conv: string): State => {
 };
 
 function message(s: State, m: ServerMessage, at: number): State {
+  const plugin = pluginMessage(s.plugin, m);
+  if (plugin !== undefined)
+    return {
+      ...s,
+      plugin,
+      ...(m.kind === "nack" && m.p.reason === "auth_expired"
+        ? { connection: "auth_expired" as const }
+        : {}),
+    };
   const wiki = wikiMessage(s.wiki, m);
   if (wiki !== undefined)
     return {
@@ -374,6 +394,9 @@ function message(s: State, m: ServerMessage, at: number): State {
     case "wiki.page.result":
     case "wiki.search.result":
     case "wiki.source.result":
+    case "plugin.list.result":
+    case "mcp.list.result":
+    case "mcp.result":
       return s;
     case "status":
       return s.ping !== undefined && m.re === s.ping.id
@@ -703,6 +726,8 @@ export function reduce(s: State, e: Event): State {
       return { ...s, notices: s.notices.filter((n) => n.code !== e.code) };
     case "wiki":
       return { ...s, wiki: wikiReduce(s.wiki, e.e) };
+    case "plugin":
+      return { ...s, plugin: pluginReduce(s.plugin, e.e) };
     case "pinged":
       return { ...s, ping: { id: e.id, at: e.at } };
     case "open_conv": {

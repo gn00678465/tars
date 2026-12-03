@@ -593,6 +593,16 @@ button:disabled:not(:where([data-slot])) {
   gap: 12px;
 }
 
+.sidebar-plugin {
+  padding: 6px 12px;
+  border-top: 1px solid var(--glass-edge);
+}
+
+.sidebar-plugin .sg-btn {
+  width: 100%;
+  justify-content: flex-start;
+}
+
 .sidebar-footer {
   padding: 10px 12px;
   border-top: 1px solid var(--glass-edge);

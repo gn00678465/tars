@@ -148,6 +148,8 @@ export interface PiHarness {
   mcp: McpService;
   /** Its keyring, kept across a restart. */
   readonly mcpTokens: MemoryTokens;
+  /** Called on every change the service reports, as tars serve broadcasts it; a test sets it. */
+  onMcpChange: () => void;
   /** The engine's log lines, parsed. */
   log(): { event: string; [k: string]: unknown }[];
   /** A turn with the default model; the text is the message. */
@@ -277,6 +279,7 @@ export async function piHarness(opts: PiHarnessOptions = {}): Promise<PiHarness>
       env,
       config: () => (opts.appUrl === undefined ? {} : { app_url: opts.appUrl }),
       now: () => clock.now().getTime(),
+      onChange: () => h.onMcpChange(),
     });
   const h: PiHarness = {
     paths,
@@ -291,8 +294,9 @@ export async function piHarness(opts: PiHarnessOptions = {}): Promise<PiHarness>
     sleeps,
     warnings,
     runs,
-    mcp: mcpService(),
+    mcp: undefined as unknown as McpService,
     mcpTokens,
+    onMcpChange: () => undefined,
     runTars: async () =>
       ({ exit: 0, stdout: "ok\n", stderr: "", truncated: false }) as SandboxResult,
     get otherSpend() {
@@ -356,6 +360,7 @@ export async function piHarness(opts: PiHarnessOptions = {}): Promise<PiHarness>
     setTimer,
   });
   const build = (o: EngineOptions) => createEngine(deps(), o);
+  h.mcp = mcpService();
   h.engine = build(opts.engine ?? {});
   if (opts.start !== false) h.startReport = await h.engine.start();
   return h;

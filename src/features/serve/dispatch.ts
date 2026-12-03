@@ -23,6 +23,7 @@ import { findModel, loadCatalog, resolve, type Catalog } from "../agent/catalog.
 import { isEffort, supported } from "../agent/effort.ts";
 import { defaultStart, modelChoices } from "../agent/start.ts";
 import { PROVIDERS, type SecretStore } from "../../core/secrets.ts";
+import type { McpService } from "../mcp/service.ts";
 import type { TarsConfig } from "../agent/config.ts";
 import { budgetStatuses } from "../agent/cost-command.ts";
 import { latestAdjustment, spent } from "../agent/ledger.ts";
@@ -41,6 +42,7 @@ import {
   wireVia,
   type Hub,
 } from "./remote-frontend.ts";
+import { answerMcp, type McpRequest } from "./mcp.ts";
 import { answerWiki, type WikiRequest } from "./wiki.ts";
 import type { ReasonData, UserItem } from "../agent/types.ts";
 import { convContext } from "./context.ts";
@@ -83,6 +85,8 @@ export interface DispatchDeps {
   certExpiresAt?(): number | undefined;
   /** The keyring, to tell models.get which providers have a key. */
   readonly secrets: Pick<SecretStore, "get">;
+  /** The owner's MCP servers, for the Plugin page. */
+  readonly mcp: McpService;
 }
 
 interface Current {
@@ -351,7 +355,27 @@ export class Dispatch {
       case "wiki.search":
       case "wiki.source":
         return this.wiki(conn, m);
+      case "plugin.list":
+      case "mcp.list":
+      case "mcp.add":
+      case "mcp.signin.start":
+      case "mcp.signin.complete":
+      case "mcp.reconnect":
+      case "mcp.refresh":
+      case "mcp.unlink":
+      case "mcp.remove":
+        return this.plugin(conn, m);
     }
+  }
+
+  /**
+   * The Plugin page (serve/mcp.ts). Two pages' requests run side by side: the service's serial
+   * per server keeps them consistent, so nothing here waits for another.
+   */
+  private async plugin(conn: string, m: McpRequest): Promise<void> {
+    if (!this.registry.valid(conn)) return this.reply(conn, "nack", "auth_expired", m.id);
+    const a = await answerMcp(this.d.mcp, m);
+    this.d.hub.send(conn, message(this.d.hub, a.kind, a.p, { re: m.id }));
   }
 
   /** The knowledge base, read only and never through a model (serve/wiki.ts). */

@@ -64,12 +64,14 @@ export async function mcpEngine(
     server?: string | null;
     config?: string;
     engine?: EngineOptions;
+    /** null: no [link] app_url, so no web sign-in. */
+    appUrl?: null;
   } = {},
 ): Promise<McpEngine> {
   const fake = await startFakeMcp({ tools: o.tools ?? [READ_TOOL, WRITE_TOOL] });
   const h = await engineHarness({
     extraEnv: { TARS_E2E_MCP_ORIGIN: fake.origin },
-    appUrl: APP,
+    ...(o.appUrl === null ? {} : { appUrl: APP }),
     ...(o.config === undefined ? {} : { config: o.config }),
     ...(o.engine === undefined ? {} : { engine: o.engine }),
   });

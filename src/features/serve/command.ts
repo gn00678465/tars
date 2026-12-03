@@ -19,7 +19,7 @@ import { AccessVerifier, realTimers, Registry, type Timers } from "./access.ts";
 import { Dispatch, DROP } from "./dispatch.ts";
 import { bunSocket, Link, type LinkInit, type LinkSocket } from "./link.ts";
 import { NOTIFY_TIMEOUT_MS, Notifier } from "./notify.ts";
-import { linkSend, type Hub } from "./remote-frontend.ts";
+import { broadcast, linkSend, message, type Hub } from "./remote-frontend.ts";
 import {
   readStatus,
   STATUS_EVERY_MS,
@@ -125,7 +125,13 @@ export async function serve(ctx: ServeContext): Promise<number> {
   try {
     const log = createLog(paths.agentLog, () => ctx.now());
     const appUrl = config.link?.app_url;
-    host = await openEngine(db, paths, ctx, log, warn, appUrl === undefined ? {} : { appUrl });
+    // Every page with the Plugin page open sees each change, the engine's needs_auth included;
+    // the hub exists only further down.
+    let mcpChanged = () => {};
+    host = await openEngine(db, paths, ctx, log, warn, {
+      ...(appUrl === undefined ? {} : { appUrl }),
+      onChange: () => mcpChanged(),
+    });
     for (const line of startSummary(host.report)) ctx.io.err(line);
     const { engine } = host;
     const now = () => ctx.now().getTime();
@@ -167,6 +173,9 @@ export async function serve(ctx: ServeContext): Promise<number> {
       lookup: wireLookup(db),
       send: linkSend(registry, (f) => link?.send(f)),
     };
+    const mcp = host.mcp;
+    mcpChanged = () =>
+      broadcast(hub, () => message(hub, "mcp.list.result", { servers: mcp.list() }));
     const verifier = new AccessVerifier(
       {
         teamDomain: settings.teamDomain,
@@ -237,6 +246,7 @@ export async function serve(ctx: ServeContext): Promise<number> {
       changed,
       certExpiresAt: () => certExpiresAt,
       secrets: ctx.secrets,
+      mcp,
     });
 
     const d = dispatch;
