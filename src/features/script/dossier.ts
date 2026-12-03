@@ -76,6 +76,9 @@ export function renderDossier(dossier: Dossier, now: Date, hosts?: Hosts): strin
     `call:     tars script run ${inline(meta.name)} -- ${inline(meta.args)}`,
     `outputs:  ${inline(meta.outputs)}`,
     `effects:  ${meta.effects}`,
+    meta.dangerous.length === 0
+      ? "dangerous: (none)"
+      : `dangerous: ${inline(meta.dangerous.join(", "))} (always asks, even in full access)`,
     `secret:   ${inline(meta.secret ?? "(none)")}`,
     `domains:  ${inline(meta.domains.map(domain).join(", ")) || "(no network)"}`,
     `python:   ${inline(meta.requiresPython ?? "(any)")}`,

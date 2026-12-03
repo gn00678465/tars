@@ -341,6 +341,11 @@ export interface ScriptApprovalFields {
   readonly domains: readonly string[];
   readonly secret: string | null;
   readonly argv: readonly string[];
+  /**
+   * The subcommand (argv's first word after --) is one the script's metadata lists as dangerous,
+   * or there is none to compare: a card in every mode, never allowed for the conversation.
+   */
+  readonly dangerous?: true;
   readonly expiresAt: number;
   readonly approvalId: string;
 }

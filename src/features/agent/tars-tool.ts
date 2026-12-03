@@ -395,6 +395,7 @@ async function run(rest: readonly string[], ctx: ClassifyContext): Promise<Class
       return refuse((err as Error).message);
     }
   }
+  const dangerous = dangerousCall(meta.dangerous, args);
   const only = meta.domains.length === 1 ? meta.domains[0] : undefined;
   // A wildcard domain is anyone's subdomain, so it is as open as any host (r64).
   const free =
@@ -402,7 +403,7 @@ async function run(rest: readonly string[], ctx: ClassifyContext): Promise<Class
     only?.kind === "host" &&
     !only.host.startsWith("*.") &&
     realOut === undefined;
-  if (free) return { kind: "allow", canonicalArgv, timeoutMs };
+  if (free && !dangerous) return { kind: "allow", canonicalArgv, timeoutMs };
   const doing = actionText(meta.cards, args);
   const fields = {
     action: "run_script",
@@ -418,12 +419,23 @@ async function run(rest: readonly string[], ctx: ClassifyContext): Promise<Class
     ),
     secret: meta.secret ?? null,
     argv: canonicalArgv,
+    ...(dangerous ? { dangerous: true as const } : {}),
   } as const;
   // The same rule from tars chat: the card is one shape whichever device decides it.
   const problem = approvalProblem(fields);
   if (problem !== undefined)
     return refuse(`核准卡的 ${problem} 超出網頁的上限，沒有建立核准。請減少參數或縮短內容`);
   return { kind: "approve", canonicalArgv, timeoutMs, fields };
+}
+
+/**
+ * The subcommand is argv's first word after --. A script with dangerous subcommands and no word
+ * to compare, or one that starts with -, counts as dangerous: it cannot be told apart (M5-D8).
+ */
+export function dangerousCall(listed: readonly string[], args: readonly string[]): boolean {
+  if (listed.length === 0) return false;
+  const sub = args[0];
+  return sub === undefined || sub.startsWith("-") || listed.includes(sub);
 }
 
 /**

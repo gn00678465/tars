@@ -245,12 +245,15 @@ export function createAuto(
 /**
  * M5: a subcommand the owner listed in config.toml as read-only, run by Auto with no approval
  * before it; the basis says which. Only the canonical shape with nothing between the name and --
- * but what tars-tool adds (--expect-version, --timeout): --out writes here.
+ * but what tars-tool adds (--expect-version, --timeout): --out writes here. A dangerous
+ * subcommand is never read-only, whatever the list says: its run keeps the unknown-end mark and
+ * the reused key (M5-D2).
  */
 export function listedBasis(
   fields: ScriptFields,
   listed: Readonly<Record<string, readonly string[]>>,
 ): string | undefined {
+  if (fields.dangerous === true) return undefined;
   // script run <name> --expect-version <v> --timeout <s> -- <sub> …: -- at 7; --out moves it on.
   const end = fields.argv.indexOf("--");
   const sub = fields.argv[end + 1];
