@@ -277,6 +277,39 @@ describe("state: a conversation", () => {
     });
   });
 
+  test("a resent result keeps the card's place among the decided ones", () => {
+    const resolved = (n: number) =>
+      server("approval.resolved", {
+        approvalId: `approval-0000000${n}`,
+        state: n === 1 ? "denied" : "approved",
+        via: "remote",
+        source: n === 1 ? "this" : "other_device",
+        at: 1000 + n,
+      });
+    const decided = run(
+      [req(1), req(2), req(3), req(4), resolved(1), resolved(2), resolved(3), resolved(4)],
+      run(open),
+    );
+    const again = run([resolved(1)], decided);
+    const order = Object.fromEntries(
+      again.cards.map((c) => [c.approval.approvalId, c.decidedOrder]),
+    );
+    expect(order).toEqual({
+      "approval-00000001": 1,
+      "approval-00000002": 2,
+      "approval-00000003": 3,
+      "approval-00000004": 4,
+    });
+    const lastThree = again.cards
+      .toSorted((a, b) => (a.decidedOrder ?? 0) - (b.decidedOrder ?? 0))
+      .slice(-3)
+      .map((c) => c.approval.approvalId);
+    expect(lastThree).toEqual(["approval-00000002", "approval-00000003", "approval-00000004"]);
+    expect(again.cards[0]?.resolved).toEqual(decided.cards[0]?.resolved);
+    expect(again.cards[0]?.resolved).toMatchObject({ state: "denied", here: true, source: "this" });
+    expect(again.cards.slice(1)).toEqual(decided.cards.slice(1));
+  });
+
   test("acked but not resolved: still no second decision; the result replaces it", () => {
     const acked = run(
       [req(1), { type: "deciding", approvalId: "approval-00000001", id: "m1" }],

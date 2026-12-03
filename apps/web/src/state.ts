@@ -557,7 +557,9 @@ function message(s: State, m: ServerMessage, at: number): State {
                     ...(m.p.source === undefined ? {} : { source: m.p.source }),
                     ...(m.p.via === "restart" ? { restart: true as const } : {}),
                   },
-                  decidedOrder: order,
+                  // A resend (a reconnect replays decided cards) must not move an old card back
+                  // into the last few shown.
+                  decidedOrder: c.decidedOrder ?? order,
                 },
                 "deciding",
               )

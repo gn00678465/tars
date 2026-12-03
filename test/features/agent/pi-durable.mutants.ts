@@ -505,10 +505,30 @@ const MUTANTS: readonly Mutant[] = [
     only: "T29b\\(c\\)",
   },
   {
-    id: "M36",
+    id: "M36a",
+    name: "pi_task_id 改在 Pi 的壓縮任務結束後才寫",
+    // T16b(2) kills the child inside the task, before waitForTask returns: the restart finds no
+    // turn bound to Pi's task and leaves the summary unprojected.
+    patch: [
+      [
+        STORE,
+        "`UPDATE turns SET pi_task_id = ?, compaction = ?\n           WHERE id = ? AND (pi_task_id IS NULL OR pi_task_id = ?)`",
+        "`UPDATE turns SET compaction = ?2\n           WHERE id = ?3 AND ?1 = ?4`",
+      ],
+      [
+        ENGINE,
+        "      await H().waitForTask(taskId, BG);\n",
+        '      await H().waitForTask(taskId, BG);\n      db.run("UPDATE turns SET pi_task_id = ? WHERE id = ?", [Number(taskId), turnId]);\n',
+      ],
+    ],
+    test: COMPACTION,
+    only: "T16b\\(2\\)",
+  },
+  {
+    id: "M36b",
     name: "pi_task_id 改在 compact() 回來後才寫",
-    // compact() resolves before Pi runs the hook, so T16b(2) finds the late write already there;
-    // an empty range, which still gets a Pi task, shows it.
+    // compact() resolves before Pi runs the hook, so no kill point separates this write from the
+    // hook's; an empty range, which still gets a Pi task, shows it.
     patch: [
       [
         STORE,
@@ -522,7 +542,7 @@ const MUTANTS: readonly Mutant[] = [
       ],
     ],
     test: COMPACTION,
-    only: "T16",
+    only: "T16 nothing to compact",
   },
   {
     id: "M37",
