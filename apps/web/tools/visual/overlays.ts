@@ -1,6 +1,15 @@
-// The app's overlays (M4-P2) and how a scene opens each: csp.ts checks their keys, focus and
-// backdrop, pull.ts that none lets a pull reload the page.
-import { MODE_BUTTON, MODEL_BUTTON, SCENES } from "./scenes.ts";
+// The app's overlays (M4-P2, redrawn in M5) and how a scene opens each: csp.ts checks their keys,
+// focus and backdrop, pull.ts that none lets a pull reload the page. The buttons are the M5
+// design's, named in scenes.ts where the scenes use them too.
+import {
+  CONTEXT_BUTTON,
+  DRAWER,
+  MCP_ENTRY,
+  MODE_BUTTON,
+  MODEL_BUTTON,
+  SCENES,
+  convIn,
+} from "./scenes.ts";
 
 export const WIDTHS = {
   desktop: { viewport: { width: 1280, height: 800 } },
@@ -13,8 +22,8 @@ export const sceneOf = (name: string) => {
   if (n === 0) throw new Error(`no scene ${name} in scenes.ts`);
   return n;
 };
-export const drawer = '[aria-label="展開對話列表"]';
-export const conv = (title: string) => `.conv-list >> text=${title}`;
+export const drawer = DRAWER;
+export const conv = convIn;
 export interface Overlay {
   name: string;
   scene: number;
@@ -27,72 +36,73 @@ export interface Overlay {
   menu?: boolean;
   /** On a phone, opened from another overlay, which closes: no button to give the focus back to. */
   from?: string;
+  /** The width it fills the screen at: no page outside it to press. */
+  fills?: keyof typeof WIDTHS;
 }
+/** The status and spending panel: the top bar's ⋯ opens it at both widths. */
 export const STATUS_PHONE = '[aria-label="開啟系統狀態與花費面板"]';
-/** A phone opens the context sheet from the status sheet; the thread's hint has one too. */
-const STATUS_COMPACT = '.sheet-foot button:has-text("開啟壓縮")';
+const STATUS = STATUS_PHONE;
+const camp = "秋季露營裝備清單";
+const roast = "咖啡烘焙紀錄整理";
 export const OVERLAYS: Overlay[] = [
   {
     name: "status sheet",
-    scene: sceneOf("花費"),
+    scene: sceneOf("mobile-01-done"),
     before: { desktop: [], phone: [] },
-    button: {
-      desktop: "header .sg-btn.desktop-only",
-      phone: STATUS_PHONE,
-    },
+    button: { desktop: STATUS, phone: STATUS },
     slot: { desktop: "dialog-content", phone: "drawer-popup" },
   },
   {
     name: "context sheet",
-    scene: sceneOf("壓縮"),
-    before: {
-      desktop: [conv("SQLite FTS5 的中文斷詞")],
-      phone: [drawer, conv("SQLite FTS5 的中文斷詞")],
-    },
-    button: { desktop: '[aria-label="上下文用量與壓縮"]', phone: STATUS_COMPACT },
+    scene: sceneOf("mobile-09-context"),
+    before: { desktop: [conv(camp)], phone: [drawer, conv(camp)] },
+    button: { desktop: CONTEXT_BUTTON, phone: CONTEXT_BUTTON },
     slot: { desktop: "popover-content", phone: "drawer-popup" },
-    from: STATUS_PHONE,
   },
   {
     name: "model menu and sheet",
-    scene: sceneOf("新對話與模型選單"),
-    before: { desktop: ['button:has-text("新對話")'], phone: [] },
+    scene: sceneOf("mobile-06-slash"),
+    before: { desktop: [], phone: [] },
     button: { desktop: MODEL_BUTTON, phone: MODEL_BUTTON },
     slot: { desktop: "popover-content", phone: "drawer-popup" },
   },
   {
     name: "approval mode menu and sheet",
-    scene: sceneOf("核准模式 Manual：選單"),
-    before: { desktop: [conv("整理 NAS 備份腳本")], phone: [drawer, conv("整理 NAS 備份腳本")] },
+    scene: sceneOf("mobile-07-mode"),
+    before: { desktop: [conv(camp)], phone: [drawer, conv(camp)] },
     button: { desktop: MODE_BUTTON, phone: MODE_BUTTON },
-    slot: { desktop: "dropdown-menu-content", phone: "drawer-popup" },
-    menu: true,
-  },
-  {
-    name: "model sheet to continue",
-    scene: sceneOf("以另一個模型接續的提示"),
-    before: { desktop: [conv("上個月的帳單")], phone: [drawer, conv("上個月的帳單")] },
-    button: {
-      desktop: 'button:has-text("以另一個模型接續")',
-      phone: 'button:has-text("以另一個模型接續")',
-    },
     slot: { desktop: "popover-content", phone: "drawer-popup" },
   },
   {
-    name: "conversation drawer",
-    scene: sceneOf("對話列表"),
+    name: "fork from a reply",
+    scene: sceneOf("mobile-01-done"),
+    before: { desktop: [conv(roast)], phone: [drawer, conv(roast)] },
+    button: { desktop: '[aria-label="從此處分叉"]', phone: '[aria-label="從此處分叉"]' },
+    slot: { desktop: "popover-content", phone: "drawer-popup" },
+  },
+  {
+    name: "side panel drawer",
+    scene: sceneOf("mobile-10-sidebar"),
     before: { desktop: [], phone: [] },
     button: { phone: drawer },
     slot: { phone: "sheet-content" },
   },
   {
     name: "wiki source",
-    scene: sceneOf("知識庫的一頁"),
+    scene: sceneOf("mobile-01-done"),
     before: {
-      desktop: ['button:has-text("個人知識庫")'],
-      phone: ['button:has-text("個人知識庫")'],
+      desktop: ['button:has-text("Knowledge")'],
+      phone: [drawer, 'button:has-text("Knowledge")'],
     },
     button: { desktop: ".wiki-cite-pill", phone: ".wiki-cite-pill" },
     slot: { desktop: "dialog-content", phone: "drawer-popup" },
+  },
+  {
+    name: "MCP server add",
+    scene: sceneOf("mobile-14-mcp-settings"),
+    before: { desktop: [MCP_ENTRY], phone: [drawer, MCP_ENTRY] },
+    button: { desktop: 'button:has-text("新增伺服器")', phone: '[aria-label="新增伺服器"]' },
+    slot: { desktop: "dialog-content", phone: "dialog-content" },
+    fills: "phone",
   },
 ];
