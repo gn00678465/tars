@@ -97,7 +97,9 @@ export function writeMissingTurnErrors(
         .query(
           `SELECT json_extract(a.fields, '$.script') AS script FROM tool_calls c
            JOIN approvals a ON a.tool_call_id = c.id
-           WHERE c.turn_id = ? AND c.state = 'interrupted' ORDER BY c.rowid LIMIT 1`,
+           WHERE c.turn_id = ? AND c.state = 'interrupted'
+             AND json_extract(a.fields, '$.script') IS NOT NULL
+           ORDER BY c.rowid LIMIT 1`,
         )
         .get(t.id) as { script: string } | null;
       if (script !== null) data.script = script.script.slice(0, 256);
