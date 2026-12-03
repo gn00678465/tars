@@ -451,3 +451,31 @@ describe("ledger-chat.md (beancount-ledger for tars chat and the web page)", () 
     expect(meta?.upstream_sha256).toBe(sha256(upstream));
   });
 });
+
+describe("bookkeeping.md (beancount-ledger for tars claude)", () => {
+  const read = (path: string) => readFileSync(join(REPO_SKILLS, path), "utf8");
+
+  test("pending entries are updated or deleted through beancount-ledger's two sections, by id", () => {
+    const text = read("tars-mode/playbooks/bookkeeping.md");
+    for (const part of [
+      "更新待核准交易",
+      "刪除待核准交易",
+      "SELECT DISTINCT id, entry",
+      "分錄核准",
+    ])
+      expect(text).toContain(part);
+    expect(text).not.toContain("請使用者在 fava 刪除原本那筆");
+    const upstream = read("beancount-ledger/SKILL.md");
+    expect(upstream).toContain("## 更新待核准交易");
+    expect(upstream).toContain("## 刪除待核准交易");
+  });
+
+  test("the route table sends a change or delete of a pending entry to bookkeeping.md", () => {
+    const rows = read("tars-mode/SKILL.md").split("\n");
+    expect(
+      rows.some(
+        (r) => r.includes("改或刪待核准的交易") && r.includes("`playbooks/bookkeeping.md`"),
+      ),
+    ).toBe(true);
+  });
+});
