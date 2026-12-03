@@ -194,7 +194,7 @@ const MUTANTS: readonly Mutant[] = [
     id: "A",
     name: "不檢查進行中的回合與待核准",
     file: STORE,
-    patch: [["      archiveBlocker(db, conv.id) ??\n      (child", "      (child"]],
+    patch: [["archiveBlocker(db, conv.id) ?? (child", "(child"]],
   },
   {
     id: "B1",
