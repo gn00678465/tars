@@ -391,3 +391,33 @@ export function startFakeCompat(mode: CompatMode): FakeCompat {
   });
   return Object.assign(fake, { url: `http://127.0.0.1:${server.port}` });
 }
+
+/**
+ * The structure an OpenAI-compatible `messages` needs: the first after the system ones is the
+ * user's, every assistant tool call is answered by exactly one tool message right after it, and
+ * no tool message answers a call that was not made. Returns the problems; empty means valid.
+ */
+export function compatHistoryProblems(messages: unknown): string[] {
+  const problems: string[] = [];
+  const list = (
+    messages as { role: string; tool_calls?: { id: string }[]; tool_call_id?: string }[]
+  ).filter((m) => m.role !== "system" && m.role !== "developer");
+  if (list[0]?.role !== "user") problems.push("first message is not from the user");
+  list.forEach((m, i) => {
+    if (m.role === "assistant" && m.tool_calls !== undefined) {
+      const answers: string[] = [];
+      for (let j = i + 1; list[j]?.role === "tool"; j++) answers.push(list[j]?.tool_call_id ?? "");
+      for (const c of m.tool_calls)
+        if (answers.filter((a) => a === c.id).length !== 1)
+          problems.push(`tool call ${c.id} in message ${i} has no single answer`);
+    }
+    if (m.role === "tool") {
+      let j = i - 1;
+      while (list[j]?.role === "tool") j--;
+      const asked = list[j]?.tool_calls?.map((c) => c.id) ?? [];
+      if (!asked.includes(m.tool_call_id ?? ""))
+        problems.push(`tool message ${i} answers ${m.tool_call_id}, which was not called`);
+    }
+  });
+  return problems;
+}

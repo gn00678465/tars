@@ -8,7 +8,7 @@ import type { AgentCommandContext } from "../agent/cli.ts";
 import { loadConfig } from "../agent/config.ts";
 import { usd } from "../agent/cost-command.ts";
 import { openDb } from "../agent/db.ts";
-import { sleepAbortable } from "../agent/engine.ts";
+import { sleepAbortable } from "../../core/sleep.ts";
 import { findConversation, findTurn } from "../agent/store.ts";
 import { visible } from "../agent/tty-frontend.ts";
 import { NEWER_WIKI_DB, openWikiDb, rawSpend } from "./db.ts";

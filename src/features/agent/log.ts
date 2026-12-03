@@ -30,7 +30,25 @@ export type LogEvent =
   /** tars serve: the link connection, a browser connection, a notification. */
   | "link"
   | "conn"
-  | "notify";
+  | "notify"
+  /** The Pi engine (M2): a request, projection, compaction or start step that went its own way. */
+  | "request_unattributed"
+  | "request_failed"
+  | "guard_failed"
+  | "session_unreadable"
+  | "projection_unattributed"
+  | "projection_failed"
+  | "input_not_placed"
+  | "submission_missing"
+  | "compaction_unattributed"
+  | "compaction_task_mismatch"
+  | "approval_notify_failed"
+  | "approval_signal"
+  | "approval_signal_failed"
+  | "pi_report"
+  | "pi_abort_slow"
+  | "pi_abort_slow_orphan"
+  | "quarantine_poll_failed";
 
 /**
  * No field takes free text: message bodies, tool input and output, argv, keys and a provider's
@@ -91,6 +109,15 @@ export interface LogFields {
   readonly ids?: number;
   readonly calls?: number;
   readonly interleaved?: boolean;
+  /** The Pi engine: an approval's id, a Pi entry or conversation id, an entry's kind. */
+  readonly approval?: string;
+  readonly entry?: number;
+  readonly piConv?: number;
+  readonly entryKind?: string;
+  readonly channel?: "show" | "push";
+  readonly signalResult?: "delivered" | "duplicate" | "invalid" | "closed" | "not_found";
+  /** A Pi report's kind: one of Pi's own words. */
+  readonly piKind?: string;
 }
 
 export type LinkState = "connecting" | "connected" | "keyring" | "replaced";

@@ -3,7 +3,6 @@ import type { Provider } from "../../core/secrets.ts";
 import { utcDay, type Price, type ResolvedModel } from "./catalog.ts";
 import type { Limits, ProviderConfig } from "./config.ts";
 import { estimateTokens } from "./bytes.ts";
-import type { Conversation } from "./store.ts";
 import {
   totalInputTokens,
   type BudgetReason,
@@ -18,7 +17,6 @@ import {
 
 const MIN_OUTPUT = 1024;
 const SAFETY = 1.2;
-const TTL_MS: Record<CacheTtl, number> = { "5m": 5 * 60_000, "1h": 60 * 60_000 };
 
 export type UsageState = "reserved" | "final" | "estimated" | "voided";
 
@@ -183,8 +181,6 @@ export interface ReserveInput<X extends string = never> {
   readonly provider: ProviderConfig;
   readonly limits: Limits;
   readonly model: ResolvedModel;
-  readonly conv: Pick<Conversation, "id" | "lastRequestAt" | "lastPrefixKey"> | undefined;
-  readonly prefixKey: string;
   readonly estInput: number;
   readonly turnId: string | undefined;
   readonly turnKind: TurnKind | "sync";
@@ -209,22 +205,6 @@ export type Reservation<X extends string = never> =
   | { readonly ok: false; readonly reason: BudgetReason | "conv_too_long" | X };
 
 /**
- * The tokens the conversation's last measured chat request read from or wrote to the cache:
- * only those can be read next time. Below the provider's minimum cacheable length nothing is
- * cached, and the part after the last breakpoint never is.
- */
-function lastCachedTokens(db: Database, convId: string): number {
-  const row = db
-    .query(
-      `SELECT u.cache_read_tokens + u.cache_write_tokens AS n FROM usage u
-       JOIN turns t ON t.id = u.turn_id
-       WHERE u.conv_id = ? AND u.state = 'final' AND t.kind = 'chat' ORDER BY u.id DESC LIMIT 1`,
-    )
-    .get(convId) as { n: number } | null;
-  return row?.n ?? 0;
-}
-
-/**
  * Prices the next request before it is sent. Input still in a warm cache is priced at the read
  * rate; the rest at the dearer of input and cache write. The output limit shrinks to what the
  * tightest of the three budgets can pay, instead of refusing outright. A compaction turn is not
@@ -237,21 +217,8 @@ export function reserve<X extends string = never>(r: ReserveInput<X>): Reservati
   if (r.estInput > effectiveWindow(model, limits) * limits.context_stop_ratio)
     return { ok: false, reason: "conv_too_long" };
   const price = model.price;
-  const conv = r.conv;
-  const warm =
-    r.turnKind === "chat" &&
-    conv !== undefined &&
-    conv.lastPrefixKey === r.prefixKey &&
-    conv.lastRequestAt !== null &&
-    // A clock that went back leaves the age unknown: price it as fresh.
-    now.getTime() >= conv.lastRequestAt &&
-    now.getTime() - conv.lastRequestAt < TTL_MS[limits.cache_ttl];
-  const cached = warm ? Math.min(lastCachedTokens(r.db, conv.id), r.estInput) : 0;
-  const fresh = r.estInput - cached;
   const inputUsd =
-    (cached * price.cacheRead +
-      fresh * Math.max(price.input, cacheWritePrice(price, limits.cache_ttl))) /
-    1e6;
+    (r.estInput * Math.max(price.input, cacheWritePrice(price, limits.cache_ttl))) / 1e6;
   const other = r.other ?? { period: 0, today: 0 };
   const caps: (readonly [BudgetReason | X, number])[] = [
     [
@@ -393,7 +360,6 @@ export function recordEnd(
     usage: Usage;
     costUsd?: number;
     turnKind: TurnKind | "sync";
-    prefixKey: string;
   },
 ): void {
   const row = usageRow(db, e.usageId);
@@ -416,12 +382,11 @@ export function recordEnd(
         e.usageId,
       ],
     );
-    // The cache lifetime runs from when the request was sent, and `at` is set just before that.
     if (e.turnKind === "chat")
-      db.run(
-        "UPDATE conversations SET last_total_input_tokens = ?, last_request_at = ?, last_prefix_key = ? WHERE id = ?",
-        [totalInputTokens(u), row.at, e.prefixKey, row.conv_id],
-      );
+      db.run("UPDATE conversations SET last_total_input_tokens = ? WHERE id = ?", [
+        totalInputTokens(u),
+        row.conv_id,
+      ]);
   });
 }
 

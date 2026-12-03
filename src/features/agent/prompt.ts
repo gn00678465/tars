@@ -4,7 +4,7 @@ import { sha256 } from "../../core/hash.ts";
 import type { TarsPaths } from "../../core/paths.ts";
 import { isRecord } from "../script/metadata.ts";
 import { composeBootBlock, type BootContext } from "../session/boot.ts";
-import type { CacheTtl, Effort, SystemBlock, ToolSpec } from "./types.ts";
+import type { SystemBlock, ToolSpec } from "./types.ts";
 
 /**
  * Skills that need what only `tars claude` has. They ship with tars, so their names ship with
@@ -139,31 +139,6 @@ export function buildSystem(boot: BootContext, skills: readonly SkillEntry[]): S
     { text: `${PREAMBLE}\n\n可用的 skills：\n${index}`, cache: false },
     ...boot.files.map((file) => ({ text: composeBootBlock(file), cache: true })),
   ];
-}
-
-/**
- * Names what a request is built from besides the history items: when it changes, the last
- * request's cache and measured size no longer describe the next one. tool_result_bytes is here
- * because it decides how large the history's old tool results replay.
- */
-export function prefixKey(p: {
-  model: string;
-  effort: Effort | "off" | undefined;
-  cacheTtl: CacheTtl;
-  toolResultBytes: number;
-  system: readonly SystemBlock[];
-  tools: readonly ToolSpec[];
-}): string {
-  return sha256(
-    JSON.stringify([
-      p.model,
-      p.effort ?? "",
-      p.cacheTtl,
-      p.toolResultBytes,
-      ...p.system.map((b) => b.text),
-      JSON.stringify(p.tools),
-    ]),
-  );
 }
 
 /**

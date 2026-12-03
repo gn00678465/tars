@@ -3,7 +3,7 @@ import { envelope, id, inConv } from "./envelope.ts";
 import {
   COMPACT_FOCUS_CHARS,
   DATA_KEYS,
-  KEEP_LAST,
+  PENDING_IDS,
   TEXT_BYTES,
   UI_CHOICES,
   UI_KEY,
@@ -30,18 +30,19 @@ export type UiContext = z.infer<typeof uiContext>;
 
 /** What a browser sends. */
 export const clientMessage = z.discriminatedUnion("kind", [
-  envelope("hello", empty),
+  /** pending: the cards the page shows waiting, for the local end to say how each ended. */
+  envelope("hello", z.strictObject({ pending: z.array(id).max(PENDING_IDS).optional() })),
   envelope("conv.list", empty),
   inConv("conv.open", z.strictObject({ before: z.number().int().positive().optional() })),
   /**
    * No conv: a new conversation. The text's byte limit is checked by parseClient.
    *
-   * model, from and keepLast are only for a new conversation (no conv): model picks its model
-   * instead of [chat]'s default; from continues that conversation in it, carrying its text, as
-   * the terminal's /model does, so from needs model; keepLast needs from. Optional: a local end
-   * older than them refuses a turn.submit that has one (strictObject), so the page offers them
-   * only after models.result came. The page can then go out before the local end is updated,
-   * which status's optional fields need (see wireStatus).
+   * model and fork are only for a new conversation (no conv): model picks its model instead of
+   * [chat]'s default; fork starts it from that conversation's reply at Pi entry `entry`, or its
+   * last complete one without it, as the terminal's /model does, so fork needs model. Optional:
+   * a local end older than them refuses a turn.submit that has one (strictObject), so the page
+   * offers them only after models.result came. The page can then go out before the local end is
+   * updated, which status's optional fields need (see wireStatus).
    *
    * effort is the level from this turn on, as the terminal's /effort: kept on the conversation.
    * It must be one the model takes. Optional and offered only when models.result lists levels,
@@ -54,12 +55,12 @@ export const clientMessage = z.discriminatedUnion("kind", [
         requestId: id,
         text: z.string().min(1).max(TEXT_BYTES),
         model: wireModelRef.optional(),
-        from: id.optional(),
-        keepLast: z.number().int().positive().max(KEEP_LAST).optional(),
+        fork: z
+          .strictObject({ conv: id, entry: z.number().int().nonnegative().optional() })
+          .optional(),
         effort: wireEffort.optional(),
       })
-      .refine((p) => p.from === undefined || p.model !== undefined, "from needs model")
-      .refine((p) => p.keepLast === undefined || p.from !== undefined, "keepLast needs from"),
+      .refine((p) => p.fork === undefined || p.model !== undefined, "fork needs model"),
   ),
   inConv("turn.abort", empty),
   /**

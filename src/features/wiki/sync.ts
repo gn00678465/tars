@@ -1000,8 +1000,6 @@ async function runModel(
         provider: setup.cfg,
         limits: setup.limits,
         model: setup.model,
-        conv: undefined,
-        prefixKey: "",
         estInput,
         turnId: undefined,
         turnKind: "sync",
@@ -1073,7 +1071,7 @@ async function runModel(
         return halt({ state: "failed", reason });
       }
       const end = got.end as NonNullable<typeof got.end>;
-      if (settleEnd(wiki, usageId, got, { turnKind: "sync", prefixKey: "" }).usage === undefined)
+      if (settleEnd(wiki, usageId, got, { turnKind: "sync" }).usage === undefined)
         count.usageMissing++;
       if (end.stop === "max_tokens") return { kind: "failed", jobId: id, reason: "truncated" };
       const value = parseJsonObject(got.text);

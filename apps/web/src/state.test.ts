@@ -8,6 +8,7 @@ import {
   reduce,
   runBusy,
   sendBusy,
+  waitingApprovals,
   type Event,
   type State,
 } from "./state.ts";
@@ -167,18 +168,6 @@ describe("state: a conversation", () => {
     expect(s.running?.text).toBe("到這");
   });
 
-  test("a carried item is kept as a marker", () => {
-    const s = run([
-      ...open,
-      server(
-        "item",
-        { item: { seq: 1, turn: TURN, kind: "carried", from: "conv-earlier" } },
-        { conv: CONV },
-      ),
-    ]);
-    expect(s.items).toEqual([{ seq: 1, turn: TURN, kind: "carried", from: "conv-earlier" }]);
-  });
-
   test("a new conversation is followed once our turn starts; a rejected one says why", () => {
     const s = run([
       ...open,
@@ -286,6 +275,39 @@ describe("state: a conversation", () => {
       "approval-00000003": 2,
       "approval-00000004": 3,
     });
+  });
+
+  test("a resent result keeps the card's place among the decided ones", () => {
+    const resolved = (n: number) =>
+      server("approval.resolved", {
+        approvalId: `approval-0000000${n}`,
+        state: n === 1 ? "denied" : "approved",
+        via: "remote",
+        source: n === 1 ? "this" : "other_device",
+        at: 1000 + n,
+      });
+    const decided = run(
+      [req(1), req(2), req(3), req(4), resolved(1), resolved(2), resolved(3), resolved(4)],
+      run(open),
+    );
+    const again = run([resolved(1)], decided);
+    const order = Object.fromEntries(
+      again.cards.map((c) => [c.approval.approvalId, c.decidedOrder]),
+    );
+    expect(order).toEqual({
+      "approval-00000001": 1,
+      "approval-00000002": 2,
+      "approval-00000003": 3,
+      "approval-00000004": 4,
+    });
+    const lastThree = again.cards
+      .toSorted((a, b) => (a.decidedOrder ?? 0) - (b.decidedOrder ?? 0))
+      .slice(-3)
+      .map((c) => c.approval.approvalId);
+    expect(lastThree).toEqual(["approval-00000002", "approval-00000003", "approval-00000004"]);
+    expect(again.cards[0]?.resolved).toEqual(decided.cards[0]?.resolved);
+    expect(again.cards[0]?.resolved).toMatchObject({ state: "denied", here: true, source: "this" });
+    expect(again.cards.slice(1)).toEqual(decided.cards.slice(1));
   });
 
   test("acked but not resolved: still no second decision; the result replaces it", () => {
@@ -424,6 +446,38 @@ describe("state: approvals", () => {
     ]);
     expect(late.cards[0]?.error).toBe("本機端已收到先前的決定，結果以本機為準；請重新整理確認");
     expect(late.cards[0]?.deciding).toBeUndefined();
+  });
+
+  test("ran out on a restart: expired, and marked as the restart's", () => {
+    const s = run([
+      ...open,
+      server("approval.request", { approval }),
+      server("approval.resolved", {
+        approvalId: approval.approvalId,
+        state: "expired",
+        via: "restart",
+      }),
+    ]);
+    expect(s.cards[0]?.resolved).toEqual({ state: "expired", here: false, restart: true });
+  });
+
+  test("the cards a hello asks about: waiting ones, acked or not; not the settled", () => {
+    const other = { ...approval, approvalId: "ap-2" };
+    const settled = { ...approval, approvalId: "ap-3" };
+    const s = run([
+      ...open,
+      server("approval.request", { approval }),
+      server("approval.request", { approval: other }),
+      server("approval.request", { approval: settled }),
+      { type: "deciding", approvalId: other.approvalId, id: "d1", choice: "approved" },
+      server("ack", {}, { re: "d1" }),
+      server("approval.resolved", {
+        approvalId: settled.approvalId,
+        state: "denied",
+        via: "remote",
+      }),
+    ]);
+    expect(waitingApprovals(s)).toEqual([approval.approvalId, other.approvalId]);
   });
 
   test("B1, B2: the local end says when and which device; a late decision shows what won", () => {

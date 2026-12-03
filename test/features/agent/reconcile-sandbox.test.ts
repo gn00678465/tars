@@ -4,11 +4,13 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { processStartTime } from "../../../src/core/spawn.ts";
-import { reconcileAtStart } from "../../../src/features/agent/reconcile.ts";
-import { recordToolCalls, setToolCallState } from "../../../src/features/agent/store.ts";
+import { openEngine } from "../../../src/features/agent/host.ts";
+import { createLog } from "../../../src/features/agent/log.ts";
+import { fakeSecrets } from "../../helpers.ts";
+import { setToolCallState } from "../../../src/features/agent/store.ts";
 import { removeStaleRuns } from "../../../src/features/script/sandbox.ts";
 import { tempHome } from "../../helpers.ts";
-import { agentDb, NOW, seedTurn } from "./db-fixture.ts";
+import { agentDb, insertToolCalls, NOW, seedTurn } from "./db-fixture.ts";
 
 let tmp: string;
 let saved: string | undefined;
@@ -57,20 +59,33 @@ describe("removeStaleRuns", () => {
   });
 });
 
-describe("reconcileAtStart", () => {
+describe("openEngine's start", () => {
   test("kills the left child group and removes its sandbox files; another live run keeps its own", async () => {
     const { db, paths } = await agentDb();
     const child = Bun.spawn(["sleep", "30"], { detached: true });
     const start = processStartTime(child.pid);
     const turn = seedTurn(db);
-    recordToolCalls(db, [
+    insertToolCalls(db, [
       { id: "c1", ...turn, step: 1, providerCallId: "tu1", name: "tars", input: { argv: [] } },
     ]);
     setToolCallState(db, "c1", "running", { childPid: child.pid, childStart: start ?? null });
     const left = leftRun(paths.data, child.pid, start);
     const other = leftRun(paths.data, process.ppid, processStartTime(process.ppid));
-    const report = await reconcileAtStart(db, paths.data, NOW);
-    expect(report.killed).toBe(1);
+    const host = await openEngine(
+      db,
+      paths,
+      {
+        env: { HOME: paths.home },
+        secrets: fakeSecrets(),
+        selfCommand: ["false"],
+        approveCommand: (name) => `tars script approve ${name}`,
+        now: () => NOW,
+      },
+      createLog(paths.agentLog, () => NOW),
+      () => undefined,
+    );
+    await host.close();
+    expect(host.report.killed).toBe(1);
     expect(await child.exited).not.toBe(0);
     expect(exists(left)).toEqual([false, false, false]);
     expect(exists(other)).toEqual([true, true, true]);

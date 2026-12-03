@@ -4,17 +4,21 @@
  * and cards are answered by the case.
  */
 import { Database } from "bun:sqlite";
+import { BACKGROUND_CONTEXT as BG } from "@earendil-works/chord/context";
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Env } from "../../src/core/paths.ts";
 import type { Provider, SecretStore } from "../../src/core/secrets.ts";
+import { sleepAbortable } from "../../src/core/sleep.ts";
 import type { ModelEntry } from "../../src/features/agent/catalog.ts";
+import { createEngine } from "../../src/features/agent/core/engine.ts";
+import { openPiStorage } from "../../src/features/agent/core/harness.ts";
 import { openDb } from "../../src/features/agent/db.ts";
-import { createEngine, sleepAbortable } from "../../src/features/agent/engine.ts";
 import type { Frontend } from "../../src/features/agent/frontend.ts";
 import { createLog } from "../../src/features/agent/log.ts";
-import { adapterFor } from "../../src/features/agent/provider.ts";
 import { readItems } from "../../src/features/agent/store.ts";
+import { runSelf } from "../../src/features/agent/tars-tool.ts";
+import { runTool } from "../../src/features/agent/tools.ts";
 import type { Item } from "../../src/features/agent/types.ts";
 import type { ApprovalSeen, EvalCase, Observation, ToolRecord, TurnRecord } from "./cases.ts";
 import type { Call } from "./fake-tars.ts";
@@ -140,28 +144,44 @@ export async function runCase(c: EvalCase, opts: RunOptions): Promise<RunResult>
     opts.extraEnv,
   );
   const db = await openDb(paths);
+  const storage = await openPiStorage(paths.agentDb);
   let now = Date.parse(first.now);
   const clock = () => new Date(now);
   const notes: string[] = [];
+  const selfCommand = [process.execPath, join(REPO, "test/eval/fake-tars.ts"), stateDir];
   const engine = createEngine({
     db,
+    storage,
     paths,
     env,
     secrets: opts.secrets,
-    adapterFor,
-    selfCommand: [process.execPath, join(REPO, "test/eval/fake-tars.ts"), stateDir],
     approveCommand: (name) => `tars script approve ${name}`,
-    now: clock,
-    sleep: sleepAbortable,
     log: createLog(paths.agentLog, clock),
     warn: (w) => void notes.push(`warning: ${w}`),
     otherSpend: () => ({ period: 0, today: 0, rawToday: 0, rawMonth: 0 }),
+    sleep: sleepAbortable,
+    runTars: (argv, timeoutMs, o) =>
+      runSelf(argv, timeoutMs, {
+        selfCommand,
+        paths,
+        env,
+        signal: o.signal,
+        ...(o.key === undefined ? {} : { key: o.key }),
+        onSpawn: (pid, start) => o.onSpawn?.(pid, start),
+      }),
+    readLocal: (name, input, ctx) => runTool(name, input, ctx),
+    now: clock,
+    setTimer: (ms, fire) => {
+      const handle = setTimeout(fire, ms);
+      return () => clearTimeout(handle);
+    },
   });
 
   const turns: TurnRecord[] = [];
   let convId: string | undefined;
   let status: RunStatus = "ok";
   try {
+    await engine.start();
     for (const turn of c.turns) {
       const left = opts.capUsd - roundSpend(opts.roundDir);
       if (left < MIN_HEADROOM_USD) {
@@ -179,10 +199,19 @@ export async function runCase(c: EvalCase, opts: RunOptions): Promise<RunResult>
           if (e.type === "notice" && e.code === "output_capped")
             notes.push("a request's output was capped to fit the budget");
         },
-        askApproval: async (approval) => {
+        // The case answers as the page would: after the card is shown, through decide.
+        showApproval: async (approval) => {
           const decision = c.decide(approval.fields.argv);
           approvals.push({ argv: approval.fields.argv, decision });
-          return decision;
+          queueMicrotask(
+            () =>
+              void engine.decide({
+                approvalId: approval.id,
+                decision,
+                hash: approval.hash,
+                via: "remote",
+              }),
+          );
         },
       };
       const lastSeq = convId === undefined ? 0 : (readItems(db, convId).at(-1)?.seq ?? 0);
@@ -220,6 +249,8 @@ export async function runCase(c: EvalCase, opts: RunOptions): Promise<RunResult>
       }
     }
   } finally {
+    await engine.close();
+    await storage.close(BG);
     db.close();
   }
 

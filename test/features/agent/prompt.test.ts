@@ -11,7 +11,6 @@ import {
   LOCAL_ONLY_SKILLS,
   loadSkillIndex,
   PREAMBLE,
-  prefixKey,
   skillInvocationText,
   TOOL_SPECS,
 } from "../../../src/features/agent/prompt.ts";
@@ -240,36 +239,6 @@ describe("buildSystem", () => {
     });
     expect(block.match(/<tars-file/g)).toHaveLength(1);
     expect(block.match(/<\/tars-file>/g)).toHaveLength(1);
-  });
-});
-
-describe("prefixKey", () => {
-  const base = {
-    model: "model-a",
-    effort: "medium" as const,
-    cacheTtl: "5m" as const,
-    toolResultBytes: 1024,
-    system: buildSystem(BOOT, []),
-    tools: TOOL_SPECS,
-  };
-
-  test("is the same for the same prefix", () => {
-    expect(prefixKey(base)).toBe(prefixKey({ ...base, system: buildSystem(BOOT, []) }));
-  });
-
-  test("changes with the model, effort, cache TTL, tool result size, system text and tools", () => {
-    const key = prefixKey(base);
-    for (const changed of [
-      { ...base, model: "model-b" },
-      { ...base, effort: "high" as const },
-      { ...base, effort: undefined },
-      { ...base, effort: "off" as const },
-      { ...base, cacheTtl: "1h" as const },
-      { ...base, toolResultBytes: 22000 },
-      { ...base, system: buildSystem(BOOT, [{ name: "x", description: "y", localOnly: false }]) },
-      { ...base, tools: TOOL_SPECS.slice(1) },
-    ])
-      expect(prefixKey(changed)).not.toBe(key);
   });
 });
 

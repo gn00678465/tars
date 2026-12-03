@@ -451,6 +451,30 @@ test("decided: no countdown, only the result and the two ids; timed out says 已
   late.unmount();
 });
 
+test("expired on a restart: the result says the local end started again; a timeout keeps its text", async () => {
+  const at = (restart: boolean) =>
+    render(
+      <ApprovalCard
+        card={card({
+          resolved: { state: "expired", here: false, ...(restart ? { restart: true } : {}) },
+        })}
+        localNow={undefined}
+        onDecide={() => undefined}
+      />,
+    );
+  const restarted = await at(true);
+  expect(restarted.root.querySelector(".approval-head .sg-tag")?.textContent).toBe("已過期");
+  expect(restarted.root.querySelector(".approval-foot .compaction-meta")?.textContent).toBe(
+    "本機端重新啟動，這張卡已失效，沒有執行",
+  );
+  restarted.unmount();
+  const timedOut = await at(false);
+  expect(timedOut.root.querySelector(".approval-foot .compaction-meta")?.textContent).toBe(
+    "10 分鐘內沒有回應，沒有執行",
+  );
+  timedOut.unmount();
+});
+
 test("waiting: the countdown is shown", async () => {
   const { root } = await render(
     <ApprovalCard

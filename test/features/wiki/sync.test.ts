@@ -38,7 +38,7 @@ import {
   OPENROUTER_ENTRY,
 } from "../agent/compat-fixture.ts";
 
-interface SyncHarness extends EngineHarness {
+interface SyncHarness extends Omit<EngineHarness, "turn"> {
   readonly io: ReturnType<typeof captureIo>;
   sync(opts?: SyncOptions, signal?: AbortSignal): ReturnType<typeof runSync>;
   turn(spec: ChatTurnSpec): { convId: string; turnId: string; ref: string };
@@ -826,7 +826,7 @@ describe("budget", () => {
       stop_reason: "wiki_daily_cap",
     });
     expect(sent(h, "extract")).toHaveLength(1);
-    h.clock.advance(24 * 60 * 60_000);
+    h.clock.set(h.clock.now().getTime() + 24 * 60 * 60_000);
     expect(await h.sync()).toEqual({ state: "completed" });
     const ex = sent(h, "extract");
     expect(ex).toHaveLength(2);
@@ -837,7 +837,7 @@ describe("budget", () => {
     const h = await harness();
     h.turn({ owner: OWNER });
     adjust(h.db, "anthropic", 95, undefined, h.clock.now());
-    h.clock.advance(1);
+    h.clock.set(h.clock.now().getTime() + 1);
     expect(await h.sync()).toEqual({ state: "stopped", reason: "budget_stopped" });
     expect(h.fake.messages()).toHaveLength(0);
   });

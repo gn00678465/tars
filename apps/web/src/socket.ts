@@ -1,5 +1,6 @@
 import {
   parseServer,
+  PENDING_IDS,
   PROTOCOL_VERSION,
   type ClientKind,
   type NackReason,
@@ -40,13 +41,12 @@ export interface SocketDeps {
 }
 
 /**
- * turn.submit's options: a new conversation's model and the conversation it continues, and the
+ * turn.submit's options: a new conversation's model and the conversation it forks, and the
  * effort level from this turn on.
  */
 export interface Start {
   readonly model?: { readonly provider: string; readonly id: string };
-  readonly from?: string;
-  readonly keepLast?: number;
+  readonly fork?: { readonly conv: string };
   readonly effort?: string;
 }
 
@@ -69,6 +69,8 @@ interface Submit {
  */
 export class Socket {
   listener: (e: Event) => void = () => undefined;
+  /** The cards the page shows waiting: each hello asks the local end how they ended (contract 7). */
+  pending: () => readonly string[] = () => [];
   private ws: WebSocketLike | undefined;
   private open = false;
   private attempt = 0;
@@ -219,7 +221,8 @@ export class Socket {
     ws.onopen = () => {
       if (this.ws !== ws) return;
       opened = true;
-      this.helloId = this.send("hello");
+      const pending = this.pending().slice(-PENDING_IDS);
+      this.helloId = this.send("hello", pending.length === 0 ? {} : { pending });
       this.beat(ws);
     };
     ws.onmessage = (e) => {

@@ -212,37 +212,11 @@ describe("estimateInput", () => {
 });
 
 describe("reserve", () => {
-  const conv = {
-    id: "no-such-conversation",
-    lastRequestAt: NOW.getTime() - 60_000,
-    lastPrefixKey: "k",
-  };
-  /** A conversation whose last chat request, 10,000 tokens, put `cached` of them in the cache. */
-  async function measured(cached = 10_000, sentAt = new Date(NOW.getTime() - 60_000)) {
-    const { db } = await agentDb();
-    const turn = seedTurn(db);
-    const usageId = inFlight(db, turn, 0, sentAt);
-    recordEnd(db, {
-      usageId,
-      usage: {
-        uncachedInputTokens: 10_000 - cached,
-        cacheReadTokens: 0,
-        cacheWriteTokens: cached,
-        outputTokens: 0,
-        thinkingTokens: 0,
-      },
-      turnKind: "chat",
-      prefixKey: "k",
-    });
-    return { db, conv: getConversation(db, turn.convId) };
-  }
   const base = (db: Database, over: Partial<ReserveInput> = {}): ReserveInput => ({
     db,
     provider: PROVIDER,
     limits: DEFAULT_LIMITS,
     model: MODEL,
-    conv,
-    prefixKey: "k",
     estInput: 12_000,
     turnId: undefined,
     turnKind: "chat",
@@ -255,81 +229,18 @@ describe("reserve", () => {
     if (!r.ok) throw new Error(`refused: ${r.reason}`);
     return r.inputUsd;
   };
-  // Warm: 10,000 at cache read, 2,000 at max(input 3, cache write 3.75).
-  const WARM = (10_000 * 0.3 + 2_000 * 3.75) / 1e6;
-  const COLD = (12_000 * 3.75) / 1e6;
 
-  test("warm cache prices the cached part at the read rate", async () => {
-    const { db, conv: c } = await measured();
-    expect(inputUsd(db, { conv: c })).toBeCloseTo(WARM, 12);
-  });
-
-  type Conv = NonNullable<ReserveInput["conv"]>;
-  test.each([
-    ["another prefix", (c: Conv) => ({ conv: c, prefixKey: "other" })],
-    ["past the TTL", (c: Conv) => ({ conv: { ...c, lastRequestAt: NOW.getTime() - 5 * 60_000 } })],
-    ["no last request", (c: Conv) => ({ conv: { ...c, lastRequestAt: null } })],
-    [
-      "a last request in the future (the clock went back an hour)",
-      (c: Conv) => ({ conv: { ...c, lastRequestAt: NOW.getTime() + 60 * 60_000 } }),
-    ],
-    ["a compaction turn", (c: Conv) => ({ conv: c, turnKind: "compaction" as const })],
-    ["no measured request in this conversation", () => ({ conv })],
-  ])("%s: everything priced as fresh input", async (_, over) => {
-    const { db, conv: c } = await measured();
-    expect(inputUsd(db, over(c))).toBeCloseTo(COLD, 12);
-  });
-
-  test("same prefix but the last request cached nothing: priced as fresh input", async () => {
-    const { db, conv: c } = await measured(0);
-    expect(inputUsd(db, { conv: c })).toBeCloseTo(COLD, 12);
-  });
-
-  test("near the quota, a prefix that never cached does not borrow the read rate", async () => {
-    // 0.04 USD of room: enough for warm input (0.0105) plus 1,024 output tokens (0.01536),
-    // not for the same input fresh (0.045).
-    for (const [cached, ok] of [
-      [10_000, true],
-      [0, false],
-    ] as const) {
-      const { db, conv: c } = await measured(cached);
-      adjust(db, "anthropic", 95 - 0.04, undefined, NOW);
-      expect(reserve(base(db, { conv: c })).ok).toBe(ok);
-    }
-  });
-
-  test('cache_ttl "1h" uses the 1-hour write price and the 1-hour TTL', async () => {
-    const { db, conv: c } = await measured();
+  test('the input at the dearer of input and cache write; cache_ttl "1h" uses the 1-hour write price', async () => {
+    const { db } = await agentDb();
+    expect(inputUsd(db, {})).toBeCloseTo((12_000 * 3.75) / 1e6, 12);
     const limits: Limits = { ...DEFAULT_LIMITS, cache_ttl: "1h" };
-    const old = { ...c, lastRequestAt: NOW.getTime() - 30 * 60_000 };
-    expect(inputUsd(db, { limits, conv: old })).toBeCloseTo(
-      WARM - (2_000 * 3.75 - 2_000 * 6) / 1e6,
-      12,
-    );
-    const { db: never, conv: c0 } = await measured(0);
-    expect(inputUsd(never, { limits, conv: c0 })).toBeCloseTo((12_000 * 6) / 1e6, 12);
-  });
-
-  test("a partly cached request: only what it cached gets the read rate", async () => {
-    // 2,000 cached and 8,000 not: 2,000 at 0.3, the other 10,000 at 3.75.
-    const { db, conv: c } = await measured(2_000);
-    expect(inputUsd(db, { conv: c })).toBeCloseTo((2_000 * 0.3 + 10_000 * 3.75) / 1e6, 12);
-    adjust(db, "anthropic", 95 - 0.04, undefined, NOW);
-    expect(reserve(base(db, { conv: c })).ok).toBe(false);
-  });
-
-  test("the cache lifetime counts from when the last request was sent, not when it ended", async () => {
-    // Sent 301 s ago; its answer ended 2 s ago.
-    const sentAt = new Date(NOW.getTime() - 301_000);
-    const { db, conv: c } = await measured(10_000, sentAt);
-    expect(c.lastRequestAt).toBe(sentAt.getTime());
-    expect(inputUsd(db, { conv: c })).toBeCloseTo(COLD, 12);
+    expect(inputUsd(db, { limits })).toBeCloseTo((12_000 * 6) / 1e6, 12);
   });
 
   test("a model with output at 75 is capped below 16,000, not refused", async () => {
     const { db } = await agentDb();
     const pricey = { ...MODEL, price: { ...MODEL.price, output: 75 } };
-    const r = reserve(base(db, { model: pricey, conv: undefined, estInput: 1000 }));
+    const r = reserve(base(db, { model: pricey, estInput: 1000 }));
     expect(r.ok).toBe(true);
     if (!r.ok) return;
     expect(r.capped).toBe(true);
@@ -338,23 +249,23 @@ describe("reserve", () => {
   });
 
   test("enough room: the full output and not capped", async () => {
-    const { db, conv: c } = await measured();
-    expect(reserve(base(db, { conv: c }))).toEqual({
+    const { db } = await agentDb();
+    expect(reserve(base(db))).toEqual({
       ok: true,
       maxTokens: 16000,
-      inputUsd: WARM,
+      inputUsd: (12_000 * 3.75) / 1e6,
       capped: false,
     });
   });
 
   test("other spend brings each provider cap closer", async () => {
     const { db } = await agentDb();
-    expect(reserve(base(db, { conv: undefined })).ok).toBe(true);
-    expect(reserve(base(db, { conv: undefined, other: { period: 94.99, today: 0 } }))).toEqual({
+    expect(reserve(base(db)).ok).toBe(true);
+    expect(reserve(base(db, { other: { period: 94.99, today: 0 } }))).toEqual({
       ok: false,
       reason: "budget_stopped",
     });
-    expect(reserve(base(db, { conv: undefined, other: { period: 0, today: 9.99 } }))).toEqual({
+    expect(reserve(base(db, { other: { period: 0, today: 9.99 } }))).toEqual({
       ok: false,
       reason: "daily_cap",
     });
@@ -362,35 +273,34 @@ describe("reserve", () => {
 
   test("an extra cap that is the tightest names the refusal", async () => {
     const { db } = await agentDb();
-    const r = reserve({ ...base(db, { conv: undefined }), extraCaps: [["wiki_daily_cap", 0.01]] });
+    const r = reserve({ ...base(db), extraCaps: [["wiki_daily_cap", 0.01]] });
     expect(r).toEqual({ ok: false, reason: "wiki_daily_cap" });
-    const roomy = reserve({ ...base(db, { conv: undefined }), extraCaps: [["wiki_daily_cap", 5]] });
+    const roomy = reserve({ ...base(db), extraCaps: [["wiki_daily_cap", 5]] });
     expect(roomy.ok).toBe(true);
   });
 
-  test('a "sync" job ignores a warm cache and the per-turn cap', async () => {
-    const { db, conv: c } = await measured();
-    expect(inputUsd(db, { conv: c, turnKind: "sync" })).toBeCloseTo(COLD, 12);
+  test('a "sync" job ignores the per-turn cap', async () => {
+    const { db } = await agentDb();
     const turn = seedTurn(db);
     spend(db, turn, 0.999);
-    expect(reserve(base(db, { conv: c, turnKind: "sync", turnId: turn.turnId })).ok).toBe(true);
+    expect(reserve(base(db, { turnKind: "sync", turnId: turn.turnId })).ok).toBe(true);
   });
 
   test("exactOutput refuses when only half the output is affordable, instead of lowering it", async () => {
     const { db } = await agentDb();
     // Room for the cold input (0.045) and 8,000 of the 16,000 output tokens (0.12).
     adjust(db, "anthropic", 95 - 0.165, undefined, NOW);
-    const lowered = reserve(base(db, { conv: undefined }));
+    const lowered = reserve(base(db));
     expect(lowered.ok && lowered.capped).toBe(true);
-    expect(reserve(base(db, { conv: undefined, exactOutput: true }))).toEqual({
+    expect(reserve(base(db, { exactOutput: true }))).toEqual({
       ok: false,
       reason: "budget_stopped",
     });
   });
 
   test("leaving the three new fields out gives the same result as their neutral values", async () => {
-    const { db, conv: c } = await measured();
-    const plain = base(db, { conv: c });
+    const { db } = await agentDb();
+    const plain = base(db);
     expect(
       reserve({ ...plain, other: { period: 0, today: 0 }, extraCaps: [], exactOutput: false }),
     ).toEqual(reserve(plain));
@@ -482,7 +392,7 @@ describe("recording a request", () => {
 
   test("recordEnd from the table; a chat request becomes the conversation's baseline", async () => {
     const { db, turn, usageId } = await reserved();
-    recordEnd(db, { usageId, usage, turnKind: "chat", prefixKey: "pk" });
+    recordEnd(db, { usageId, usage, turnKind: "chat" });
     const r = row(db, usageId);
     expect([r.state, r.cost_source, r.output_tokens, r.thinking_tokens]).toEqual([
       "final",
@@ -493,11 +403,7 @@ describe("recording a request", () => {
     expect(r.cost_usd).toBeCloseTo(tableCost, 12);
     expect(turnCost(db, turn.turnId)).toBeCloseTo(tableCost, 12);
     const c = getConversation(db, turn.convId);
-    expect([c.lastTotalInputTokens, c.lastRequestAt, c.lastPrefixKey]).toEqual([
-      6000,
-      NOW.getTime(),
-      "pk",
-    ]);
+    expect(c.lastTotalInputTokens).toBe(6000);
   });
 
   test("recordEnd with the provider's own cost; a compaction request leaves the baseline", async () => {
@@ -507,11 +413,10 @@ describe("recording a request", () => {
       usage,
       costUsd: 0.5,
       turnKind: "compaction",
-      prefixKey: "pk",
     });
     expect([row(db, usageId).cost_usd, row(db, usageId).cost_source]).toEqual([0.5, "provider"]);
     const c = getConversation(db, turn.convId);
-    expect([c.lastTotalInputTokens, c.lastRequestAt, c.lastPrefixKey]).toEqual([0, null, null]);
+    expect(c.lastTotalInputTokens).toBe(0);
   });
 
   test("failure with a status and no start: voided, nothing charged", async () => {
@@ -556,8 +461,7 @@ describe("recording a request", () => {
     ],
     [
       "recordEnd",
-      (db: Database, id: number) =>
-        recordEnd(db, { usageId: id, usage, turnKind: "chat", prefixKey: "k" }),
+      (db: Database, id: number) => recordEnd(db, { usageId: id, usage, turnKind: "chat" }),
     ],
   ])("%s: a failed turn total rolls the usage row back too", async (_, write) => {
     const { db, usageId } = await reserved();
@@ -574,7 +478,7 @@ describe("recording a request", () => {
     const turn = seedTurn(db);
     const a = inFlight(db, turn, 0.2);
     const b = inFlight(db, turn, 0.3);
-    recordEnd(db, { usageId: a, usage, turnKind: "chat", prefixKey: "k" });
+    recordEnd(db, { usageId: a, usage, turnKind: "chat" });
     recordFailure(db, { usageId: b, status: 500, receivedStart: false, textBytes: 0 });
     const sum = (
       db.query("SELECT SUM(cost_usd) AS s FROM usage WHERE turn_id = ?").get(turn.turnId) as {
@@ -605,7 +509,6 @@ describe("the recording functions on wiki.db", () => {
       usageId: ended,
       usage: { ...ZERO_USAGE, uncachedInputTokens: 1000, outputTokens: 100 },
       turnKind: "compaction",
-      prefixKey: "",
     });
     expect(row(db, ended).state).toBe("final");
     const failed = inFlight(db, job, 5);

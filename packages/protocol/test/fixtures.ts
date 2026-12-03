@@ -62,7 +62,6 @@ export const status = {
 
 export const ITEMS = {
   user: { seq: 1, turn: ID, kind: "user", text: "hi", truncated: false },
-  carried: { seq: 1, turn: ID, kind: "carried", from: ID },
   assistant: {
     seq: 2,
     turn: ID,
@@ -70,6 +69,7 @@ export const ITEMS = {
     text: "hello",
     truncated: false,
     state: "complete",
+    entry: 7,
   },
   tool_call: {
     seq: 3,
@@ -150,7 +150,8 @@ export const SERVER: Record<string, object> = {
         provider: "anthropic",
         model: "m",
         updatedAt: 1,
-        parentId: ID,
+        forkOf: ID,
+        forkEntry: 7,
         effort: "high",
       },
     ],

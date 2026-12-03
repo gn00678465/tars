@@ -126,9 +126,9 @@ export function ConversationList(props: {
                     <span>{props.modelName(c.provider, c.model)}</span>
                     <span className="num">{listTime(c.updatedAt, props.now)}</span>
                   </div>
-                  {c.parentId === undefined ? null : (
+                  {c.forkOf === undefined ? null : (
                     <div className="conv-meta">
-                      <span>接續自「{parentTitle(c.parentId)}」</span>
+                      <span>分叉自「{parentTitle(c.forkOf)}」</span>
                     </div>
                   )}
                 </button>

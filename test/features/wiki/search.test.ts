@@ -223,7 +223,7 @@ describe("searchWiki", () => {
   test("a date range moves results up, keeps the rest, and reaches past the top 50", async () => {
     const { h, turn, index, search } = await world();
     for (let i = 0; i < 55; i++) turn({ owner: "颱風颱風颱風 停班停課" });
-    h.clock.advance(30 * 86_400_000);
+    h.clock.set(h.clock.now().getTime() + 30 * 86_400_000);
     const late = turn({ owner: "颱風 這次好像比較小，可以出門" });
     const w = await index();
     const plain = search(w, { query: "颱風", limit: 50 });

@@ -18,10 +18,12 @@ const lookup: WireLookup = {
   usage: () => figures,
   duration: () => undefined,
   compaction: () => undefined,
-  decided: () => undefined,
   autoBasis: () => undefined,
+  decidedConn: () => undefined,
+  entry: () => undefined,
 };
-const wire = (item: Item, l: WireLookup = lookup) => toWire(item, l);
+const C = "01a1fd71-be41-71e7-809a-4bb1e568acc0";
+const wire = (item: Item, l: WireLookup = lookup) => toWire(item, l, C);
 
 /** Every key of the wire item, and it passes the protocol's schema. */
 function checked(item: Item) {
@@ -42,9 +44,16 @@ describe("toWire: the allow-list", () => {
     });
   });
 
-  test("carried user text: only the earlier conversation's id, not the text", () => {
-    const w = checked(it("user", { text: "x".repeat(50_000), carriedFrom: "conv-earlier" }));
-    expect(w).toEqual({ seq: 3, turn: T, kind: "carried", from: "conv-earlier" });
+  test("assistant: the Pi entry it was projected from, by its conversation and seq (contract 10)", () => {
+    const l = {
+      ...lookup,
+      entry: (conv: string, seq: number) => (conv === C && seq === 3 ? 41 : undefined),
+    };
+    const body = { text: "答", state: "complete" };
+    expect(wire(it("assistant", body), l)).toMatchObject({ kind: "assistant", entry: 41 });
+    expect(wireItem.safeParse(wire(it("assistant", body), l)).success).toBe(true);
+    expect(toWire(it("assistant", body), l, "another")).not.toHaveProperty("entry");
+    expect(wire(it("user", { text: "hi" }), l)).not.toHaveProperty("entry");
   });
 
   test.each(["complete", "truncated", "aborted", "incomplete"])(

@@ -108,7 +108,8 @@ export const serverMessage = z.discriminatedUnion("kind", [
     z.strictObject({
       approvalId: id,
       state: decided,
-      via: z.enum(["remote", "timeout", "abort"]),
+      /** restart: pending when the local end started again, so it ran out unanswered. */
+      via: z.enum(["remote", "timeout", "abort", "restart"]),
       /** When it was decided or ran out, by the local end's clock. */
       at: z.number().optional(),
       /** For a decision: this connection's or another's. */

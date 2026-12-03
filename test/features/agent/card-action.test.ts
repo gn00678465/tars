@@ -10,7 +10,7 @@ import {
 } from "@tars/protocol";
 import * as approvals from "../../../src/features/agent/approvals.ts";
 import { CONFIG_TEMPLATE } from "../../../src/features/agent/config.ts";
-import type { TurnOutcome } from "../../../src/features/agent/engine.ts";
+import type { TurnOutcome } from "../../../src/features/agent/core/engine.ts";
 import { approvalCard } from "../../../src/features/agent/tty-frontend.ts";
 import type { ApprovalRecord } from "../../../src/features/agent/types.ts";
 import { readItems } from "../../../src/features/agent/store.ts";
@@ -354,7 +354,7 @@ describe("a card for a subcommand with a line", () => {
       expect.objectContaining({ actionText: "查 「2026-11-26」 的花費" }),
     ]);
     const result = readItems(h.db, convId).find((i) => i.kind === "tool_result");
-    const item = toWire(result as never, wireLookup(h.db));
+    const item = toWire(result as never, wireLookup(h.db), convId);
     expect(item).toMatchObject({ autoBasis: "allowlist:fava-ledger spending" });
   });
 });

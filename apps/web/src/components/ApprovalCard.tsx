@@ -91,7 +91,10 @@ function resolvedText(r: NonNullable<Card["resolved"]>, label: string): string {
   const time = r.at === undefined ? "" : `${clock(r.at)} `;
   if (r.source === "this") return `${label} · ${time}這台裝置`;
   if (r.source === "other_device") return `已在別處決定 · ${time}另一台裝置${label}`;
-  return r.here ? label : `${label}（在別處決定）`;
+  // One that ran out or was cancelled was not decided anywhere.
+  return r.here || (r.state !== "approved" && r.state !== "denied")
+    ? label
+    : `${label}（在別處決定）`;
 }
 
 /** How long a card waits (ui_spec 5.4): the bar's whole length. */
@@ -106,6 +109,8 @@ const OUTCOME: Record<string, string> = {
   expired: "10 分鐘內沒有回應，沒有執行",
   cancelled: "回合已中止，沒有執行",
 };
+
+const RESTART = "本機端重新啟動，這張卡已失效，沒有執行";
 
 function Field(props: { k: string; mono?: boolean; children: React.ReactNode }) {
   return (
@@ -279,7 +284,9 @@ export function ApprovalCard(props: {
       {resolved !== undefined ? (
         // Decided: folded to the result, what it did, and the ids the notification carried.
         <div className="approval-foot">
-          <span className="compaction-meta">{OUTCOME[resolved.state] ?? ""}</span>
+          <span className="compaction-meta">
+            {resolved.restart === true ? RESTART : (OUTCOME[resolved.state] ?? "")}
+          </span>
           <span className="approval-ids">{ids}</span>
         </div>
       ) : (

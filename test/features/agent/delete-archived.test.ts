@@ -4,17 +4,18 @@ import { EventEmitter } from "node:events";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { TarsError } from "../../../src/core/exit.ts";
+import type { Env, TarsPaths } from "../../../src/core/paths.ts";
 import type { Terminal } from "../../../src/core/terminal.ts";
 import { CONFIG_TEMPLATE } from "../../../src/features/agent/config.ts";
-import { acquireLock } from "../../../src/features/agent/db.ts";
+import { acquireLock, MIGRATIONS } from "../../../src/features/agent/db.ts";
 import { deleteCommand } from "../../../src/features/agent/delete-command.ts";
 import * as store from "../../../src/features/agent/store.ts";
 import { adapterFor } from "../../../src/features/agent/provider.ts";
 import { openWikiDb } from "../../../src/features/wiki/db.ts";
 import { run } from "../../../src/main.ts";
-import { text } from "../../fakes/anthropic.ts";
+import { startFakeAnthropic, text, type FakeAnthropic } from "../../fakes/anthropic.ts";
 import { fakeSecrets, scriptedTerminal, testDeps, TEST_NOW } from "../../helpers.ts";
-import { engineHarness, REPO, type EngineHarness } from "./engine-fixture.ts";
+import { piHome, REPO } from "./pi-fixture.ts";
 
 const DAY = 86_400_000;
 const ON = CONFIG_TEMPLATE.replace(
@@ -22,15 +23,29 @@ const ON = CONFIG_TEMPLATE.replace(
   "delete_archived_after_days = 30",
 );
 
-const harnesses: EngineHarness[] = [];
+/** A data dir and a fake API; tars opens the database and the engine itself, as it would. */
+interface Home {
+  readonly fake: FakeAnthropic;
+  readonly paths: TarsPaths;
+  readonly env: Env;
+}
+
+const homes: Home[] = [];
 afterEach(async () => {
-  for (const h of harnesses.splice(0)) await h.fake.stop();
+  for (const h of homes.splice(0)) await h.fake.stop();
 });
+
+function home(config: string): Home {
+  const fake = startFakeAnthropic();
+  const h = { fake, ...piHome(fake.url, { config }) };
+  homes.push(h);
+  return h;
+}
 
 type Answers = Parameters<typeof scriptedTerminal>[0];
 let lastTerminal: ReturnType<typeof scriptedTerminal> | undefined;
 
-function deps(h: EngineHarness, answers?: Answers) {
+function deps(h: Home, answers?: Answers) {
   const terminal = answers === undefined ? undefined : scriptedTerminal(answers);
   lastTerminal = terminal;
   return testDeps({
@@ -43,7 +58,7 @@ function deps(h: EngineHarness, answers?: Answers) {
   });
 }
 
-async function tars(h: EngineHarness, args: readonly string[], answers?: Answers) {
+async function tars(h: Home, args: readonly string[], answers?: Answers) {
   const d = deps(h, answers);
   const terminal = lastTerminal;
   const code = await run([...args], d);
@@ -51,13 +66,13 @@ async function tars(h: EngineHarness, args: readonly string[], answers?: Answers
   return { code, out: d.io.stdout.join("\n"), err: d.io.stderr.join("\n"), asked };
 }
 
-const deleted = (h: EngineHarness) =>
+const deleted = (h: Home) =>
   rows<{ id: string }>(
     h,
     "SELECT id FROM conversations WHERE content_deleted_at IS NOT NULL ORDER BY rowid",
   ).map((x) => x.id);
 
-const write = <T>(h: EngineHarness, work: (db: Database) => T): T => {
+const write = <T>(h: Home, work: (db: Database) => T): T => {
   const db = new Database(h.paths.agentDb);
   try {
     return work(db);
@@ -77,14 +92,14 @@ const TABLES = [
   "deletions",
 ];
 /** Every row of every table: what "changes nothing" compares. */
-const dump = (h: EngineHarness) =>
+const dump = (h: Home) =>
   write(h, (db) =>
     Object.fromEntries(TABLES.map((t) => [t, db.query(`SELECT * FROM ${t} ORDER BY rowid`).all()])),
   );
-const rows = <T>(h: EngineHarness, sql: string, ...p: string[]) =>
+const rows = <T>(h: Home, sql: string, ...p: string[]) =>
   write(h, (db) => db.query(sql).all(...p) as T[]);
 
-const cost = async (h: EngineHarness) => (await tars(h, ["cost", "--json"])).out;
+const cost = async (h: Home) => (await tars(h, ["cost", "--json"])).out;
 
 /**
  * Conversations made by tars chat against the fake model, so each has real items and usage.
@@ -92,9 +107,7 @@ const cost = async (h: EngineHarness) => (await tars(h, ["cost", "--json"])).out
  * approval; every message carries a marker to look for in the file after.
  */
 async function world(archived: readonly (number | undefined)[], config = ON) {
-  const h = await engineHarness({ config });
-  h.db.close();
-  harnesses.push(h);
+  const h = home(config);
   for (const [i] of archived.entries()) {
     h.fake.reply(text(`reply MARKER-REPLY-${i} ${"r".repeat(2000)}`));
     const r = await tars(h, ["chat", "--message", `MARKER-ASK-${i} ${"q".repeat(2000)}`]);
@@ -130,7 +143,7 @@ async function world(archived: readonly (number | undefined)[], config = ON) {
 }
 
 /** The knowledge base has read every turn there is. */
-function synced(h: EngineHarness, upto?: number) {
+function synced(h: Home, upto?: number) {
   const max =
     upto ?? rows<{ n: number }>(h, "SELECT COALESCE(MAX(rowid), 0) AS n FROM turns")[0]?.n ?? 0;
   return openWikiDb(h.paths).then((wiki) => {
@@ -142,7 +155,7 @@ function synced(h: EngineHarness, upto?: number) {
   });
 }
 
-const fileText = (h: EngineHarness) =>
+const fileText = (h: Home) =>
   [h.paths.agentDb, `${h.paths.agentDb}-wal`]
     .filter((f) => existsSync(f))
     .map((f) => readFileSync(f).toString("latin1"))
@@ -183,6 +196,13 @@ describe("tars chat --delete-archived", () => {
     const [a, b, c] = ids as [string, string, string];
     const spendBefore = await cost(h);
     const before = dump(h);
+    const piEntries = rows<{ n: number }>(
+      h,
+      "SELECT COUNT(*) AS n FROM pi_entries WHERE conversation_id IN (SELECT pi_conv_id FROM conversations WHERE id IN (?, ?))",
+      a,
+      b,
+    )[0]?.n as number;
+    expect(piEntries).toBeGreaterThan(0);
     const r = await tars(h, ["chat", "--delete-archived", "--yes"]);
     expect(r.code).toBe(0);
     expect(r.out).toContain("刪除了 2 個對話的內容");
@@ -223,8 +243,9 @@ describe("tars chat --delete-archived", () => {
       tool_calls: 1,
       approvals: 1,
     });
+    // Contract 13: the tars items and the Pi entries of the deleted conversations.
     expect(log?.items).toBe(
-      (before.items as { conv_id: string }[]).filter((i) => i.conv_id !== c).length,
+      (before.items as { conv_id: string }[]).filter((i) => i.conv_id !== c).length + piEntries,
     );
     // Not left in the file's free pages or the WAL.
     const file = fileText(h);
@@ -457,7 +478,7 @@ describe("tars chat --delete-archived", () => {
 
   test("without a wiki.db, or one never synced, nothing waits for the knowledge base", async () => {
     const { rmSync } = await import("node:fs");
-    const gone = (h: EngineHarness) =>
+    const gone = (h: Home) =>
       ["", "-wal", "-shm"].forEach((x) => rmSync(`${h.paths.wikiDb}${x}`, { force: true }));
     const NEVER = "知識庫從未同步過；這些對話日後同步時進不了知識庫。";
     const a = await world([40]);
@@ -598,7 +619,7 @@ describe("tars chat --delete-archived", () => {
 });
 
 /** An older copy of a deleted text left in the file's free pages, as edits and page moves leave. */
-function oldCopy(h: EngineHarness) {
+function oldCopy(h: Home) {
   write(h, (db) => {
     db.exec("PRAGMA secure_delete=OFF");
     db.exec("CREATE TABLE scratch (x TEXT)");
@@ -664,7 +685,50 @@ test("upgrade backups still hold the text: listed before and after, never delete
   const { h } = await world([40]);
   // The database as version 6 left it: the next writer upgrades it and backs it up first.
   write(h, (db) => {
-    db.exec("ALTER TABLE conversations DROP COLUMN content_deleted_at");
+    // Version 10's fork_of is a foreign key, which DROP COLUMN refuses: the table is rebuilt as
+    // version 6 made it.
+    const v6 = new Database(":memory:");
+    for (const sql of MIGRATIONS.slice(0, 6)) if (!sql.startsWith("--")) v6.exec(sql);
+    const schema = (
+      v6.query("SELECT sql FROM sqlite_master WHERE name = 'conversations'").get() as {
+        sql: string;
+      }
+    ).sql;
+    const columns = (v6.query("PRAGMA table_info(conversations)").all() as { name: string }[])
+      .map((c) => c.name)
+      .join(", ");
+    v6.close();
+    db.exec("PRAGMA foreign_keys=OFF");
+    // Version 6 had no Pi tables; tars chat made them.
+    const piTables = db
+      .query(
+        "SELECT name FROM sqlite_master WHERE type = 'table' AND name LIKE 'pi\\_%' ESCAPE '\\'",
+      )
+      .all() as { name: string }[];
+    for (const { name } of piTables) db.exec(`DROP TABLE ${name}`);
+    db.exec("DROP INDEX conversations_pi");
+    db.exec("DROP INDEX conversations_active");
+    db.exec(schema.replace("CREATE TABLE conversations", "CREATE TABLE conversations_v6"));
+    db.exec(`INSERT INTO conversations_v6 SELECT ${columns} FROM conversations`);
+    db.exec("DROP TABLE conversations");
+    db.exec("ALTER TABLE conversations_v6 RENAME TO conversations");
+    db.exec(
+      "CREATE INDEX conversations_active ON conversations (updated_at DESC) WHERE archived_at IS NULL",
+    );
+    db.exec("DROP INDEX items_pi");
+    for (const [table, column] of [
+      ["items", "pi_entry"],
+      ["items", "sub"],
+      ["items", "from_conv"],
+      ["turns", "pi_entry_start"],
+      ["turns", "pi_task_id"],
+      ["turns", "compaction"],
+      ["tool_calls", "pi_task_id"],
+      ["approvals", "decided_conn"],
+      ["approvals", "signaled_at"],
+      ["approvals", "signal_result"],
+    ])
+      db.exec(`ALTER TABLE ${table} DROP COLUMN ${column}`);
     db.exec("DROP TABLE deletions");
     db.exec("ALTER TABLE approvals DROP COLUMN auto_basis");
     db.exec("DROP TABLE approval_modes");
@@ -696,7 +760,7 @@ test("upgrade backups still hold the text: listed before and after, never delete
 });
 
 describe("VACUUM, the default", () => {
-  const ctx = (h: EngineHarness, answers?: readonly string[]) => {
+  const ctx = (h: Home, answers?: readonly string[]) => {
     const d = deps(h, answers);
     return { d, ctx: { ...d, approveCommand: () => "", selfCommand: d.selfCommand } };
   };
@@ -759,14 +823,12 @@ describe("VACUUM, the default", () => {
 });
 
 test("the config rejects a delete_archived_after_days that is not a whole number of 1 or more", async () => {
-  const h = await engineHarness({
-    config: CONFIG_TEMPLATE.replace(
+  const h = home(
+    CONFIG_TEMPLATE.replace(
       /^# delete_archived_after_days = 90 .*$/m,
       "delete_archived_after_days = 0",
     ),
-  });
-  h.db.close();
-  harnesses.push(h);
+  );
   const r = await tars(h, ["chat", "--delete-archived", "--dry-run"]);
   expect(r.code).toBe(1);
   expect(r.err).toContain("delete_archived_after_days must be a whole number, 1 or more");

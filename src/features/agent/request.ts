@@ -34,6 +34,8 @@ export const REASON_TEXT: Readonly<Record<ReasonCode, string>> = {
   budget_stopped: "本期花費已到停用門檻",
   daily_cap: "今日花費已到上限",
   turn_cap: "這個回合的花費已到上限",
+  busy: "這個對話還有進行中的工作，等它結束再送",
+  fork_point_invalid: "這裡不能分叉：只能從對話目前上下文中一則完整的回覆接下去",
   budget_unreadable: "讀不到 wiki.db 的用量帳（它可能由較新的 tars 建立），請更新 tars",
   request_limit: "這個回合的模型請求次數已到上限",
   provider_spend_limit: "provider 端的花費上限已到",
@@ -65,15 +67,10 @@ export interface Setup {
   readonly hosts: Hosts;
 }
 
-/** Why a continuation's text could not be carried; reason is conv_too_long with each. */
-export type CarryFailure = "summary_too_long" | "turn_too_long" | "over_stop";
-
 export interface Rejected {
   readonly kind: "rejected";
   readonly reason: RejectReason;
   readonly message: string;
-  /** conv_too_long from carrying: which next step helps, for a page that gets only codes. */
-  readonly carry?: CarryFailure;
   /** The figures behind reason: a provider, amounts, limits. */
   readonly data?: ReasonData;
 }
@@ -95,12 +92,41 @@ export interface PrepareDeps {
   warn(message: string): void;
 }
 
+/** A Setup without the old adapter: Pi's models make the requests. */
+export type ModelSetup = Omit<Setup, "adapter">;
+
 /** Config, catalog and key read fresh, the model resolved, and its adapter built. */
 export async function prepareModel(
   deps: PrepareDeps,
   provider: Provider,
   modelId: string,
 ): Promise<Setup | Rejected> {
+  const r = await prepare(deps, provider, modelId);
+  if ("kind" in r) return r;
+  const { key, ...setup } = r;
+  return {
+    ...setup,
+    adapter: await deps.adapterFor(provider, key, deps.env, (w) => deps.warn(w)),
+  };
+}
+
+/** prepareModel's checks, with the key left in deps.secrets for Pi's models to read. */
+export async function prepareSetup(
+  deps: Omit<PrepareDeps, "adapterFor">,
+  provider: Provider,
+  modelId: string,
+): Promise<ModelSetup | Rejected> {
+  const r = await prepare(deps, provider, modelId);
+  if ("kind" in r) return r;
+  const { key: _key, ...setup } = r;
+  return setup;
+}
+
+async function prepare(
+  deps: Omit<PrepareDeps, "adapterFor">,
+  provider: Provider,
+  modelId: string,
+): Promise<(ModelSetup & { key: string }) | Rejected> {
   let config;
   try {
     const loaded = await loadConfig(deps.paths);
@@ -136,7 +162,7 @@ export async function prepareModel(
     cfg,
     limits: config.limits,
     model: r.model,
-    adapter: await deps.adapterFor(provider, key, deps.env, (w) => deps.warn(w)),
+    key,
     priceAgeDays: r.priceAgeDays,
     pricesWarn: r.warn === "prices_warn",
     autoSubcommands: config.chat.auto_subcommands,
@@ -267,7 +293,7 @@ export function settleEnd(
   db: Database,
   usageId: number,
   got: Consumed,
-  opts: { readonly turnKind: TurnKind | "sync"; readonly prefixKey: string },
+  opts: { readonly turnKind: TurnKind | "sync" },
 ): { readonly usage?: Usage } {
   const end = got.end as NonNullable<Consumed["end"]>;
   if (end.usage === undefined) {
@@ -281,7 +307,6 @@ export function settleEnd(
     usage: end.usage,
     ...(end.costUsd === undefined ? {} : { costUsd: end.costUsd }),
     turnKind: opts.turnKind,
-    prefixKey: opts.prefixKey,
   });
   return { usage: end.usage };
 }

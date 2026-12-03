@@ -13,7 +13,8 @@ import {
   type WireApproval,
   type WireStatus,
 } from "@tars/protocol";
-import { SUMMARY_HEADINGS } from "../../../src/features/agent/compaction.ts";
+/** A summary as the fake model writes it; Pi stores the text as given. */
+const SUMMARY_HEADINGS = ["Goal", "Progress", "Next Steps"];
 import { estimateTokens, utf8Bytes } from "../../../src/features/agent/bytes.ts";
 import { loadConfig } from "../../../src/features/agent/config.ts";
 import { adjust } from "../../../src/features/agent/ledger.ts";
@@ -25,7 +26,7 @@ import type { Verdict } from "../../../src/features/serve/access.ts";
 import { tarsCall, text, toolUse } from "../../fakes/anthropic.ts";
 import sample from "../../../apps/web/src/components/ledger-form.sample.json";
 import { seedTurn } from "../agent/db-fixture.ts";
-import { tempHome } from "../../helpers.ts";
+import { tempHome, testDeps } from "../../helpers.ts";
 import {
   configWith,
   engineHarness,
@@ -35,6 +36,10 @@ import {
   type HarnessOptions,
 } from "../agent/engine-fixture.ts";
 import { installSample, sampleScript } from "../script/sample.ts";
+import { adapterFor } from "../../../src/features/agent/provider.ts";
+import { run } from "../../../src/main.ts";
+import { openWikiDb } from "../../../src/features/wiki/db.ts";
+import { readTurnParts, sourceRef } from "../../../src/features/wiki/evidence.ts";
 import {
   CONN_A,
   CONN_B,
@@ -97,9 +102,16 @@ function skillIn(s: Setup, name: string, description: string): void {
   );
 }
 
-async function setup(extra: Omit<HarnessOptions, "selfCommand"> = {}): Promise<Setup> {
-  const h = await engineHarness({ selfCommand: [fakeTars('echo "ran $*"')], ...extra });
-  harnesses.push(h);
+async function setup(
+  extra: Omit<HarnessOptions, "selfCommand"> = {},
+  o: {
+    /** Another tars serve on this harness's agent.db and engine, as after a restart. */
+    readonly h?: EngineHarness;
+    readonly sleep?: (ms: number) => Promise<void>;
+  } = {},
+): Promise<Setup> {
+  const h = o.h ?? (await engineHarness({ selfCommand: [fakeTars('echo "ran $*"')], ...extra }));
+  if (o.h === undefined) harnesses.push(h);
   const timers = manualTimers(h.clock.now().getTime());
   const log = recordedLog();
   const hub = testHub({ timers, log, lookup: wireLookup(h.db) });
@@ -134,7 +146,7 @@ async function setup(extra: Omit<HarnessOptions, "selfCommand"> = {}): Promise<S
     },
     config: async () => (await loadConfig(h.paths)).config,
     reconcile: async (p) => void reconciled.push(p),
-    sleep: (ms) => Bun.sleep(Math.min(ms, 5)),
+    sleep: o.sleep ?? ((ms) => Bun.sleep(Math.min(ms, 5))),
     changed: () => undefined,
     certExpiresAt: () => CERT_EXPIRES,
     secrets: h.secrets,
@@ -234,7 +246,8 @@ describe("Dispatch: connections", () => {
   });
 
   test("SIGINT's stop aborts the turn and waits for its cleanup", async () => {
-    const s = await setup();
+    // Real waits: the engine's abort goes through Pi, more than the 5 ms the other tests wait.
+    const s = await setup({}, { sleep: (ms) => Bun.sleep(ms) });
     await s.ready(CONN_A);
     s.h.fake.reply({ kind: "hang" });
     await s.msg(CONN_A, "turn.submit", { requestId: "r-1", text: "嗨" });
@@ -389,7 +402,8 @@ describe("Dispatch: turns", () => {
     const items = s.hub
       .to(CONN_A, "item")
       .map((m) => (m.p as { item: { kind: string } }).item.kind);
-    expect(items).toEqual(["user", "usage", "assistant"]);
+    // A reply's rows in its Pi entry's order: the text, then its request's usage (contract 3).
+    expect(items).toEqual(["user", "assistant", "usage"]);
     expect(s.hub.to(CONN_B, "item")).toEqual([]);
     expect(s.hub.to(CONN_B, "turn").map((m) => (m.p as { state: string }).state)).toEqual([
       "started",
@@ -580,63 +594,62 @@ describe("Dispatch: turns", () => {
   });
 });
 
-describe("Dispatch: approvals while a turn runs", () => {
-  async function waiting() {
-    const s = await setup();
-    installSample(
-      s.h.paths.scripts,
-      "push",
-      sampleScript({
-        name: "push",
-        tarsLines: [
-          'name = "push"',
-          'summary = "推播"',
-          'domains = ["api.example.com"]',
-          'effects = "external-write"',
-          'args = "--city <名稱>"',
-          'outputs = "一行"',
-          'exit = { 0 = "成功" }',
-        ],
-      }),
-      VERSION,
-    );
-    await s.ready(CONN_A);
-    await s.ready(CONN_B);
-    s.h.fake.reply(
-      tarsCall("tu1", ["script", "run", "push", "--", "--city", "Taipei"]),
-      text("送出了"),
-    );
-    await s.msg(CONN_A, "turn.submit", { requestId: "r-1", text: "推播" });
-    await until(() => s.hub.to(CONN_B, "approval.request").length === 1);
-    const req = s.hub.to(CONN_B, "approval.request")[0]!.p as {
-      approval: { approvalId: string; hash: string };
-    };
-    return { s, approval: req.approval };
-  }
+interface Pending {
+  readonly approvalId: string;
+  readonly hash: string;
+  readonly expiresAt: number;
+}
 
+async function waiting() {
+  const s = await setup();
+  installSample(
+    s.h.paths.scripts,
+    "push",
+    sampleScript({
+      name: "push",
+      tarsLines: [
+        'name = "push"',
+        'summary = "推播"',
+        'domains = ["api.example.com"]',
+        'effects = "external-write"',
+        'args = "--city <名稱>"',
+        'outputs = "一行"',
+        'exit = { 0 = "成功" }',
+      ],
+    }),
+    VERSION,
+  );
+  await s.ready(CONN_A);
+  await s.ready(CONN_B);
+  s.h.fake.reply(
+    tarsCall("tu1", ["script", "run", "push", "--", "--city", "Taipei"]),
+    text("送出了"),
+  );
+  await s.msg(CONN_A, "turn.submit", { requestId: "r-1", text: "推播" });
+  await until(() => s.hub.to(CONN_B, "approval.request").length === 1);
+  const req = s.hub.to(CONN_B, "approval.request")[0]!.p as { approval: Pending };
+  return { s, approval: req.approval };
+}
+
+const decideMsg = (s: Setup, conn: string, a: Pending, decision: "approved" | "denied") =>
+  s.msg(conn, "approval.decide", { approvalId: a.approvalId, decision, hash: a.hash });
+
+describe("Dispatch: approvals while a turn runs", () => {
   test("another device approves; the decision is recorded via remote and everyone hears it", async () => {
     const { s, approval } = await waiting();
     const busy = await s.msg(CONN_B, "turn.submit", { requestId: "r-2", text: "另一件" });
     expect(reason(reply(s, CONN_B, busy))).toBe("busy");
-    const d = await s.msg(CONN_B, "approval.decide", {
-      approvalId: approval.approvalId,
-      decision: "approved",
-      hash: approval.hash,
-    });
+    const d = await decideMsg(s, CONN_B, approval, "approved");
     expect(reply(s, CONN_B, d)?.kind).toBe("ack");
-    // The first device, a moment late: told what was decided, and that it was not this one.
-    const late = await s.msg(CONN_A, "approval.decide", {
-      approvalId: approval.approvalId,
-      decision: "denied",
-      hash: approval.hash,
-    });
+    await until(() => ended(s, CONN_A));
+    await s.d.running;
+    // The first device, late: told what was decided, and that another device did.
+    const late = await decideMsg(s, CONN_A, approval, "denied");
     expect(reply(s, CONN_A, late)?.p).toEqual({
       reason: "already_decided",
       state: "approved",
       source: "other_device",
     });
-    await until(() => ended(s, CONN_A));
-    await s.d.running;
     const { decided_at: at } = s.db.query("SELECT decided_at FROM approvals").get() as {
       decided_at: number;
     };
@@ -651,17 +664,27 @@ describe("Dispatch: approvals while a turn runs", () => {
         at,
         source,
       });
-    // After the turn: the row says what was decided; which device, it does not know.
-    const after = await s.msg(CONN_A, "approval.decide", {
-      approvalId: approval.approvalId,
-      decision: "denied",
-      hash: approval.hash,
-    });
-    expect(reply(s, CONN_A, after)?.p).toEqual({ reason: "already_decided", state: "approved" });
-    expect(s.db.query("SELECT state, decided_via FROM approvals").all()).toEqual([
-      { state: "approved", decided_via: "remote" },
+    expect(s.db.query("SELECT state, decided_via, decided_conn FROM approvals").all()).toEqual([
+      { state: "approved", decided_via: "remote", decided_conn: CONN_B },
     ]);
+    expect(s.h.runs).toHaveLength(1);
     allValid(s);
+  });
+
+  test("a second decision right after the first committed is answered, not left waiting on Pi", async () => {
+    const { s, approval } = await waiting();
+    const first = await decideMsg(s, CONN_B, approval, "approved");
+    expect(reply(s, CONN_B, first)?.kind).toBe("ack");
+    // No pause: Pi is still committing what the first one woke.
+    const late = await decideMsg(s, CONN_A, approval, "denied");
+    expect(s.log.lines.filter((l) => l.event === "warning")).toEqual([]);
+    expect(reply(s, CONN_A, late)?.p).toEqual({
+      reason: "already_decided",
+      state: "approved",
+      source: "other_device",
+    });
+    await until(() => ended(s, CONN_A));
+    await s.d.running;
   });
 
   test("a device that says hello while it waits gets the pending request", async () => {
@@ -692,7 +715,7 @@ describe("Dispatch: approvals while a turn runs", () => {
     expect(s.hub.to(CONN_A, "turn").at(-1)?.p).toMatchObject({ state: "aborted" });
   });
 
-  test("a decision with no turn running is already_decided", async () => {
+  test("a decision for an approval that does not exist is not_found", async () => {
     const s = await setup();
     await s.ready(CONN_A);
     const d = await s.msg(CONN_A, "approval.decide", {
@@ -700,7 +723,219 @@ describe("Dispatch: approvals while a turn runs", () => {
       decision: "approved",
       hash: "a".repeat(64),
     });
-    expect(reason(reply(s, CONN_A, d))).toBe("already_decided");
+    expect(reply(s, CONN_A, d)?.p).toEqual({ reason: "not_found" });
+  });
+
+  test("a wrong hash is hash_mismatch, and the card still takes the right one", async () => {
+    const { s, approval } = await waiting();
+    const bad = await decideMsg(s, CONN_A, { ...approval, hash: "b".repeat(64) }, "approved");
+    expect(reply(s, CONN_A, bad)?.p).toEqual({ reason: "hash_mismatch" });
+    const good = await decideMsg(s, CONN_A, approval, "denied");
+    expect(reply(s, CONN_A, good)?.kind).toBe("ack");
+    await until(() => ended(s, CONN_A));
+    await s.d.running;
+    expect(s.h.runs).toEqual([]);
+  });
+
+  describe("T5 already_decided with its state, wherever the decision finds the card", () => {
+    test("T5 after the turn ended: the state the card was left in", async () => {
+      const { s, approval } = await waiting();
+      const first = await decideMsg(s, CONN_B, approval, "denied");
+      expect(reply(s, CONN_B, first)?.kind).toBe("ack");
+      await until(() => ended(s, CONN_A));
+      await s.d.running;
+      expect(s.d.current).toBeUndefined();
+      const again = await decideMsg(s, CONN_A, approval, "approved");
+      expect(reply(s, CONN_A, again)?.p).toEqual({
+        reason: "already_decided",
+        state: "denied",
+        source: "other_device",
+      });
+      expect(s.h.runs).toEqual([]);
+      allValid(s);
+    });
+
+    test("T5 after a restart: expired by it, on a serve that never ran the turn", async () => {
+      const { s, approval } = await waiting();
+      const report = await s.h.restart();
+      expect(report.approvals).toBe(1);
+      const after = await setup({}, { h: s.h });
+      await after.ready(CONN_A);
+      const d = await decideMsg(after, CONN_A, approval, "approved");
+      expect(reply(after, CONN_A, d)?.p).toEqual({ reason: "already_decided", state: "expired" });
+      expect(s.db.query("SELECT state, decided_via FROM approvals").all()).toEqual([
+        { state: "expired", decided_via: "restart" },
+      ]);
+      expect(s.h.runs).toEqual([]);
+      allValid(after);
+    });
+
+    test("T5 with no frontend of this serve: a card the terminal's frontend showed and answered", async () => {
+      const s = await setup();
+      installSample(
+        s.h.paths.scripts,
+        "push",
+        sampleScript({
+          name: "push",
+          tarsLines: [
+            'name = "push"',
+            'summary = "推播"',
+            'domains = ["api.example.com"]',
+            'effects = "external-write"',
+            'args = "--city <名稱>"',
+            'outputs = "一行"',
+            'exit = { 0 = "成功" }',
+          ],
+        }),
+        VERSION,
+      );
+      await s.ready(CONN_A);
+      s.h.frontend.answer = async () => "denied";
+      s.h.fake.reply(
+        tarsCall("tu1", ["script", "run", "push", "--", "--city", "Taipei"]),
+        text("好"),
+      );
+      const out = await s.h.turn("推播");
+      expect(out.kind).toBe("ended");
+      expect(s.d.current).toBeUndefined();
+      const card = s.h.frontend.approvals[0]!;
+      const d = await decideMsg(s, CONN_A, { ...card, approvalId: card.id }, "approved");
+      expect(reply(s, CONN_A, d)?.p).toEqual({
+        reason: "already_decided",
+        state: "denied",
+        source: "other_device",
+      });
+      expect(s.h.runs).toEqual([]);
+    });
+  });
+
+  test("T6 the first decision arrives after the card ran out: already_decided expired, no ack, no source", async () => {
+    const { s, approval } = await waiting();
+    // Past expires_at by the engine's clock, before the gate's own wake-up has run.
+    s.h.clock.set(approval.expiresAt + 1);
+    const d = await decideMsg(s, CONN_B, approval, "approved");
+    expect(reply(s, CONN_B, d)?.kind).toBe("nack");
+    expect(reply(s, CONN_B, d)?.p).toEqual({ reason: "already_decided", state: "expired" });
+    expect(s.hub.to(CONN_B, "ack").filter((m) => m.re === d)).toEqual([]);
+    expect(s.db.query("SELECT state, decided_via FROM approvals").all()).toEqual([
+      { state: "expired", decided_via: "timeout" },
+    ]);
+    await s.h.timers.advance(approval.expiresAt - s.h.clock.now().getTime() + 600_000);
+    await until(() => ended(s, CONN_A));
+    await s.d.running;
+    expect(s.h.runs).toEqual([]);
+    allValid(s);
+  });
+});
+
+describe("Dispatch: contract 7 sources and a page's reconciliation", () => {
+  const CONN_C = "33333333-3333-4333-8333-333333333333";
+
+  test.each(["approved", "denied"] as const)(
+    "T4 two connections send opposite decisions, %s first: the first acks, the second hears the first from another device",
+    async (first) => {
+      const { s, approval } = await waiting();
+      const second = first === "approved" ? "denied" : "approved";
+      const a = await decideMsg(s, CONN_B, approval, first);
+      const b = await decideMsg(s, CONN_A, approval, second);
+      expect(reply(s, CONN_B, a)?.kind).toBe("ack");
+      expect(reply(s, CONN_A, b)).toMatchObject({
+        kind: "nack",
+        p: { reason: "already_decided", state: first, source: "other_device" },
+      });
+      await until(() => ended(s, CONN_A));
+      await s.d.running;
+      // The tool ran by the first decision only: once approved, never denied.
+      expect(s.h.runs).toHaveLength(first === "approved" ? 1 : 0);
+      expect(s.db.query("SELECT state, decided_conn FROM approvals").all()).toEqual([
+        { state: first, decided_conn: CONN_B },
+      ]);
+      allValid(s);
+    },
+  );
+
+  test("T7 source: the same connection again is this; after a reconnect other_device; not_found stays not_found", async () => {
+    const { s, approval } = await waiting();
+    const first = await decideMsg(s, CONN_B, approval, "approved");
+    expect(reply(s, CONN_B, first)?.kind).toBe("ack");
+    const again = await decideMsg(s, CONN_B, approval, "approved");
+    expect(reply(s, CONN_B, again)?.p).toEqual({
+      reason: "already_decided",
+      state: "approved",
+      source: "this",
+    });
+    // The same browser reconnected: a new connection id, which the local end cannot tie back.
+    await s.ready(CONN_C);
+    const back = await decideMsg(s, CONN_C, approval, "approved");
+    expect(reply(s, CONN_C, back)?.p).toMatchObject({ source: "other_device" });
+    const unknown = await decideMsg(
+      s,
+      CONN_C,
+      { ...approval, approvalId: "01a1fd71-be41-71e7-809a-4bb1e56800ff" },
+      "approved",
+    );
+    expect(reply(s, CONN_C, unknown)?.p).toEqual({ reason: "not_found" });
+    await until(() => ended(s, CONN_A));
+    await s.d.running;
+    expect(s.h.runs).toHaveLength(1);
+  });
+
+  test("T7 source: decided at the terminal, a page's decision hears other_device", async () => {
+    const s = await setup();
+    installSample(
+      s.h.paths.scripts,
+      "push",
+      sampleScript({
+        name: "push",
+        tarsLines: [
+          'name = "push"',
+          'summary = "推播"',
+          'domains = ["api.example.com"]',
+          'effects = "external-write"',
+          'args = "--city <名稱>"',
+          'outputs = "一行"',
+          'exit = { 0 = "成功" }',
+        ],
+      }),
+      VERSION,
+    );
+    await s.ready(CONN_A);
+    s.h.frontend.answer = async () => "denied";
+    s.h.fake.reply(
+      tarsCall("tu1", ["script", "run", "push", "--", "--city", "Taipei"]),
+      text("好"),
+    );
+    await s.h.turn("推播");
+    const card = s.h.frontend.approvals[0]!;
+    expect(s.db.query("SELECT decided_via FROM approvals").get()).toEqual({ decided_via: "tty" });
+    const d = await decideMsg(s, CONN_A, { ...card, approvalId: card.id }, "approved");
+    expect(reply(s, CONN_A, d)?.p).toEqual({
+      reason: "already_decided",
+      state: "denied",
+      source: "other_device",
+    });
+  });
+
+  test("hello's pending: a card settled while the page was away gets its result; an unknown id nothing", async () => {
+    const { s, approval } = await waiting();
+    const d = await decideMsg(s, CONN_B, approval, "denied");
+    expect(reply(s, CONN_B, d)?.kind).toBe("ack");
+    await until(() => ended(s, CONN_A));
+    await s.d.running;
+    await s.open(CONN_C);
+    const unknown = "01a1fd71-be41-71e7-809a-4bb1e56800ff";
+    await s.msg(CONN_C, "hello", { pending: [approval.approvalId, unknown] });
+    const at = (s.db.query("SELECT decided_at FROM approvals").get() as { decided_at: number })
+      .decided_at;
+    expect(s.hub.to(CONN_C).map((m) => m.kind)).toEqual(["hello", "status", "approval.resolved"]);
+    expect(s.hub.to(CONN_C, "approval.resolved")[0]?.p).toEqual({
+      approvalId: approval.approvalId,
+      state: "denied",
+      via: "remote",
+      at,
+      source: "other_device",
+    });
+    allValid(s);
   });
 });
 
@@ -725,7 +960,7 @@ describe("Dispatch: snapshots", () => {
         s.h.frontend,
         new AbortController().signal,
       );
-      if (out.kind !== "ended") throw new Error("turn did not end");
+      if (out.kind !== "ended") throw new Error(`turn did not end: ${JSON.stringify(out)}`);
       conv = out.convId;
     }
     await s.ready(CONN_A);
@@ -750,7 +985,8 @@ describe("Dispatch: snapshots", () => {
   });
 
   test("the byte budget keeps the snapshot under SNAPSHOT_BYTES", async () => {
-    const { s, conv } = await withItems(12, 10_000);
+    // Eight replies of 30 KB: over SNAPSHOT_BYTES, within the model's window (the engine measures it).
+    const { s, conv } = await withItems(8, 10_000);
     const id = await s.msg(CONN_A, "conv.open", {}, { conv });
     const snap = reply(s, CONN_A, id)!;
     expect(
@@ -767,7 +1003,11 @@ describe("Dispatch: snapshots", () => {
       items: { seq: number; kind: string; truncated?: boolean }[];
       more: boolean;
     };
-    expect(p.items.at(-1)).toMatchObject({ kind: "assistant", truncated: true });
+    // The reply's usage row comes after it (contract 3: a Pi entry's rows by sub).
+    expect(p.items.slice(-2)).toMatchObject([
+      { kind: "assistant", truncated: true },
+      { kind: "usage" },
+    ]);
     expect(wireBytesOf(p.items)).toBeLessThanOrEqual(SNAPSHOT_BYTES);
     const older = await s.msg(CONN_A, "conv.open", { before: p.items[0]!.seq }, { conv });
     expect(reply(s, CONN_A, older)?.kind).toBe("conv.snapshot");
@@ -831,7 +1071,7 @@ describe("Dispatch: snapshots", () => {
   });
 });
 
-describe("another model: models.get, a new conversation on it, a continuation", () => {
+describe("another model: models.get, a new conversation on it, a fork", () => {
   const SMALL = "small-model";
   const models = {
     extraModels: [
@@ -848,6 +1088,16 @@ describe("another model: models.get, a new conversation on it, a continuation", 
       .to(conn, "turn")
       .map((m) => m.p as { requestId?: string; state: string; reason?: string })
       .find((p) => p.requestId === requestId && p.state !== "started");
+
+  /** The Pi entry of the conversation's assistant row with this text. */
+  const entryOf = (s: Setup, conv: string, text: string) =>
+    (
+      s.db
+        .query(
+          "SELECT pi_entry AS e FROM items WHERE conv_id = ? AND kind = 'assistant' AND json_extract(body, '$.text') = ?",
+        )
+        .get(conv, text) as { e: number }
+    ).e;
 
   async function firstConversation(s: Setup): Promise<string> {
     s.h.fake.reply(text("一"));
@@ -886,15 +1136,15 @@ describe("another model: models.get, a new conversation on it, a continuation", 
       s.db,
       store.findTurnByRequest(s.db, "r-b")?.convId as string,
     );
-    expect([conv.provider, conv.model, conv.parentId]).toEqual(["anthropic", SMALL, undefined]);
+    expect([conv.provider, conv.model, conv.fork]).toEqual(["anthropic", SMALL, undefined]);
   });
 
-  test("from: a new conversation that carries the text, keeps the level, and is resent as itself", async () => {
+  test("fork: a new conversation from the last complete reply, keeps the level, and is resent as itself", async () => {
     const s = await setup(wide);
     await s.ready(CONN_A);
     const parent = await firstConversation(s);
-    s.h.fake.reply(text("接續了"));
-    const p = { requestId: "r-2", text: "繼續", model: B, from: parent };
+    s.h.fake.reply(text("分叉了"));
+    const p = { requestId: "r-2", text: "繼續", model: B, fork: { conv: parent } };
     await s.msg(CONN_A, "turn.submit", p);
     await until(() => turnOf(s, CONN_A, "r-2") !== undefined);
     await s.d.running;
@@ -902,16 +1152,18 @@ describe("another model: models.get, a new conversation on it, a continuation", 
       s.db,
       store.findTurnByRequest(s.db, "r-2")?.convId as string,
     );
-    expect([made.model, made.parentId, made.effort]).toEqual([
+    const reply1 = entryOf(s, parent, "一");
+    expect([made.model, made.fork, made.effort]).toEqual([
       SMALL,
-      parent,
+      { of: parent, entry: reply1 },
       store.getConversation(s.db, parent).effort,
     ]);
+    // The copied rows are history, not news: only the new message and its reply go out.
     const kinds = s.hub
       .to(CONN_A, "item")
       .filter((m) => m.conv === made.id)
       .map((m) => (m.p as { item: { kind: string } }).item.kind);
-    expect(kinds.slice(0, 2)).toEqual(["carried", "user"]);
+    expect(kinds).toEqual(["user", "assistant", "usage"]);
     const again = await s.msg(CONN_A, "turn.submit", p);
     expect(reply(s, CONN_A, again)?.kind).toBe("ack");
     const elsewhere = await s.msg(CONN_A, "turn.submit", {
@@ -919,22 +1171,106 @@ describe("another model: models.get, a new conversation on it, a continuation", 
       model: { provider: "anthropic", id: MODEL_ENTRY.id },
     });
     expect(reason(reply(s, CONN_A, elsewhere))).toBe("bad_message");
+    const otherFork = await s.msg(CONN_A, "turn.submit", { ...p, fork: { conv: made.id } });
+    expect(reason(reply(s, CONN_A, otherFork))).toBe("bad_message");
+    expect(s.h.fake.messages()).toHaveLength(2);
     allValid(s);
   });
 
-  test("a carry too long for the model is refused with a code that says what to do", async () => {
-    const s = await setup(models);
+  test("T27 the last turn failed: the fork starts at the earlier complete reply, through the whole turn", async () => {
+    const s = await setup(wide);
     await s.ready(CONN_A);
+    await s.ready(CONN_B);
     const parent = await firstConversation(s);
-    await s.msg(CONN_A, "turn.submit", { requestId: "r-3", text: "繼續", model: B, from: parent });
-    await until(() => turnOf(s, CONN_A, "r-3") !== undefined);
-    expect(turnOf(s, CONN_A, "r-3")).toMatchObject({
-      state: "rejected",
-      reason: "carry_turn_too_long",
+    s.h.fake.reply({ kind: "http_error", status: 400, type: "invalid_request_error" });
+    await s.msg(
+      CONN_A,
+      "turn.submit",
+      { requestId: "r-bad", text: "失敗的那句" },
+      { conv: parent },
+    );
+    await until(() => turnOf(s, CONN_A, "r-bad") !== undefined);
+    await s.d.running;
+    expect(turnOf(s, CONN_A, "r-bad")?.state).toBe("failed");
+    s.h.fake.reply(text("換了模型"));
+    const id = await s.msg(CONN_A, "turn.submit", {
+      requestId: "r-fork",
+      text: "換模型後",
+      model: B,
+      fork: { conv: parent },
     });
+    expect(reply(s, CONN_A, id)?.kind).toBe("ack");
+    await until(() => turnOf(s, CONN_A, "r-fork") !== undefined);
+    await s.d.running;
+    expect(turnOf(s, CONN_A, "r-fork")?.state).toBe("completed");
+    const made = store.getConversation(
+      s.db,
+      store.findTurnByRequest(s.db, "r-fork")?.convId as string,
+    );
+    expect(made.fork).toEqual({ of: parent, entry: entryOf(s, parent, "一") });
+    // The request carries the first exchange and the new message, not the failed turn's.
+    const sent = JSON.stringify(s.h.fake.messages().at(-1)?.body);
+    expect(s.h.fake.messages().at(-1)?.body.model).toBe(SMALL);
+    expect(sent).toContain("換模型後");
+    expect(sent).toContain("一");
+    expect(sent).not.toContain("失敗的那句");
+    // Every page hears the turn; the list says where it was forked from.
+    expect(
+      s.hub
+        .to(CONN_B, "turn")
+        .filter((m) => m.conv === made.id)
+        .map((m) => (m.p as { state: string }).state),
+    ).toEqual(["started", "completed"]);
+    const list = await s.msg(CONN_B, "conv.list", {});
+    const convs = (
+      reply(s, CONN_B, list)!.p as { convs: { id: string; forkOf?: string; forkEntry?: number }[] }
+    ).convs;
+    expect(convs.find((c) => c.id === made.id)).toMatchObject({
+      forkOf: parent,
+      forkEntry: made.fork?.entry,
+    });
+    // Its snapshot: the copied history up to the fork point, then its own turn.
+    const open = await s.msg(CONN_B, "conv.open", {}, { conv: made.id });
+    const items = (
+      reply(s, CONN_B, open)!.p as { items: { kind: string; text?: string; entry?: number }[] }
+    ).items;
+    expect(items.filter((i) => i.kind === "user").map((i) => i.text)).toEqual([
+      "嗨".repeat(200),
+      "換模型後",
+    ]);
+    expect(items.find((i) => i.kind === "assistant")).toMatchObject({
+      text: "一",
+      entry: made.fork?.entry,
+    });
+    allValid(s);
   });
 
-  test("model or from on an open conversation, from that does not exist, a provider no one has", async () => {
+  test("fork_point_invalid: a conversation with no complete reply to fork from, told as a turn's rejection", async () => {
+    const s = await setup(wide);
+    await s.ready(CONN_A);
+    s.h.fake.reply({ kind: "http_error", status: 400, type: "invalid_request_error" });
+    await s.msg(CONN_A, "turn.submit", { requestId: "r-1", text: "嗨" });
+    await until(() => turnOf(s, CONN_A, "r-1") !== undefined);
+    await s.d.running;
+    const parent = store.findTurnByRequest(s.db, "r-1")?.convId as string;
+    const before = store.listConversations(s.db).length;
+    await s.msg(CONN_A, "turn.submit", {
+      requestId: "r-2",
+      text: "換",
+      model: B,
+      fork: { conv: parent },
+    });
+    await until(() => turnOf(s, CONN_A, "r-2") !== undefined);
+    expect(turnOf(s, CONN_A, "r-2")).toMatchObject({
+      state: "rejected",
+      reason: "fork_point_invalid",
+    });
+    expect(store.listConversations(s.db)).toHaveLength(before);
+    expect(s.h.fake.messages()).toHaveLength(1);
+    allValid(s);
+  });
+
+  test("model or fork on an open conversation, a fork of one that does not exist, a provider no one has", async () => {
     const s = await setup(models);
     await s.ready(CONN_A);
     const parent = await firstConversation(s);
@@ -949,7 +1285,7 @@ describe("another model: models.get, a new conversation on it, a continuation", 
       requestId: "r-5",
       text: "x",
       model: B,
-      from: "nope",
+      fork: { conv: "nope" },
     });
     expect(reason(reply(s, CONN_A, missing))).toBe("not_found");
     await s.msg(CONN_A, "turn.submit", {
@@ -1169,7 +1505,14 @@ describe("conv.compact: the terminal's /compact from a page", () => {
     expect(item?.trigger).toBe("manual");
     expect(item?.count).toBeGreaterThan(0);
     expect(item?.keptTokens).toBeGreaterThan(0);
-    expect(items()).toBe(before + 1);
+    // The summary and its request's usage, both from the pi.compaction entry (contract 3).
+    expect(
+      store
+        .readItems(s.db, conv)
+        .slice(before)
+        .map((i) => i.kind),
+    ).toEqual(["compaction", "usage"]);
+    expect(items()).toBe(before + 2);
     const prompt = JSON.stringify(s.h.fake.messages().at(-1)?.body);
     expect(prompt).toContain("Additional focus: 保留路徑");
     allValid(s);
@@ -1370,7 +1713,7 @@ describe("conv.archive: putting a conversation away from a page", () => {
         s.h.frontend,
         new AbortController().signal,
       );
-      if (out.kind !== "ended") throw new Error("turn did not end");
+      if (out.kind !== "ended") throw new Error(`turn did not end: ${JSON.stringify(out)}`);
       return out.convId;
     };
     const conv = await turn();
@@ -1407,7 +1750,7 @@ describe("conv.archive: putting a conversation away from a page", () => {
     allValid(s);
   });
 
-  test("an archived conversation is not opened, continued, compacted or continued from", async () => {
+  test("an archived conversation is not opened, continued, compacted or forked from", async () => {
     const { s, conv } = await archivable();
     await s.msg(CONN_A, "conv.archive", { archived: true }, { conv });
     for (const [kind, p, extra] of [
@@ -1420,7 +1763,7 @@ describe("conv.archive: putting a conversation away from a page", () => {
           requestId: "r-2",
           text: "接續",
           model: { provider: "anthropic", id: "model-a" },
-          from: conv,
+          fork: { conv },
         },
         {},
       ],
@@ -1992,6 +2335,108 @@ describe("/beancount-ledger from the web page: the fava-ledger version, no shell
     expect(memory?.text).toContain("tars claude");
     expect(load?.text.startsWith(`${variant(s)} `)).toBe(true);
     noShellNorCredential(s);
+    allValid(s);
+  });
+});
+
+describe("T28(d) what the projection gives the page, the wiki and its evidence", () => {
+  test("T28(d) a reconnect's snapshot is the events' items; wiki sync and its evidence read the M2 turn", async () => {
+    const s = await setup();
+    installSample(
+      s.h.paths.scripts,
+      "push",
+      sampleScript({
+        name: "push",
+        tarsLines: [
+          'name = "push"',
+          'summary = "推播"',
+          'domains = ["api.example.com"]',
+          'effects = "external-write"',
+          'args = "--city <名稱>"',
+          'outputs = "一行"',
+          'exit = { 0 = "成功" }',
+        ],
+      }),
+      VERSION,
+    );
+    await s.ready(CONN_A);
+    await s.ready(CONN_B);
+    s.h.fake.reply(
+      tarsCall("tu1", ["script", "run", "push", "--", "--city", "Taipei"]),
+      text("送出了"),
+    );
+    await s.msg(CONN_A, "turn.submit", { requestId: "r-1", text: "推播到台北" });
+    await until(() => s.hub.to(CONN_B, "approval.request").length === 1);
+    const { approval } = s.hub.to(CONN_B, "approval.request")[0]!.p as { approval: Pending };
+    await s.msg(CONN_B, "approval.decide", {
+      approvalId: approval.approvalId,
+      decision: "approved",
+      hash: approval.hash,
+    });
+    await until(() => ended(s, CONN_A));
+    await s.d.running;
+    const turn = store.findTurnByRequest(s.db, "r-1")!;
+
+    // The page that ran it got each row once, as it was written; a page that reconnects reads them.
+    const events = s.hub
+      .to(CONN_A, "item")
+      .filter((m) => m.conv === turn.convId)
+      .map((m) => (m.p as { item: { seq: number; kind: string } }).item);
+    expect(events.map((i) => i.seq)).toEqual(
+      [...new Set(events.map((i) => i.seq))].toSorted((a, b) => a - b),
+    );
+    const C = "33333333-3333-4333-8333-333333333333";
+    await s.ready(C);
+    const open = await s.msg(C, "conv.open", {}, { conv: turn.convId });
+    const snapshot = (reply(s, C, open)!.p as { items: { seq: number; kind: string }[] }).items;
+    expect(snapshot).toEqual(events);
+    expect(snapshot.map((i) => i.kind)).toEqual([
+      "user",
+      "assistant",
+      "tool_call",
+      "usage",
+      "tool_result",
+      "assistant",
+      "usage",
+    ]);
+
+    // The knowledge base's evidence: the owner's words, the reply, the tool and how it ended.
+    expect(readTurnParts(s.db, turn)).toEqual({
+      owner: "推播到台北",
+      assistant: ["送出了"],
+      tools: [
+        {
+          name: "tars",
+          argv: ["script", "run", "push", "--", "--city", "Taipei"],
+          status: "done",
+        },
+      ],
+    });
+    s.h.fake.reply(text(JSON.stringify({ candidates: [] })));
+    const deps = testDeps({
+      env: s.h.env,
+      secrets: s.h.secrets,
+      adapterFor,
+      now: () => s.h.clock.now(),
+    });
+    expect(await run(["wiki", "sync"], deps)).toBe(0);
+    const wiki = await openWikiDb(s.h.paths);
+    try {
+      expect(
+        wiki.query("SELECT turn_id AS turn, speaker FROM raw_docs ORDER BY seq").all(),
+      ).toEqual([
+        { turn: turn.id, speaker: "owner" },
+        { turn: turn.id, speaker: "assistant" },
+      ]);
+    } finally {
+      wiki.close();
+    }
+    const src = await s.msg(CONN_A, "wiki.source", { ref: sourceRef(turn.convId, turn.id) });
+    expect(reply(s, CONN_A, src)?.p).toMatchObject({
+      found: true,
+      owner: "推播到台北",
+      assistant: "送出了",
+    });
     allValid(s);
   });
 });

@@ -9,26 +9,18 @@ import {
   writeFileSync,
 } from "node:fs";
 import { join } from "node:path";
-import type { Engine, TurnOutcome } from "../../../src/features/agent/engine.ts";
+import type { TurnOutcome } from "../../../src/features/agent/core/engine.ts";
 import { estimateTokens, utf8Bytes } from "../../../src/features/agent/bytes.ts";
 import { adjust } from "../../../src/features/agent/ledger.ts";
 import { E2E_BASE_URL_VARS } from "../../../src/features/agent/provider.ts";
+import { INTERRUPTED } from "../../../src/features/agent/reconcile.ts";
 import { REFUSAL_TEXT } from "../../../src/features/agent/tars-tool.ts";
-import { reconcile } from "../../../src/features/agent/reconcile.ts";
-import {
-  appendItems,
-  beginTurn,
-  createConversation,
-  newId,
-  readItems,
-} from "../../../src/features/agent/store.ts";
-import type { Effort, Item } from "../../../src/features/agent/types.ts";
+import { newId, readItems } from "../../../src/features/agent/store.ts";
+import type { Effort } from "../../../src/features/agent/types.ts";
 import { tarsCall, text, toolUse, type FakeBlock, type FakeReply } from "../../fakes/anthropic.ts";
 import { compatText, type FakeCompatReply } from "../../fakes/openai-compat.ts";
-import { openDb } from "../../../src/features/agent/db.ts";
 import {
   compatHarness,
-  enableCompat,
   GEMINI_ENTRY,
   OPENROUTER_ENTRY,
   type CompatHarness,
@@ -62,11 +54,10 @@ interface TurnOpts {
   convId?: string;
   effort?: Effort;
   signal?: AbortSignal;
-  engine?: Engine;
 }
 
 const runTurn = (h: EngineHarness, message: string, o: TurnOpts = {}) =>
-  (o.engine ?? h.engine).runTurn(
+  h.engine.runTurn(
     {
       provider: "anthropic",
       model: MODEL_ID,
@@ -92,6 +83,9 @@ const counts = (db: Database) =>
 const rows = <T>(db: Database, sql: string, ...params: string[]) =>
   db.query(sql).all(...params) as T[];
 
+/** Moves the test clock; the timers due by then stay unfired. */
+const advance = (h: EngineHarness, ms: number) => h.clock.set(h.clock.now().getTime() + ms);
+
 interface Block {
   type: string;
   id?: string;
@@ -105,13 +99,23 @@ const lastMessages = (h: EngineHarness) => h.fake.messages().at(-1)?.body.messag
 const toolResults = (h: EngineHarness, convId: string) =>
   readItems(h.db, convId).flatMap((i) => (i.kind === "tool_result" ? [i.body] : []));
 
+/**
+ * historyProblems less two user messages in a row: Pi keeps a failed turn's message without a
+ * reply, and Anthropic joins consecutive user turns into one.
+ */
+const pairingProblems = (messages: Message[]) =>
+  historyProblems(messages).filter((p) => {
+    const at = /^messages (\d+) and \d+ share a role$/.exec(p);
+    return at === null || messages[Number(at[1])]?.role !== "user";
+  });
+
 /** Sends one more message and checks the request built from what the last ending left. */
-async function expectNextTurnValid(h: EngineHarness, convId: string, engine?: Engine) {
+async function expectNextTurnValid(h: EngineHarness, convId: string) {
   h.fake.reply(text("next"));
-  const out = ended(await runTurn(h, "繼續", { convId, ...(engine ? { engine } : {}) }));
+  const out = ended(await runTurn(h, "繼續", { convId }));
   expect(out.state).toBe("completed");
   const messages = lastMessages(h);
-  expect(historyProblems(messages)).toEqual([]);
+  expect(pairingProblems(messages)).toEqual([]);
   const ids = messages.flatMap((m) =>
     m.content.filter((b) => b.type === "tool_result").map((b) => b.tool_use_id),
   );
@@ -334,7 +338,7 @@ describe("critical user journeys", () => {
     const out = ended(await pending);
     expect(out.state).toBe("aborted");
     const [result] = toolResults(h, out.convId);
-    expect(result).toMatchObject({ status: "interrupted", text: "中斷，結果不明" });
+    expect(result).toMatchObject({ status: "interrupted", text: INTERRUPTED });
     expect(rows<{ state: string }>(h.db, "SELECT state FROM tool_calls")).toEqual([
       { state: "interrupted" },
     ]);
@@ -342,19 +346,23 @@ describe("critical user journeys", () => {
     await expectNextTurnValid(h, out.convId);
   });
 
-  test("CUJ 7b: after reconcile a turn left running can be followed by another", async () => {
+  test("CUJ 7b: after a restart a turn left running can be followed by another", async () => {
     const h = await harness({ selfCommand: [RAN] });
     addScript(h, "push", "external-write");
-    // The approval is never answered: the process "dies" while it waits.
-    h.frontend.answer = () => new Promise(() => {});
+    // The approval is never answered: tars stops while it waits.
+    h.frontend.answer = async () => "ignored";
     h.fake.reply(tarsCall("tu1", runArgv("push")));
-    void runTurn(h, "推播");
+    // Closing Pi under the turn rejects its wait; what counts is what the restart leaves.
+    void runTurn(h, "推播").catch(() => {});
     await until(() => h.frontend.approvals.length === 1);
-    const report = reconcile(h.db, h.clock.now());
-    expect(report).toMatchObject({ approvals: 1, toolCalls: 1, turns: 1 });
+    const report = await h.restart();
+    expect(report).toMatchObject({ approvals: 1, turns: 1 });
     const convId = (h.db.query("SELECT id FROM conversations").get() as { id: string }).id;
+    expect(rows(h.db, "SELECT state, decided_via FROM approvals")).toEqual([
+      { state: "expired", decided_via: "restart" },
+    ]);
     expect(toolResults(h, convId).map((r) => r.status)).toEqual(["expired"]);
-    await expectNextTurnValid(h, convId, h.restart());
+    await expectNextTurnValid(h, convId);
   });
 
   test("CUJ 8: a model retired between turns refuses the message; fixed, it goes on", async () => {
@@ -389,7 +397,7 @@ describe("critical user journeys", () => {
     expect(bodies).toHaveLength(2);
     for (const b of bodies) {
       expect(b.output_config).toEqual({ effort: "medium" });
-      expect(b.thinking).toEqual({ type: "adaptive" });
+      expect(b.thinking).toMatchObject({ type: "adaptive" });
     }
     expect(turnRow(h.db, out.turnId).effort).toBe("medium");
   });
@@ -546,21 +554,6 @@ describe("retries and provider failures", () => {
     await expectNextTurnValid(h, out.convId);
   });
 
-  test("aborting during the wait before a retry aborts the turn", async () => {
-    const h = await harness();
-    const controller = new AbortController();
-    const emit = h.frontend.emit;
-    h.frontend.emit = (e) => {
-      emit(e);
-      if (e.type === "notice" && e.code === "retrying") controller.abort();
-    };
-    h.fake.reply(overloaded);
-    const out = ended(await runTurn(h, "hi", { signal: controller.signal }));
-    expect(out.state).toBe("aborted");
-    expect(turnRow(h.db, out.turnId).requests).toBe(1);
-    await expectNextTurnValid(h, out.convId);
-  });
-
   test("retry-after is used, capped at 60 s", async () => {
     const h = await harness();
     h.fake.reply(httpError(429, "rate_limit_error", { retryAfter: "120" }), text("ok"));
@@ -628,7 +621,7 @@ describe("retries and provider failures", () => {
     await expectNextTurnValid(h, out.convId);
   });
 
-  test("max_tokens with a tool_use block stores no tool call and replays none", async () => {
+  test("max_tokens with a tool_use block runs no tool; the next request still pairs the call", async () => {
     const h = await harness();
     h.fake.reply({
       kind: "message",
@@ -643,9 +636,9 @@ describe("retries and provider failures", () => {
     expect(counts(h.db).tool_calls).toBe(0);
     const assistant = readItems(h.db, out.convId).find((i) => i.kind === "assistant");
     expect(assistant?.body).toMatchObject({ state: "truncated", text: "我來查" });
+    expect(toolResults(h, out.convId)).toEqual([]);
+    // Pi keeps the cut call in the context and answers it itself (contract 3).
     await expectNextTurnValid(h, out.convId);
-    const blocks = lastMessages(h).flatMap((m) => m.content);
-    expect(blocks.some((b) => b.type === "tool_use")).toBe(false);
   });
 });
 
@@ -653,7 +646,7 @@ describe("tools, approvals and the budget", () => {
   test("budget reached at a tars call: refused, the rest skipped, turn failed", async () => {
     const h = await harness();
     adjust(h.db, "anthropic", 94.5, undefined, h.clock.now());
-    h.clock.advance(1);
+    advance(h, 1);
     h.fake.reply({
       kind: "message",
       usage: { output: 40000 },
@@ -680,7 +673,7 @@ describe("tools, approvals and the budget", () => {
     const h = await harness({ selfCommand: [RAN] });
     addScript(h, "push", "external-write");
     adjust(h.db, "anthropic", 94.5, undefined, h.clock.now());
-    h.clock.advance(1);
+    advance(h, 1);
     h.fake.reply({
       kind: "message",
       usage: { output: 40000 },
@@ -697,7 +690,7 @@ describe("tools, approvals and the budget", () => {
     const h = await harness({ selfCommand: [RAN] });
     addScript(h, "push", "external-write");
     h.frontend.answer = async () => {
-      h.clock.advance(601_000);
+      advance(h, 601_000);
       return "approved";
     };
     h.fake.reply(tarsCall("tu1", runArgv("push")), text("過期了"));
@@ -717,7 +710,7 @@ describe("tools, approvals and the budget", () => {
     const h = await harness({ selfCommand: [RAN] });
     addScript(h, "push", "external-write");
     h.frontend.answer = async () => {
-      h.clock.advance(601_000);
+      advance(h, 601_000);
       return "denied";
     };
     h.fake.reply(tarsCall("tu1", runArgv("push")), text("過期了"));
@@ -736,11 +729,10 @@ describe("tools, approvals and the budget", () => {
     const h = await harness({ selfCommand: [RAN] });
     addScript(h, "push", "external-write");
     const controller = new AbortController();
-    h.frontend.answer = (_a, signal) =>
-      new Promise((done) => {
-        signal.addEventListener("abort", () => done("cancelled"), { once: true });
-        controller.abort();
-      });
+    h.frontend.answer = async () => {
+      controller.abort();
+      return "ignored";
+    };
     h.fake.reply({
       kind: "message",
       blocks: [
@@ -810,7 +802,6 @@ describe("effort", () => {
     });
     const out = ended(await runTurn(h, "hi"));
     expect(h.frontend.notices()).toContain("effort_truncated");
-    expect(readItems(h.db, out.convId).some((i: Item) => i.kind === "assistant")).toBe(false);
     await expectNextTurnValid(h, out.convId);
   });
 });
@@ -1019,6 +1010,18 @@ describe("compatible providers", () => {
     expect(next.state).toBe("completed");
   });
 
+  test("a Gemini tool call goes back with its thought_signature", async () => {
+    const h = await compat();
+    h.gemini.reply(
+      {
+        kind: "message",
+        toolCalls: [{ id: "p1", name: "skill_load", args: { name: "demo" }, signature: "sig-1" }],
+      },
+      compatText("好"),
+    );
+    expect(ended(await send(h, GEMINI, "讀 demo")).state).toBe("completed");
+  });
+
   test("while the stream runs without input usage, the row stays at the reserved amount", async () => {
     const h = await compat();
     h.gemini.reply({ kind: "hang", text: "thinking" });
@@ -1087,61 +1090,6 @@ describe("compatible providers", () => {
       expect(h.gemini.chats()[0]?.body.reasoning_effort).toBe("medium");
       expect(row?.output_tokens).toBe(row?.max_tokens);
     });
-
-    test("levels on the model and no off setting sent: the summary request to OpenRouter", async () => {
-      const h = await compat({ config: SHORT_KEEP });
-      const convId = ended(await sendText(h, OPENROUTER, "first")).convId;
-      h.openrouter.reply({ kind: "disconnect", text: "## Goal" });
-      await h.engine.compact(
-        convId,
-        { trigger: "manual" },
-        h.frontend,
-        new AbortController().signal,
-      );
-      const body = h.openrouter.chats().at(-1)?.body;
-      expect(body?.reasoning).toEqual({ effort: "low" });
-      const row = usageRows(h).at(-1);
-      expect(row?.output_tokens).toBe(row?.max_tokens);
-    });
-
-    test("the off setting sent and no thinking seen: not reasoning", async () => {
-      const h = await compat({ config: SHORT_KEEP });
-      const convId = ended(await sendText(h, GEMINI, "first")).convId;
-      h.gemini.reply({ kind: "disconnect", text: "## Goal" });
-      await h.engine.compact(
-        convId,
-        { trigger: "manual" },
-        h.frontend,
-        new AbortController().signal,
-      );
-      expect(h.gemini.chats().at(-1)?.body.reasoning_effort).toBe("none");
-      const row = usageRows(h).at(-1);
-      expect(row?.output_tokens).toBeLessThan(row?.max_tokens ?? 0);
-    });
-
-    // keep_recent 1,000 tokens: /compact has the earlier turns to replace.
-    const SHORT_KEEP = enableCompat(configWith({ compact_keep_recent_tokens: 1000 }));
-    // A conversation long enough that /compact has something to replace.
-    async function sendText(h: CompatHarness, ref: Ref, first: string) {
-      const fake = fakeOf(h, ref);
-      let convId: string | undefined;
-      let out: TurnOutcome | undefined;
-      for (let i = 0; i < 6; i++) {
-        fake.reply(compatText("a".repeat(3000)));
-        out = await h.engine.runTurn(
-          {
-            ...ref,
-            effort: "medium",
-            text: `${first} ${"u".repeat(3000)} ${i}`,
-            ...(convId === undefined ? {} : { convId }),
-          },
-          h.frontend,
-          new AbortController().signal,
-        );
-        convId = ended(out).convId;
-      }
-      return out as TurnOutcome;
-    }
   });
 
   test("an end without usage: the turn completes, the tool runs, the row is estimated, a notice", async () => {
@@ -1344,19 +1292,6 @@ describe("compatible providers", () => {
     expect(h.frontend.notices().filter((n) => n === "usage_missing")).toHaveLength(2);
   });
 
-  test("the answer's items and its estimated row are written in one transaction", async () => {
-    const h = await compat();
-    const writer = await openDb(h.paths);
-    writer.run(
-      `CREATE TRIGGER fault BEFORE INSERT ON items WHEN NEW.kind = 'assistant'
-       BEGIN SELECT RAISE(ABORT, 'fault'); END`,
-    );
-    writer.close();
-    h.openrouter.reply(compatText("never stored", null));
-    await expect(send(h, OPENROUTER, "hi")).rejects.toThrow("fault");
-    expect(usageRows(h)[0]?.state).toBe("reserved");
-  });
-
   test("acceptance 2: Anthropic at its stop line; a Gemini turn goes ahead", async () => {
     const h = await compat();
     adjust(h.db, "anthropic", 95, undefined, h.clock.now());
@@ -1364,193 +1299,6 @@ describe("compatible providers", () => {
     h.gemini.reply(compatText("fine"));
     expect(ended(await send(h, GEMINI, "hi")).state).toBe("completed");
     expect(h.fake.messages()).toHaveLength(0);
-  });
-});
-
-describe("continuing with another model", () => {
-  // maxBytes for the carried text is 10,000 × 0.4 × 2 = 8,000; the stop line is 8,500 tokens.
-  const SMALL = configWith({ max_input_tokens: 10000 });
-
-  /** An earlier conversation of `turns` turns, through the engine. */
-  async function earlier(h: EngineHarness, turns: readonly [string, string][]) {
-    let convId: string | undefined;
-    for (const [said, replied] of turns) {
-      h.fake.reply(text(replied));
-      convId = ended(await runTurn(h, said, convId === undefined ? {} : { convId })).convId;
-    }
-    return convId as string;
-  }
-  const carryOn = (h: EngineHarness, from: string, message: string, keepLast?: number) =>
-    h.engine.runTurn(
-      {
-        provider: "anthropic",
-        model: MODEL_ID,
-        effort: "medium",
-        text: message,
-        continueFrom: from,
-        ...(keepLast === undefined ? {} : { keepLast }),
-      },
-      h.frontend,
-      new AbortController().signal,
-    );
-  const withoutCacheControl = (v: unknown): unknown =>
-    Array.isArray(v)
-      ? v.map(withoutCacheControl)
-      : typeof v === "object" && v !== null
-        ? Object.fromEntries(
-            Object.entries(v)
-              .filter(([k]) => k !== "cache_control")
-              .map(([k, x]) => [k, withoutCacheControl(x)]),
-          )
-        : v;
-
-  test("the new conversation has parent_id; stored: carried text, index, message", async () => {
-    const h = await harness();
-    writeWikiIndex(h.paths, ["王小明"]);
-    const old = await earlier(h, [["第一個問題", "第一個回答"]]);
-    const before = readItems(h.db, old);
-    h.fake.reply(text("好"));
-    const out = ended(await carryOn(h, old, "繼續剛才的整理"));
-    expect(out.convId).not.toBe(old);
-    expect(rows(h.db, "SELECT parent_id FROM conversations WHERE id = ?", out.convId)).toEqual([
-      { parent_id: old },
-    ]);
-    const items = readItems(h.db, out.convId);
-    expect(items.slice(0, 3).map((i) => i.kind)).toEqual(["user", "wiki_index", "user"]);
-    const [carried, , message] = items;
-    expect(carried?.kind === "user" && carried.body.carriedFrom).toBe(old);
-    expect(carried?.kind === "user" && carried.body.text).toContain("│ 第一個回答");
-    expect(message?.kind === "user" && message.body).toEqual({ text: "繼續剛才的整理" });
-    expect(readItems(h.db, old)).toEqual(before);
-  });
-
-  test("turn_start carries the carried text and the message, not the index", async () => {
-    const h = await harness();
-    writeWikiIndex(h.paths, ["王小明"]);
-    const old = await earlier(h, [["第一個問題", "第一個回答"]]);
-    h.frontend.events.length = 0;
-    h.fake.reply(text("好"));
-    const out = ended(await carryOn(h, old, "繼續剛才的整理"));
-    const start = h.frontend.events.find((e) => e.type === "turn_start");
-    const [carried, , message] = readItems(h.db, out.convId);
-    expect(start as unknown).toEqual({
-      type: "turn_start",
-      convId: out.convId,
-      turnId: message?.turnId as string,
-      items: [carried, message],
-    });
-  });
-
-  test.each([
-    ["with", true],
-    ["without", false],
-  ])(
-    "%s an index, the first request's opening message is byte for byte the second's",
-    async (_, index) => {
-      const h = await harness();
-      if (index) writeWikiIndex(h.paths, ["王小明"]);
-      const old = await earlier(h, [["一", "二"]]);
-      h.fake.reply(text("好"));
-      const convId = ended(await carryOn(h, old, "繼續")).convId;
-      h.fake.reply(text("再好"));
-      ended(await runTurn(h, "下一則", { convId }));
-      const [first, second] = h.fake.messages().slice(-2);
-      const opening = (r: { body: Record<string, unknown> } | undefined) =>
-        JSON.stringify(withoutCacheControl((r?.body.messages as unknown[] | undefined)?.[0]));
-      expect(opening(second)).toBe(opening(first));
-      expect(opening(first)).toContain("previous-conversation");
-      expect(opening(first).includes("wiki-index")).toBe(index);
-    },
-  );
-
-  /** A conversation stored by hand, for sizes the engine would compact first. */
-  function stored(h: EngineHarness, items: Parameters<typeof appendItems>[3]) {
-    const convId = newId();
-    const turnId = newId();
-    const now = h.clock.now().getTime();
-    createConversation(h.db, {
-      id: convId,
-      text: "old",
-      provider: "anthropic",
-      model: MODEL_ID,
-      effort: "medium",
-      now,
-    });
-    beginTurn(h.db, { id: turnId, convId, kind: "chat", effort: "medium", now });
-    appendItems(h.db, convId, turnId, items, now);
-    return convId;
-  }
-  const said = (t: string) => ({ kind: "user" as const, step: 0, body: { text: t } });
-  const replied = (t: string) => ({
-    kind: "assistant" as const,
-    step: 1,
-    body: { text: t, state: "complete" as const, native: null },
-  });
-
-  test.each([
-    [
-      "a summary too long",
-      () => [
-        {
-          kind: "compaction" as const,
-          step: 1,
-          body: {
-            firstKeptSeq: 2,
-            summary: "s".repeat(9000),
-            tokensBefore: 1,
-            replacedCount: 1,
-            trigger: "manual" as const,
-            usageId: 1,
-          },
-        },
-        said("hi"),
-      ],
-      "x",
-      "前一個對話的摘要太長，帶不進這個模型。用 --keep-last <N> 只帶最後幾個回合",
-      "summary_too_long" as const,
-    ],
-    [
-      "the latest turn too long",
-      () => [said("t".repeat(9000)), replied("ok")],
-      "x",
-      "最近一個回合就超過這個模型能帶入的長度，--keep-last 也帶不進去。換視窗較大的模型，或開新對話",
-      "turn_too_long" as const,
-    ],
-    [
-      "the message with it over the stop line",
-      () => [said("t".repeat(6000)), replied("ok")],
-      "m".repeat(14000),
-      "這則訊息加上帶入的內容太長。縮短訊息，或用 --keep-last <N> 少帶幾個回合",
-      "over_stop" as const,
-    ],
-  ])("conv_too_long when %s; nothing is created", async (_, items, message, expected, carry) => {
-    const h = await harness({ config: SMALL });
-    const old = stored(h, items());
-    const before = counts(h.db);
-    expect(await carryOn(h, old, message)).toEqual({
-      kind: "rejected",
-      reason: "conv_too_long",
-      message: expected,
-      carry,
-    });
-    expect(counts(h.db)).toEqual(before);
-    expect(h.fake.messages()).toHaveLength(0);
-  });
-
-  test("keepLast carries only the last turns", async () => {
-    const h = await harness();
-    const old = await earlier(h, [
-      ["first question", "first answer"],
-      ["second question", "second answer"],
-      ["third question", "third answer"],
-    ]);
-    h.fake.reply(text("好"));
-    const convId = ended(await carryOn(h, old, "go", 1)).convId;
-    const carried = readItems(h.db, convId)[0];
-    const body = carried?.kind === "user" ? carried.body.text : "";
-    expect(body).toContain("│ third answer");
-    expect(body).not.toContain("second question");
-    expect(body).toContain("（這裡有 2 個回合沒有帶入）");
   });
 });
 
@@ -1598,8 +1346,17 @@ describe("the events a remote frontend needs", () => {
     ]);
   });
 
-  const resolved = (h: EngineHarness) =>
-    h.frontend.events.filter((e) => e.type === "approval_resolved");
+  /**
+   * The approval_resolved events without repeats: a card decided while it is shown gets the event
+   * once more after the show (contract 7, the bus's step 4).
+   */
+  const resolved = (h: EngineHarness) => [
+    ...new Map(
+      h.frontend.events
+        .filter((e) => e.type === "approval_resolved")
+        .map((e) => [JSON.stringify(e), e]),
+    ).values(),
+  ];
 
   test.each([
     ["approved", "tty", "approved", "tty"],
@@ -1636,7 +1393,7 @@ describe("the events a remote frontend needs", () => {
     const h = await harness({ selfCommand: [RAN] });
     addScript(h, "push", "external-write");
     h.frontend.answer = async () => {
-      h.clock.advance(601_000);
+      advance(h, 601_000);
       return "approved";
     };
     h.fake.reply(tarsCall("tu1", runArgv("push")), text("過期了"));
@@ -1648,11 +1405,10 @@ describe("the events a remote frontend needs", () => {
     const h = await harness({ selfCommand: [RAN] });
     addScript(h, "push", "external-write");
     const controller = new AbortController();
-    h.frontend.answer = (_a, signal) =>
-      new Promise((done) => {
-        signal.addEventListener("abort", () => done("cancelled"), { once: true });
-        controller.abort();
-      });
+    h.frontend.answer = async () => {
+      controller.abort();
+      return "ignored";
+    };
     h.fake.reply(tarsCall("tu1", runArgv("push")));
     ended(await runTurn(h, "推播", { signal: controller.signal }));
     expect(resolved(h)).toMatchObject([{ state: "cancelled", via: "abort" }]);

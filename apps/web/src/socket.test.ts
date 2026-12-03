@@ -26,6 +26,23 @@ describe("Socket: hello and close codes", () => {
     expect(h.socket.send("conv.list")).toBeDefined();
   });
 
+  test("each hello names the cards still shown waiting, the newest 64 of them", async () => {
+    const h = socketHarness();
+    let waiting: string[] = [];
+    h.socket.pending = () => waiting;
+    h.socket.start();
+    h.last().ready();
+    expect(h.last().messages()[0]).toMatchObject({ kind: "hello", p: {} });
+    waiting = Array.from({ length: 70 }, (_, i) => `a${i}`);
+    h.last().end(4000);
+    await h.advance(0);
+    h.last().onopen?.();
+    expect(h.last().messages()[0]).toMatchObject({
+      kind: "hello",
+      p: { pending: waiting.slice(-64) },
+    });
+  });
+
   test("4000: reconnects at once", async () => {
     const h = await opened();
     h.last().end(4000);
@@ -234,9 +251,9 @@ describe("Socket: heartbeat and resend", () => {
     expect(h.events.find((e) => e.type === "submit_result")).toMatchObject({ requestId, ok: true });
   });
 
-  test("a continuation is resent as itself: the model, the conversation it continues, keepLast", async () => {
+  test("a fork is resent as itself: the model and the conversation it forks", async () => {
     const h = await opened();
-    const start = { model: { provider: "gemini", id: "g" }, from: "conv-1", keepLast: 3 };
+    const start = { model: { provider: "gemini", id: "g" }, fork: { conv: "conv-1" } };
     h.socket.submit("繼續", undefined, start);
     await h.advance(10_000);
     const subs = h

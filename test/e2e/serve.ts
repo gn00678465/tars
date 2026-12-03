@@ -361,6 +361,21 @@ async function inner(): Promise<number> {
       }),
     );
     await turnEnd(A, "req-2");
+    // T5: the turn is over; engine.decide still answers from the row.
+    const ended = await reply(
+      B,
+      send(B, "approval.decide", {
+        approvalId: approval.approvalId,
+        decision: "denied",
+        hash: approval.hash,
+      }),
+    );
+    check(
+      "T5-ended",
+      "T5 a decision after the turn ended: already_decided with the card's state",
+      ended.kind === "nack" && ended.p.reason === "already_decided" && ended.p.state === "approved",
+      JSON.stringify(ended.p),
+    );
     const decided = query<{ state: string; decided_via: string }>(
       "SELECT state, decided_via FROM approvals WHERE id = ?",
       approval.approvalId,
@@ -552,6 +567,13 @@ async function inner(): Promise<number> {
       JSON.stringify(version.p),
     );
 
+    // --- A card still pending when tars serve is killed (T5 after a restart).
+    fake.reply(tarsCall("p3", ["script", "run", "pusher", "--", "y"]), text("不會到這裡"));
+    const fromKill = relay.frames.length;
+    send(A, "turn.submit", { requestId: "req-kill", text: "再推一次" }, { conv });
+    const killedReq = await waitMsg(A, (m) => m.kind === "approval.request", 30_000, fromKill);
+    const killed = killedReq.p.approval as { approvalId: string; hash: string };
+
     // --- 6. Killed and started again: it reconnects; a new open gets the snapshot.
     serving?.child.kill("SIGKILL");
     await serving?.result;
@@ -568,6 +590,68 @@ async function inner(): Promise<number> {
         items.some((i) => i.kind === "user") &&
         items.some((i) => i.kind === "assistant"),
       `${snap.kind}; ${items.map((i) => i.kind).join(",")}`,
+    );
+    // T2r: the page had the card before the kill; its hello after reconnecting names it.
+    const A3 = conn(8);
+    await open(A3);
+    const fromHello = relay.frames.length;
+    await reply(A3, send(A3, "hello", { pending: [killed.approvalId] }));
+    const reconciled = await waitMsg(A3, (m) => m.kind === "approval.resolved", 15_000, fromHello);
+    const A4 = conn(9);
+    await open(A4);
+    const fromUnknown = relay.frames.length;
+    await reply(A4, send(A4, "hello", { pending: ["01a1fd71-be41-71e7-809a-4bb1e56800ff"] }));
+    await waitMsg(A4, (m) => m.kind === "status", 15_000, fromUnknown);
+    // The reconciliation goes out right after status, in the same step: a little wait is ample.
+    await Bun.sleep(300);
+    const unknownResolved = msgsTo(A4, fromUnknown).filter((m) => m.kind === "approval.resolved");
+    check(
+      "T2r",
+      "T2r the card pending at the kill: a reconnect's hello { pending: [id] } gets approval.resolved expired via restart, no source; an id the local end does not know gets nothing",
+      reconciled.p.approvalId === killed.approvalId &&
+        reconciled.p.state === "expired" &&
+        reconciled.p.via === "restart" &&
+        !("source" in reconciled.p) &&
+        unknownResolved.length === 0,
+      `${JSON.stringify(reconciled.p)}; unknown ${unknownResolved.length}`,
+    );
+    // T5 on a serve that never ran either turn: no frontend holds the cards.
+    const afterRestart = await reply(
+      A2,
+      send(A2, "approval.decide", {
+        approvalId: killed.approvalId,
+        decision: "approved",
+        hash: killed.hash,
+      }),
+    );
+    const noFrontend = await reply(
+      A2,
+      send(A2, "approval.decide", {
+        approvalId: approval.approvalId,
+        decision: "denied",
+        hash: approval.hash,
+      }),
+    );
+    const killedRow = query<{ state: string; decided_via: string }>(
+      "SELECT state, decided_via FROM approvals WHERE id = ?",
+      killed.approvalId,
+    )[0];
+    check(
+      "T5-restart",
+      "T5 after a restart: the card pending at the kill is already_decided expired (decided_via restart); one decided before it, with no frontend of this serve, is already_decided approved; the script never ran",
+      afterRestart.kind === "nack" &&
+        afterRestart.p.reason === "already_decided" &&
+        afterRestart.p.state === "expired" &&
+        noFrontend.kind === "nack" &&
+        noFrontend.p.reason === "already_decided" &&
+        noFrontend.p.state === "approved" &&
+        killedRow?.state === "expired" &&
+        killedRow.decided_via === "restart" &&
+        query<{ n: number }>(
+          "SELECT count(*) AS n FROM tool_calls WHERE state IN ('running', 'done') AND id IN (SELECT tool_call_id FROM approvals WHERE id = ?)",
+          killed.approvalId,
+        )[0]?.n === 0,
+      `${JSON.stringify(afterRestart.p)}; ${JSON.stringify(noFrontend.p)}; ${JSON.stringify(killedRow)}`,
     );
 
     // --- 11. Replaced: still running, and serve status says so.
