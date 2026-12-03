@@ -111,13 +111,18 @@ const counts = (h: Home) =>
     (t) => query<{ n: number }>(h, `SELECT COUNT(*) AS n FROM ${t}`)[0]?.n,
   );
 
-/** The text of the first block of the last user message of request `i` (default: the last). */
+/**
+ * The owner's block of the last user message of request `i` (default: the last): the one before
+ * <tars-status>; a message without one (a compaction's) gives its first text block.
+ */
 function lastUserText(h: Home, i = -1): string {
   const body = h.fake.messages().at(i)?.body as
     | { messages: { role: string; content: { type: string; text?: string }[] }[] }
     | undefined;
   const user = body?.messages.filter((m) => m.role === "user").at(-1);
-  return user?.content.find((b) => b.type === "text")?.text ?? "";
+  const texts = (user?.content ?? []).filter((b) => b.type === "text");
+  const status = texts.findIndex((b) => b.text?.startsWith("<tars-status>"));
+  return texts[status < 0 ? 0 : status - 1]?.text ?? "";
 }
 
 const summary = SUMMARY_HEADINGS.map((h) => `## ${h}\n- kept`).join("\n\n");
@@ -788,15 +793,18 @@ describe("forking to another model", () => {
   }
   const lastModel = (h: Home) => h.fake.messages().at(-1)?.body.model;
   /** Every text block of request `i`'s messages, in order. */
+  /** The texts of request `i`'s messages, without the blocks tars adds (<tars-…>). */
   function sentTexts(h: Home, i = -1): string[] {
     const messages = h.fake.messages().at(i)?.body.messages as {
       content: string | { type: string; text?: string }[];
     }[];
-    return messages.flatMap((m) =>
-      typeof m.content === "string"
-        ? [m.content]
-        : m.content.flatMap((b) => (b.type === "text" ? [b.text ?? ""] : [])),
-    );
+    return messages
+      .flatMap((m) =>
+        typeof m.content === "string"
+          ? [m.content]
+          : m.content.flatMap((b) => (b.type === "text" ? [b.text ?? ""] : [])),
+      )
+      .filter((t) => !t.startsWith("<tars-"));
   }
   const announce = (from: string, at = "最後一則完整的回覆") =>
     `下一則訊息會開新對話，用 ${B}，從對話 ${from.slice(-8)} 的${at}分叉`;

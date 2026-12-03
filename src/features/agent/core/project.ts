@@ -1,6 +1,7 @@
 // Contract 3: Pi's entries are the model context; items is their projection for every reader.
 // The only writer of items' Pi content rows.
 import type { EntryRecord } from "@earendil-works/pi-durable";
+import type { BlockRole, TarsUserData } from "../layers.ts";
 import type { Log } from "../log.ts";
 import type { TarsDb } from "../store.ts";
 import type {
@@ -56,7 +57,13 @@ interface Msg {
   stopReason?: string;
   toolCallId?: string;
   isError?: boolean;
-  details?: { truncated?: boolean; exit?: number; refusal?: ToolResultBody["refusal"] };
+  details?: {
+    truncated?: boolean;
+    exit?: number;
+    refusal?: ToolResultBody["refusal"];
+    toolDone?: boolean;
+    viewText?: string;
+  };
 }
 
 const first = (e: EntryRecord) => (e.model?.[0] ?? {}) as Msg;
@@ -220,22 +227,21 @@ export function applyEntries(
           break;
         }
         const m = first(e);
-        const d = (e.data ?? {}) as {
-          wikiIndex?: { indexSha256: string; pages: number; listed: number };
-          uiCall?: string;
-          diagnostics?: { code: string }[];
-        };
+        const d = (e.data ?? {}) as Partial<TarsUserData> & { diagnostics?: { code: string }[] };
         if (e.kind === "tars.user") {
           const bs = blocks(m);
+          // M3 names each block's role; an M2 entry is [index?, text].
+          const at = (role: BlockRole, m2: Block | undefined) =>
+            d.blocks === undefined ? m2?.text : bs[d.blocks.indexOf(role)]?.text;
           if (d.wikiIndex !== undefined)
             row(turn.id, 0, id, 0, {
               kind: "wiki_index",
-              body: { text: bs[0]?.text ?? "", ...d.wikiIndex },
+              body: { text: at("wiki", bs[0]) ?? "", ...d.wikiIndex },
             });
           row(turn.id, 0, id, 1, {
             kind: "user",
             body: {
-              text: bs.at(-1)?.text ?? "",
+              text: d.ownerText ?? at("owner", bs.at(-1)) ?? "",
               ...(d.uiCall === undefined ? {} : { uiCall: d.uiCall }),
             },
           });
@@ -286,8 +292,12 @@ export function applyEntries(
             .get(convId, id, m.toolCallId ?? "") as { step: number; callId: string } | null;
           const key = call?.callId ?? m.toolCallId ?? "";
           const diagnostics = d.diagnostics ?? [];
-          const bs = blocks(m);
-          const text = texts(diagnostics.length > 0 ? bs.slice(0, -1) : bs).join("\n");
+          const details = m.details ?? {};
+          // Pi's <harness> block, then afterTool's time block: by place and the stored mark only,
+          // so an M2 result whose own text looks like a time block keeps it.
+          const own = blocks(m).slice(0, diagnostics.length > 0 ? -1 : undefined);
+          const kept = details.toolDone === true ? own.slice(0, -1) : own;
+          const text = details.viewText ?? texts(kept).join("\n");
           const tars = db.query("SELECT state FROM tool_calls WHERE id = ?").get(key) as {
             state: string;
           } | null;
@@ -296,7 +306,6 @@ export function applyEntries(
             tars !== null && END_STATES.has(tars.state)
               ? (tars.state as ToolCallEndState)
               : (byCode?.status ?? (m.isError === true ? "failed" : "done"));
-          const details = m.details ?? {};
           const refusal = details.refusal ?? (status === "refused" ? byCode?.refusal : undefined);
           row(turn.id, call?.step ?? 0, id, 0, {
             kind: "tool_result",

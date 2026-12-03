@@ -87,6 +87,9 @@ export interface TarsConfig {
   readonly hosts: Hosts;
 }
 
+/** tool_result_bytes's ceiling; Pi's own output limit sits above it so only tars cuts a result. */
+export const TOOL_RESULT_BYTES_MAX = 1048576;
+
 export const DEFAULT_LIMITS: Limits = {
   turn_cap_usd: 1,
   max_requests_per_turn: 20,
@@ -402,7 +405,7 @@ function parseLimits(table: Record<string, unknown>, problems: string[]): Limits
     max_requests_per_turn: f.int("max_requests_per_turn", 1, 100, d.max_requests_per_turn),
     max_output_tokens: f.int("max_output_tokens", 1024, 200000, d.max_output_tokens),
     max_input_tokens: f.int("max_input_tokens", 10000, Number.MAX_SAFE_INTEGER, d.max_input_tokens),
-    tool_result_bytes: f.int("tool_result_bytes", 1024, 1048576, d.tool_result_bytes),
+    tool_result_bytes: f.int("tool_result_bytes", 1024, TOOL_RESULT_BYTES_MAX, d.tool_result_bytes),
     approval_timeout_s: f.int("approval_timeout_s", 10, 86400, d.approval_timeout_s),
     price_warn_days: f.int("price_warn_days", 1, Number.MAX_SAFE_INTEGER, d.price_warn_days),
     price_refuse_days: f.int("price_refuse_days", 1, Number.MAX_SAFE_INTEGER, d.price_refuse_days),

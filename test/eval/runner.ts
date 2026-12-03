@@ -170,6 +170,8 @@ export async function runCase(c: EvalCase, opts: RunOptions): Promise<RunResult>
         onSpawn: (pid, start) => o.onSpawn?.(pid, start),
       }),
     readLocal: (name, input, ctx) => runTool(name, input, ctx),
+    // The cases' clocks are all +08:00.
+    timeZone: "Asia/Taipei",
     now: clock,
     setTimer: (ms, fire) => {
       const handle = setTimeout(fire, ms);

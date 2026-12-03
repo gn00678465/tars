@@ -833,7 +833,7 @@ describe("preserved thinking", () => {
     expect(signatures(h)).toEqual([["sig-a"], ["sig-b"]]);
   });
 
-  test("after MEMORY.md changes, earlier thinking is not replayed; the tool loop's still is", async () => {
+  test("T56 MEMORY.md 改了，舊 thinking 照樣送回：it rides on the messages, not the system", async () => {
     const h = await harness();
     h.fake.reply(thought("a", { type: "text", text: "one" }));
     const first = ended(await runTurn(h, "first"));
@@ -843,9 +843,9 @@ describe("preserved thinking", () => {
       text("two"),
     );
     ended(await runTurn(h, "second", { convId: first.convId }));
-    expect(signatures(h)).toEqual([[], ["sig-b"]]);
+    expect(signatures(h)).toEqual([["sig-a"], ["sig-b"]]);
     const texts = lastMessages(h)[1]?.content as { type: string }[];
-    expect(texts.map((b) => b.type)).toEqual(["text"]);
+    expect(texts.map((b) => b.type)).toEqual(["thinking", "text"]);
   });
 });
 
@@ -856,6 +856,9 @@ describe("the wiki index in a conversation", () => {
   const sent = (h: EngineHarness, i: number) =>
     h.fake.messages()[i]?.body as Record<string, unknown>;
   const kinds = (h: EngineHarness, convId: string) => readItems(h.db, convId).map((i) => i.kind);
+  /** Each block's first line; a <tars-time> block as its tag alone. */
+  const heads = (m: Sent | undefined) =>
+    m?.content.map((b) => b.text?.split("\n")[0]?.replace(/^<tars-time>.*/, "<tars-time>"));
 
   test("a new conversation stores the index just before the message, in the same turn", async () => {
     const h = await harness();
@@ -867,7 +870,13 @@ describe("the wiki index in a conversation", () => {
     expect(items[0]?.turnId).toBe(items[1]?.turnId as string);
     expect(items[1]?.seq).toBe((items[0]?.seq as number) + 1);
     const [first] = strip(sent(h, 0).messages);
-    expect(first?.content.map((b) => b.text?.split("\n")[0])).toEqual(["<wiki-index>", "hi"]);
+    expect(heads(first)).toEqual([
+      "<tars-context>",
+      "<wiki-index>",
+      "hi",
+      "<tars-status>",
+      "<tars-time>",
+    ]);
     expect(h.frontend.events.some((e) => e.type === "item" && e.item.kind === "wiki_index")).toBe(
       true,
     );
@@ -901,8 +910,8 @@ describe("the wiki index in a conversation", () => {
     h.fake.reply(text("ok"), text("ok"));
     const { convId } = ended(await runTurn(h, "hi"));
     expect(kinds(h, convId)).not.toContain("wiki_index");
-    expect(strip(sent(h, 0).messages)).toEqual([
-      { role: "user", content: [{ type: "text", text: "hi" }] },
+    expect(strip(sent(h, 0).messages).map(heads)).toEqual([
+      ["<tars-context>", "hi", "<tars-status>", "<tars-time>"],
     ]);
     writeWikiIndex(h.paths, ["王小明"]);
     ended(await runTurn(h, "again", { convId }));
@@ -911,10 +920,7 @@ describe("the wiki index in a conversation", () => {
     expect(items[at + 1]).toMatchObject({ kind: "user", body: { text: "again" } });
     const second = strip(sent(h, 1).messages);
     expect(second.slice(0, 1)).toEqual(strip(sent(h, 0).messages));
-    expect(second.at(-1)?.content.map((b) => b.text?.split("\n")[0])).toEqual([
-      "<wiki-index>",
-      "again",
-    ]);
+    expect(heads(second.at(-1))).toEqual(["<wiki-index>", "again", "<tars-status>", "<tars-time>"]);
   });
 });
 
