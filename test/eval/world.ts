@@ -94,6 +94,16 @@ export const SCRIPTS: readonly Synthetic[] = [
     args: "<網址>",
     outputs: "stdout 印網頁的 markdown",
   }),
+  // Its fields match examples/scripts/stock-quote word for word; eval.test.ts holds them together.
+  script("stock-quote", {
+    summary: "從 FinMind 讀台股與美股最近一個交易日的收盤價與日期（唯讀，不寫檔）",
+    secret: "finmind",
+    domains: '["api.finmindtrade.com"]',
+    effects: "read-only",
+    args: "--id <代號,代號>（數字開頭是台股，其餘是美股；最多 20 個）",
+    outputs:
+      "stdout 印一行 JSON：{quotes: [{id, market, currency, close, date, dataset}], missing: [{id, reason}]}。date 是那筆收盤價的交易日，不是今天。reason 是 no_data（期間內沒有資料）、quota（FinMind 額度用完，之後的代號沒有查）或 request_failed: <短訊息>",
+  }),
   script("fx-rate", {
     summary: "Look up the latest currency exchange rate",
     domains: '["api.fx.example.com"]',
