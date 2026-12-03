@@ -11,6 +11,7 @@ import { adapterFor, type AdapterFor } from "./features/agent/provider.ts";
 import { registerSetupCommands } from "./features/agent/setup-command.ts";
 import { skillsFromBundle } from "./features/install/embedded.ts";
 import { registerInstall, type InstallDeps } from "./features/install/install.ts";
+import { registerMcpCommands } from "./features/mcp/command.ts";
 import { registerMemoryCommands } from "./features/memory/command.ts";
 import { registerPluginCommands } from "./features/plugin/command.ts";
 import { registerScriptCommands } from "./features/script/command.ts";
@@ -119,6 +120,7 @@ Examples:
   registerLink(program, chat, exitWith);
   registerWikiCommands(program, { ...agent, signals: deps.signals }, exitWith);
   registerPluginCommands(program, agent);
+  registerMcpCommands(program, agent);
   return program;
 }
 
