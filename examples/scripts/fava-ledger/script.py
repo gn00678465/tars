@@ -153,7 +153,7 @@ def request(method: str, url: str, token: str, body: dict | None = None, hint_40
             if 400 <= e.code < 500:
                 out = error_out(e.code, payload)
                 print(json.dumps(out, ensure_ascii=False))
-                if out.get("code") == "key_conflict" and hint_409:
+                if e.code == 409 and out.get("code") == "key_conflict" and hint_409:
                     print(hint_409, file=sys.stderr)
                 sys.exit(4)
             if isinstance(payload.get("error"), dict):

@@ -544,8 +544,8 @@ describe.skipIf(noPython)("fava-ledger write_state_unknown", () => {
     if (!("pending" in json)) expect(r.stdout).not.toContain('"pending"');
   });
 
-  // The cross-day hint is about key_conflict only: on write_state_unknown it would send the owner the wrong way.
-  test("add with the idempotency key: the hint follows key_conflict, not write_state_unknown", async () => {
+  // The cross-day hint is about a 409 key_conflict only: elsewhere it would send the owner the wrong way.
+  test("add with the idempotency key: the hint follows a 409 key_conflict only", async () => {
     const add = ["add", ...FIELDS, "--date", "2026-09-24"];
     answers = [
       { status: 409, json: { error: { field: "key", code: "key_conflict", message: "m" } } },
@@ -557,6 +557,13 @@ describe.skipIf(noPython)("fava-ledger write_state_unknown", () => {
     const unknown = await run(add, { TARS_IDEMPOTENCY_KEY: IDEM });
     expect(unknown.exitCode).toBe(4);
     expect(unknown.stderr).not.toContain("去重鍵");
+    answers = [
+      { status: 422, json: { error: { field: "key", code: "key_conflict", message: "m" } } },
+    ];
+    const invalid = await run(add, { TARS_IDEMPOTENCY_KEY: IDEM });
+    expect(invalid.exitCode).toBe(4);
+    expect(printed(invalid.stdout)).toMatchObject({ status: 422, code: "key_conflict" });
+    expect(invalid.stderr).not.toContain("去重鍵");
   });
 });
 
