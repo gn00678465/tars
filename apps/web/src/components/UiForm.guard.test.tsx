@@ -85,7 +85,6 @@ async function draw() {
   const { root } = await render(
     <Thread
       state={state}
-      after={() => null}
       forms={{ submit: () => undefined, blocked: undefined, sending: undefined, error: undefined }}
     />,
   );

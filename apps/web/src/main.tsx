@@ -1,12 +1,12 @@
+// The page's sheets first: each component's own sheet, loaded with it, comes after and wins a tie.
+import "./index.css";
+import "./styles.css";
+import "./app.css";
 import { CSPProvider } from "@base-ui/react/csp-provider";
 import { createRoot } from "react-dom/client";
 import { App } from "./App.tsx";
 import { takeMcpCallback } from "./mcp-callback.ts";
 import { browserSocket } from "./socket.ts";
-import "@fontsource-variable/noto-sans-tc/wght.css";
-import "./index.css";
-import "./styles.css";
-import "./app.css";
 
 // Before the socket or anything else: the authorization response leaves the address bar first.
 const mcpCallback = takeMcpCallback(window.location, window.history);

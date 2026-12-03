@@ -9,7 +9,7 @@ afterEach(() => {
   document.body.innerHTML = "";
 });
 
-test("F2, F3: the top bar says the list's date, then the model whose price needs confirming", async () => {
+test("F2, F3: the status sheet says the list's date; ⋯ then says the model whose price needs confirming", async () => {
   const h = socketHarness();
   const { root, unmount } = await render(<App socket={h.socket} now={h.now} />);
   await act(async () => h.last().ready());
@@ -41,9 +41,15 @@ test("F2, F3: the top bar says the list's date, then the model whose price needs
       }),
     );
   });
-  const desktop = () => root.querySelector(".topbar-right .desktop-only") as HTMLElement;
-  const phone = () => root.querySelector(".topbar-right .mobile-only") as HTMLElement;
-  expect(desktop().textContent).toBe("花費與模型11-19");
+  const more = () =>
+    root.querySelector('[aria-label="開啟系統狀態與花費面板"]') as HTMLButtonElement;
+  const reason = () => document.getElementById(more().getAttribute("aria-describedby") ?? "");
+  // Nothing to confirm: no warn dot on ⋯.
+  expect(more().querySelector(".dot")).toBeNull();
+  expect(reason()).toBeNull();
+  await act(async () => more().click());
+  const sheet = () => document.querySelector(".sheet-panel") as HTMLElement;
+  expect(sheet().textContent).toContain("2026-11-19 更新");
   await act(async () =>
     h.last().receive(
       status({
@@ -52,12 +58,12 @@ test("F2, F3: the top bar says the list's date, then the model whose price needs
       }),
     ),
   );
-  expect(desktop().textContent).toBe("Claude Opus 4.1 價目 34 天未確認");
-  expect(phone().textContent).toBe("價目待確認");
-  await act(async () => desktop().click());
-  const sheet = document.querySelector(".sheet-panel") as HTMLElement;
-  expect(sheet.querySelector("h2")?.textContent).toBe("花費、模型清單與價目表（唯讀）");
-  expect(sheet.querySelectorAll(".catalog-table tbody tr")).toHaveLength(1);
-  expect(sheet.textContent).toContain("模型啟用、單價與額度只能在本機終端修改");
+  expect(more().querySelector(".dot")?.className).toBe("dot off");
+  expect(reason()?.textContent).toBe("Claude Opus 4.1 價目 34 天未確認");
+  // The sheet left open says it too, read only.
+  expect(sheet().querySelector("h2")?.textContent).toBe("花費、模型清單與價目表（唯讀）");
+  expect(sheet().querySelectorAll(".catalog-table tbody tr")).toHaveLength(1);
+  expect(sheet().textContent).toContain("Claude Opus 4.1");
+  expect(sheet().textContent).toContain("模型啟用、單價與額度只能在本機終端修改");
   unmount();
 });

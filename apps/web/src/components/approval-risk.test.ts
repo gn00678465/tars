@@ -1,5 +1,5 @@
 import { expect, test } from "vite-plus/test";
-import { riskOf, RISK_TEXT, type Risk } from "./approval-risk.ts";
+import { riskOf, RISK_TEXT, type Risk, targetsOf } from "./approval-risk.ts";
 
 const EFFECTS = ["read-only", "local-write", "external-write"] as const;
 const SECRETS = [null, "fava"] as const;
@@ -84,4 +84,20 @@ test("M4 D10.7: an MCP card is high when the tool deletes or left its pin, mediu
   expect(of(["changed"])).toBe("high");
   expect(of(["not_read_only", "changed"])).toBe("high");
   expect(of(["destructive", "not_read_only"])).toBe("high");
+});
+
+test("the card's 目標: a script's declared hosts, the wildcard named; an MCP call's server host", () => {
+  expect(targetsOf({ effects: "read-only", secret: null, domains: [] })).toEqual([]);
+  expect(
+    targetsOf({
+      effects: "external-write",
+      secret: null,
+      domains: ["api.example.com", "*", "x\u200b.example.com"],
+    }),
+  ).toEqual(["api.example.com", "任意主機（*）", "x\\u200b.example.com"]);
+  expect(
+    targetsOf({ reasons: ["not_read_only"], serverUrl: "https://mcp.example.com:8443/mcp" }),
+  ).toEqual(["mcp.example.com:8443"]);
+  // Not a URL this page can read: shown as it came.
+  expect(targetsOf({ reasons: ["not_read_only"], serverUrl: "not a url" })).toEqual(["not a url"]);
 });

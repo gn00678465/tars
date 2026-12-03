@@ -1,49 +1,116 @@
 import {
   Archive,
+  ArrowDown,
   ArrowUp,
+  Ban,
+  BookOpen,
   Check,
   ChevronDown,
   ChevronLeft,
+  ChevronRight,
+  ChevronUp,
   CircleAlert,
+  Clock,
   Copy,
+  Database,
+  Ellipsis,
   GitFork,
+  Globe,
   Layers,
+  Lightbulb,
+  LoaderCircle,
   type LucideIcon,
   Menu,
+  MessageSquare,
+  Mic,
+  NotebookPen,
   PanelLeft,
   Plus,
+  RotateCcwClock,
+  Search,
+  Settings,
   Shield,
+  ShieldCheck,
+  ShieldX,
+  Square,
+  SquarePen,
+  SquareTerminal,
+  TextWrap,
+  TimerOff,
+  Trash,
+  Wallet,
   X,
+  Zap,
 } from "lucide-react";
 
 /**
- * The prototype's icons (M3/prototype/app.js iconSvg) as lucide's of the same shape, named by
- * import so the rest of lucide is not in the bundle.
+ * The prototype's sprite (design-baseline/prototype/sprite.svg.txt) as lucide's icons of the same
+ * names, imported one by one so the rest of lucide stays out of the bundle; i-trash is lucide's
+ * trash (M5-D13).
  */
 const ICONS = {
   chevron: ChevronDown,
+  "chevron-up": ChevronUp,
+  "chevron-right": ChevronRight,
   send: ArrowUp,
+  "arrow-down": ArrowDown,
   back: ChevronLeft,
   check: Check,
   copy: Copy,
   shield: Shield,
+  "shield-check": ShieldCheck,
+  "shield-x": ShieldX,
   alert: CircleAlert,
   archive: Archive,
   close: X,
   fork: GitFork,
   plus: Plus,
   menu: Menu,
+  more: Ellipsis,
   sidebar: PanelLeft,
   layers: Layers,
+  stop: Square,
+  mic: Mic,
+  terminal: SquareTerminal,
+  book: BookOpen,
+  note: NotebookPen,
+  search: Search,
+  bulb: Lightbulb,
+  loader: LoaderCircle,
+  zap: Zap,
+  clock: Clock,
+  message: MessageSquare,
+  settings: Settings,
+  globe: Globe,
+  pen: SquarePen,
+  "timer-off": TimerOff,
+  ban: Ban,
+  database: Database,
+  wallet: Wallet,
+  wrap: TextWrap,
+  history: RotateCcwClock,
+  trash: Trash,
 } as const satisfies Record<string, LucideIcon>;
 
-export function Icon({ name, size = 14 }: { name: keyof typeof ICONS; size?: number }) {
-  const Drawn = ICONS[name];
-  // The prototype's stroke, not lucide's 2.
-  return <Drawn size={size} strokeWidth={1.7} aria-hidden="true" />;
-}
+export type IconName = keyof typeof ICONS;
 
-/** The brand mark: the first frame of the idle sprite, still (app.css `.tars-mark`). */
-export function BrandMark() {
-  return <span className="tars-mark" aria-hidden="true" />;
+export function Icon({
+  name,
+  size = 14,
+  className,
+}: {
+  name: IconName;
+  size?: number;
+  className?: string;
+}) {
+  const Drawn = ICONS[name];
+  // The prototype's stroke (DESIGN.md: 1.75), not lucide's 2.
+  return (
+    <Drawn
+      size={size}
+      strokeWidth={1.75}
+      aria-hidden="true"
+      {...(className === undefined ? {} : { className })}
+    />
+  );
 }

@@ -1,8 +1,6 @@
 import { useId, useState } from "react";
 import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
 import { Popover, PopoverClose, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
-import { Panel } from "../components/Panel.tsx";
-import { clock } from "../components/time.ts";
 
 /**
  * What the Plugin page's chunk draws with, handed to it from the first load. Imported there,
@@ -13,7 +11,6 @@ import { clock } from "../components/time.ts";
 export const PLUGIN_KIT = {
   useId,
   useState,
-  Panel,
   Dialog,
   DialogContent,
   DialogTitle,
@@ -21,7 +18,6 @@ export const PLUGIN_KIT = {
   PopoverClose,
   PopoverContent,
   PopoverTrigger,
-  clock,
 };
 
 export type PluginKit = typeof PLUGIN_KIT;
