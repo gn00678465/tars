@@ -13,6 +13,7 @@ import {
   wireRunning,
   wireStatus,
 } from "./wire.ts";
+import { mcpListResult, mcpResult, pluginListResult } from "./plugin.ts";
 import { wikiList, wikiPage, wikiSearch, wikiSource, wikiStatus } from "./wiki.ts";
 
 const decided = z.enum(["approved", "denied", "expired", "cancelled"]);
@@ -134,6 +135,11 @@ export const serverMessage = z.discriminatedUnion("kind", [
   envelope("wiki.page.result", wikiPage),
   envelope("wiki.search.result", wikiSearch),
   envelope("wiki.source.result", wikiSource),
+  envelope("plugin.list.result", pluginListResult),
+  /** The servers, to the page that asked or, on every change, to every page that said hello. */
+  envelope("mcp.list.result", mcpListResult),
+  /** An mcp.* operation's outcome and the servers after it, only to the page that sent it. */
+  envelope("mcp.result", mcpResult),
   envelope(
     "relay.status",
     z.strictObject({

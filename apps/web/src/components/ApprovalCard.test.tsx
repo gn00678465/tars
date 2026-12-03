@@ -10,7 +10,9 @@ afterEach(() => {
   document.body.innerHTML = "";
 });
 
-const approval: WireApproval = {
+type ScriptApproval = Extract<WireApproval, { action: "run_script" }>;
+
+const approval: ScriptApproval = {
   approvalId: "01a1fd71-be41-71e7-809a-4bb1e56800aa",
   conv: "conv-1",
   hash: "0123456789abcdef".repeat(4),
@@ -135,7 +137,7 @@ test("細節 is a disclosure above the buttons: closed, its content is out of th
 });
 
 test("the risk badge says its level in words, beside the dot", async () => {
-  const level = async (over: Partial<WireApproval>) => {
+  const level = async (over: Partial<ScriptApproval>) => {
     document.body.innerHTML = "";
     const { root } = await render(
       <ApprovalCard
@@ -829,4 +831,78 @@ test("M5: a card with no line (an older local end, or no line for it) is as befo
   expect(root.querySelector(".approval-title")?.textContent).toBe("推播一則通知");
   expect(root.querySelector(".approval-title-label")?.textContent).toBe("腳本說明");
   expect(announceText(approval)).toMatch(/^需要核准：執行腳本 push，/);
+});
+
+const mcpApproval: Extract<WireApproval, { action: "mcp_call" }> = {
+  approvalId: "01a1fd71-be41-71e7-809a-4bb1e56800bb",
+  conv: "conv-1",
+  hash: "fedcba9876543210".repeat(4),
+  action: "mcp_call",
+  server: "search",
+  serverUrl: "https://mcp.example.com/mcp",
+  tool: "delete_page",
+  title: "刪除頁面",
+  description: "Deletes a page <b>forever</b>.",
+  arguments: '{"id":"p-1","note":"<script>x</script>"}',
+  reasons: ["destructive", "not_read_only"],
+  toolsSha256: "1".repeat(64),
+  pinnedSha256: "1".repeat(64),
+  expiresAt: 1_800_000_600_000,
+};
+
+test("M4 D10.7: an MCP card shows the server and tool, the URL, each reason, the description and the arguments whole", async () => {
+  const decided: string[] = [];
+  const { root } = await render(
+    <ApprovalCard
+      card={{ approval: mcpApproval }}
+      localNow={1_800_000_000_000}
+      onDecide={(d) => decided.push(d)}
+    />,
+  );
+  expect(root.querySelector("article")?.getAttribute("aria-label")).toBe("MCP 工具呼叫核准卡");
+  expect(root.querySelector(".approval-title")?.textContent).toBe("呼叫 MCP 工具");
+  expect(root.querySelector(".approval-title-label")).toBeNull();
+  expect(root.querySelector(".approval-subtitle")?.textContent).toBe(
+    "search/delete_page（刪除頁面）",
+  );
+  const values = [...root.querySelectorAll(".approval-field-val")].map((d) => d.textContent);
+  expect(values).toEqual(["search / delete_page", "刪除頁面", "https://mcp.example.com/mcp"]);
+  expect([...root.querySelectorAll(".approval-reasons li")].map((li) => li.textContent)).toEqual([
+    "工具標示會刪改資料",
+    "工具沒有標示唯讀",
+  ]);
+  // The server's words and the arguments are text, never markup.
+  expect(root.querySelector(".approval-purpose-text")?.textContent).toBe(
+    "Deletes a page <b>forever</b>.",
+  );
+  expect(root.querySelector("b")).toBeNull();
+  const pre = root.querySelector("pre.approval-mcp-args");
+  expect(pre?.textContent).toBe(mcpApproval.arguments);
+  expect(root.querySelector("script")).toBeNull();
+  // Nothing behind 細節, no script fields.
+  expect(root.querySelector(".approval-details-toggle")).toBeNull();
+  expect(root.querySelector(".approval-risk")?.textContent).toBe("高風險");
+  const approve = button(root, "確認核准呼叫");
+  await act(async () => approve.click());
+  expect(decided).toEqual(["approved"]);
+});
+
+test("M4 D10.7: an MCP card that only does not say it reads is medium, approved plainly; long arguments are not cut", async () => {
+  const long = JSON.stringify({ q: "x".repeat(5000) });
+  const { root } = await render(
+    <ApprovalCard
+      card={{ approval: { ...mcpApproval, reasons: ["not_read_only"], arguments: long } }}
+      localNow={undefined}
+      onDecide={() => undefined}
+    />,
+  );
+  expect(root.querySelector(".approval-risk")?.textContent).toBe("中風險");
+  expect(button(root, "核准呼叫").className).toContain("sg-btn-approve");
+  expect(root.querySelector("pre.approval-mcp-args")?.textContent).toBe(long);
+});
+
+test("M4 D10.7: the announcement names the MCP call and its reasons", () => {
+  expect(announceText(mcpApproval)).toBe(
+    "需要核准：呼叫 MCP 工具 search/delete_page，工具標示會刪改資料、工具沒有標示唯讀。預設焦點在拒絕按鈕。",
+  );
 });

@@ -120,11 +120,11 @@ describe("openSqlite", () => {
 });
 
 describe("openDb", () => {
-  test("an empty database migrates to version 10 with every table, and nothing to wipe", async () => {
+  test("an empty database migrates to version 11 with every table, and nothing to wipe", async () => {
     const { db } = await agentDb();
-    expect(MIGRATIONS.length).toBe(10);
+    expect(MIGRATIONS.length).toBe(11);
     expect(db.query("SELECT value FROM meta WHERE key = 'schema_version'").get()).toEqual({
-      value: "10",
+      value: "11",
     });
     // No conversation: Q3 records no deletion and leaves no cleanup pending.
     expect(db.query("SELECT COUNT(*) AS n FROM deletions").get()).toEqual({ n: 0 });
@@ -143,6 +143,7 @@ describe("openDb", () => {
       "conversations",
       "deletions",
       "items",
+      "mcp_servers",
       "meta",
       "tool_calls",
       "turns",
@@ -217,7 +218,7 @@ describe("openDb", () => {
     },
   );
 
-  test("version 2 to 10 adds parent_id, request_id and its index, the epoch, the deletion columns, Auto's, the run keys and Pi's columns", async () => {
+  test("version 2 to 11 adds parent_id, request_id and its index, the epoch, the deletion columns, Auto's, the run keys, Pi's columns and the MCP servers", async () => {
     const paths = isolatedPaths();
     mkdirSync(paths.agent, { recursive: true });
     const v2 = new Database(paths.agentDb, { create: true });
@@ -240,6 +241,10 @@ describe("openDb", () => {
       "tool_calls_action",
       "conversations_pi",
       "items_pi",
+      "mcp_servers",
+      "sqlite_autoindex_mcp_servers_1",
+      "sqlite_autoindex_mcp_servers_2",
+      "sqlite_autoindex_mcp_servers_3",
     ]);
     const before = { master: master(v2), rows: dump(v2) };
     v2.close();
@@ -324,7 +329,7 @@ describe("openDb", () => {
       ),
     );
     expect(db.query("SELECT value FROM meta WHERE key = 'schema_version'").get()).toEqual({
-      value: "10",
+      value: "11",
     });
     expect(readEpoch(db)).toMatch(/^[0-9a-f]{32}$/);
     db.close();

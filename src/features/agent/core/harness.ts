@@ -114,13 +114,14 @@ export async function openTarsHarness(
   deps: TarsHarnessDeps,
   h: {
     readonly models: Models;
-    readonly extension: Extension;
+    /** Installed in order: tars's first, as its tools come first and its hooks wrap every tool. */
+    readonly extensions: readonly Extension[];
     limits(): PiLimits;
     onReport(report: Report): void;
   },
 ): Promise<Harness> {
   const registry = createRegistry();
-  registry.install(h.extension);
+  for (const e of h.extensions) registry.install(e);
   return Harness.open(
     deps.storage,
     {

@@ -238,22 +238,39 @@ export const wireConv = (c: Conversation): WireConv => ({
   effort: c.effort,
 });
 
-export const wireApproval = (a: ApprovalRecord): WireApproval => ({
-  approvalId: a.id,
-  conv: a.convId,
-  hash: a.hash,
-  action: a.fields.action,
-  script: a.fields.script,
-  version: a.fields.version,
-  summary: a.fields.summary,
-  ...(a.fields.actionText === undefined ? {} : { actionText: a.fields.actionText }),
-  effects: a.fields.effects,
-  domains: [...a.fields.domains],
-  secret: a.fields.secret,
-  argv: [...a.fields.argv],
-  expiresAt: a.expiresAt,
-  callId: a.toolCallId,
-});
+export const wireApproval = (a: ApprovalRecord): WireApproval => {
+  const f = a.fields;
+  const head = { approvalId: a.id, conv: a.convId, hash: a.hash };
+  const tail = { expiresAt: a.expiresAt, callId: a.toolCallId };
+  if (f.action === "mcp_call")
+    return {
+      ...head,
+      action: f.action,
+      server: f.server,
+      serverUrl: f.serverUrl,
+      tool: f.tool,
+      ...(f.title === undefined ? {} : { title: f.title }),
+      description: f.description,
+      arguments: f.arguments,
+      reasons: [...f.reasons],
+      toolsSha256: f.toolsSha256,
+      pinnedSha256: f.pinnedSha256,
+      ...tail,
+    };
+  return {
+    ...head,
+    action: f.action,
+    script: f.script,
+    version: f.version,
+    summary: f.summary,
+    ...(f.actionText === undefined ? {} : { actionText: f.actionText }),
+    effects: f.effects,
+    domains: [...f.domains],
+    secret: f.secret,
+    argv: [...f.argv],
+    ...tail,
+  };
+};
 
 /** The running text's last RUNNING_TEXT_BYTES as JSON writes them. */
 export function wireRunning(turn: string, text: string): WireRunning {

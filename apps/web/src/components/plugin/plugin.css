@@ -1,0 +1,165 @@
+/* The Plugin page (M4 D10): loaded with its chunk, never on the first visit. */
+.plugin-section {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.plugin-section h3,
+.plugin-group h4 {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--muted-foreground);
+}
+
+.plugin-group {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.plugin-card {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 10px 12px;
+  border-radius: var(--radius-control);
+  border: 1px solid var(--glass-edge);
+  background: var(--surface-inset);
+}
+
+.plugin-card-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.plugin-name {
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.plugin-actions {
+  margin-inline-start: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.plugin-meta {
+  font-size: 12.5px;
+  color: var(--muted-foreground);
+  overflow-wrap: anywhere;
+}
+
+.plugin-text {
+  margin: 0;
+  font-size: 13.5px;
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+}
+
+.plugin-error {
+  margin: 0;
+  font-size: 13px;
+  color: var(--status-error, var(--destructive));
+  overflow-wrap: anywhere;
+}
+
+.plugin-notice {
+  margin: 0;
+  padding: 8px 10px;
+  border-radius: var(--radius-control);
+  border: 1px solid var(--glass-edge);
+  font-size: 13.5px;
+  overflow-wrap: anywhere;
+}
+
+.plugin-notice.error {
+  color: var(--status-error, var(--destructive));
+}
+
+.plugin-form {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.plugin-form fieldset {
+  margin: 0;
+  padding: 0;
+  border: 0;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 16px;
+}
+
+.plugin-form legend {
+  margin-block-end: 4px;
+  font-size: 12.5px;
+  color: var(--muted-foreground);
+}
+
+.plugin-form label {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 13px;
+}
+
+.plugin-form fieldset label,
+.plugin-form .plugin-trust {
+  flex-direction: row;
+  align-items: flex-start;
+  gap: 6px;
+}
+
+.plugin-input {
+  padding: 8px 12px;
+  border-radius: 9px;
+  border: 1px solid var(--field-edge);
+  background: var(--field);
+  color: var(--foreground);
+  font-size: 14px;
+}
+
+.plugin-input:focus-visible {
+  outline: 2px solid var(--focus-line);
+  outline-offset: 1px;
+}
+
+.plugin-menu {
+  min-width: 10rem;
+}
+
+.plugin-menu {
+  display: flex;
+  flex-direction: column;
+  padding: 4px;
+}
+
+.plugin-menu-item {
+  padding: 8px 10px;
+  border: 0;
+  border-radius: var(--radius-control);
+  background: transparent;
+  color: var(--foreground);
+  font: inherit;
+  font-size: 13.5px;
+  text-align: start;
+  cursor: pointer;
+}
+
+.plugin-menu-item:hover,
+.plugin-menu-item:focus-visible {
+  background: var(--surface-inset);
+}
+
+.plugin-dialog-foot {
+  display: flex;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 8px;
+}

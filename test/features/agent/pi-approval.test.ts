@@ -228,7 +228,14 @@ describe("T11 an approval nobody answers", () => {
     await h.timers.advance(599_000);
     expect(approvals.get(h.db, card.id)?.state).toBe("pending");
     await h.timers.advance(1000);
-    const out = ended(await turn);
+    // Bounded: a gate that never wakes fails here, its turn aborted before stop() closes Pi.
+    const woke = await Promise.race([turn, Bun.sleep(1000).then(() => undefined)]);
+    if (woke === undefined) {
+      await h.engine.abort(card.convId);
+      await turn.catch(() => undefined);
+    }
+    expect(woke, "the gate did not wake at expires_at").toBeDefined();
+    const out = ended(woke as Awaited<typeof turn>);
     expect(out.state).toBe("completed");
     expect(approvalRows(h)[0]).toMatchObject({ state: "expired", decided_via: "timeout" });
     expect(all(h.db, "SELECT state FROM tool_calls")).toEqual([{ state: "expired" }]);

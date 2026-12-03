@@ -76,3 +76,12 @@ test("an effect this page does not know is high, never understated", () => {
 test("each level has its words: the badge is never colour alone", () => {
   expect(RISK_TEXT).toEqual({ low: "低風險", medium: "中風險", high: "高風險" });
 });
+
+test("M4 D10.7: an MCP card is high when the tool deletes or left its pin, medium when it only does not say it reads", () => {
+  const of = (reasons: ("destructive" | "not_read_only" | "changed")[]) => riskOf({ reasons });
+  expect(of(["not_read_only"])).toBe("medium");
+  expect(of(["destructive"])).toBe("high");
+  expect(of(["changed"])).toBe("high");
+  expect(of(["not_read_only", "changed"])).toBe("high");
+  expect(of(["destructive", "not_read_only"])).toBe("high");
+});

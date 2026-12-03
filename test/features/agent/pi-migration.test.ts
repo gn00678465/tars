@@ -150,13 +150,13 @@ describe("T29 migration v10 and the Q3 wipe", () => {
     // Checked while the connection is still open.
     assertUpgraded(paths, db, before);
     db.close();
-    // Opening again: no second record, no second backup, still version 10.
+    // Opening again: no second record, no second backup, still the latest version.
     const again = await openDb(paths, { notice: (l) => notices.push(l) });
     expect(again.query("SELECT COUNT(*) AS n FROM deletions WHERE days = 0").get()).toEqual({
       n: 1,
     });
     expect(again.query("SELECT value FROM meta WHERE key = 'schema_version'").get()).toEqual({
-      value: "10",
+      value: "11",
     });
     expect(backups(paths)).toHaveLength(1);
     expect(notices).toHaveLength(1);
@@ -183,7 +183,7 @@ describe("T29b the wipe committed, its cleanup not", () => {
     const { paths, before } = await killedAfterCommit();
     const ro = new Database(paths.agentDb, { readonly: true });
     expect(ro.query("SELECT value FROM meta WHERE key = 'schema_version'").get()).toEqual({
-      value: "10",
+      value: "11",
     });
     expect(ro.query("SELECT value FROM meta WHERE key = 'vacuum_pending'").get()).toEqual({
       value: "10",

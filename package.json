@@ -24,6 +24,7 @@
     "@earendil-works/chord": "1.7.0",
     "@earendil-works/pi-ai": "1.7.0",
     "@earendil-works/pi-durable": "1.7.0",
+    "@earendil-works/pi-mcp": "1.7.0",
     "@tars/protocol": "workspace:*",
     "commander": "15.1.0",
     "jose": "6.2.17",

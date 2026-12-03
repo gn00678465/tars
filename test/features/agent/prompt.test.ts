@@ -4,6 +4,7 @@ import { join } from "node:path";
 import type { TarsPaths } from "../../../src/core/paths.ts";
 import { readFileSync } from "node:fs";
 import { sha256 } from "../../../src/core/hash.ts";
+import { MODEL_TOOL_SPECS } from "../../../src/features/agent/core/mcp-plugin.ts";
 import {
   buildSystem,
   CHAT_VARIANTS,
@@ -125,8 +126,9 @@ describe("PREAMBLE", () => {
     expect(PREAMBLE).toContain("tars claude");
   });
 
-  test("names the four tools and leaves their use to the tool descriptions (T41)", () => {
-    for (const tool of TOOL_SPECS) expect(PREAMBLE).toContain(tool.name);
+  test("names the seven tools and leaves their use to the tool descriptions (T41, T81)", () => {
+    for (const tool of MODEL_TOOL_SPECS) expect(PREAMBLE).toContain(tool.name);
+    expect(PREAMBLE).not.toContain("四個");
     expect(PREAMBLE).toContain("用法寫在各自的工具說明裡");
     expect(PREAMBLE).not.toContain("script search <字>");
   });

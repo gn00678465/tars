@@ -150,6 +150,7 @@ async function setup(
     changed: () => undefined,
     certExpiresAt: () => CERT_EXPIRES,
     secrets: h.secrets,
+    mcp: h.mcp,
   });
   const s: Setup = {
     h,
@@ -2185,7 +2186,15 @@ describe("/beancount-ledger from the web page: the fava-ledger version, no shell
   function noShellNorCredential(s: Setup) {
     for (const r of s.h.fake.messages()) {
       const tools = (r.body.tools as { name: string }[]).map((t) => t.name).toSorted();
-      expect(tools).toEqual(["file_read", "skill_load", "tars", "ui_show"]);
+      expect(tools).toEqual([
+        "file_read",
+        "mcp_call",
+        "mcp_describe",
+        "mcp_list",
+        "skill_load",
+        "tars",
+        "ui_show",
+      ]);
       expect(JSON.stringify(r.body)).not.toContain(TOKEN);
     }
   }
@@ -2231,6 +2240,7 @@ describe("/beancount-ledger from the web page: the fava-ledger version, no shell
       const cards = s.hub.to(CONN_A, "approval.request");
       if (cards.length > from + seen.length) {
         const a = (cards[from + seen.length]!.p as { approval: WireApproval }).approval;
+        if (a.action !== "run_script") throw new Error("not a script card");
         expect(a.script).toBe("fava-ledger");
         // The card's argv carries --expect-version and --timeout before "--": the script's own follow.
         seen.push(a.argv.slice(a.argv.indexOf("--") + 1));

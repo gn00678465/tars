@@ -25,7 +25,7 @@ import {
   OPENROUTER_ENTRY,
   type CompatHarness,
 } from "./compat-fixture.ts";
-import { tempHome, TEST_NOW } from "../../helpers.ts";
+import { scriptFields, tempHome, TEST_NOW } from "../../helpers.ts";
 import { installSample, sampleScript } from "../script/sample.ts";
 import { writeWikiIndex } from "../wiki/wiki-fixture.ts";
 import {
@@ -259,7 +259,7 @@ describe("critical user journeys", () => {
     const out = ended(await runTurn(h, "推播"));
     expect(out.state).toBe("completed");
     const [approval] = h.frontend.approvals;
-    expect(approval?.fields.argv).toEqual([
+    expect(scriptFields(approval?.fields).argv).toEqual([
       "script",
       "run",
       "push",

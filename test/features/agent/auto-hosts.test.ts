@@ -10,7 +10,7 @@ import { CONFIG_TEMPLATE } from "../../../src/features/agent/config.ts";
 import type { TurnOutcome } from "../../../src/features/agent/core/engine.ts";
 import { readItems } from "../../../src/features/agent/store.ts";
 import { tarsCall, text } from "../../fakes/anthropic.ts";
-import { TEST_NOW, tempHome } from "../../helpers.ts";
+import { scriptFields, TEST_NOW, tempHome } from "../../helpers.ts";
 import { installSample, sampleScript } from "../script/sample.ts";
 import { engineHarness, MODEL_ID, type EngineHarness } from "./engine-fixture.ts";
 
@@ -129,7 +129,7 @@ describe("[chat.auto_subcommands] with a host: script", () => {
     const h = await harness();
     await call(h, fava("add", "--amount", "100"));
     expect(h.frontend.approvals).toHaveLength(1);
-    expect(h.frontend.approvals[0]?.fields.domains).toEqual([FAVA_SHOWN]);
+    expect(scriptFields(h.frontend.approvals[0]?.fields).domains).toEqual([FAVA_SHOWN]);
     expect(rows(h.db).map((r) => r.decided_via)).toEqual(["remote"]);
   });
 });
@@ -149,7 +149,7 @@ describe("Auto's same action again, for a host: name", () => {
     writeFileSync(h.paths.configFile, config(MOVED));
     await call(h, memos, convId);
     expect(h.frontend.approvals).toHaveLength(2);
-    expect(h.frontend.approvals[1]?.fields.domains).toEqual([MOVED_SHOWN]);
+    expect(scriptFields(h.frontend.approvals[1]?.fields).domains).toEqual([MOVED_SHOWN]);
     expect(rows(h.db).map((r) => r.decided_via)).toEqual(["remote", "remote"]);
   });
 
@@ -158,7 +158,7 @@ describe("Auto's same action again, for a host: name", () => {
     const { convId } = await call(h, memos);
     writeFileSync(h.paths.configFile, config(`${MEMOS}/other`));
     await call(h, memos, convId);
-    expect(h.frontend.approvals.map((a) => a.fields.domains)).toEqual([
+    expect(h.frontend.approvals.map((a) => scriptFields(a.fields).domains)).toEqual([
       [MEMOS_SHOWN],
       [`${MEMOS}/other/base`],
     ]);
@@ -243,7 +243,12 @@ describe("a card with both 本次動作 and a host: name (m5-card-action with [h
     await call(h, listed, convId);
     writeFileSync(h.paths.configFile, config(MOVED));
     await call(h, listed, convId);
-    expect(h.frontend.approvals.map((a) => [a.fields.actionText, a.fields.domains])).toEqual([
+    expect(
+      h.frontend.approvals.map((a) => [
+        scriptFields(a.fields).actionText,
+        scriptFields(a.fields).domains,
+      ]),
+    ).toEqual([
       ["列出 「5」 筆", [MEMOS_SHOWN]],
       ["列出 「5」 筆", [MOVED_SHOWN]],
     ]);

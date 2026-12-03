@@ -1,4 +1,5 @@
 import type { Database } from "bun:sqlite";
+import { canonicalJson } from "../../core/canonical-json.ts";
 import { sha256 } from "../../core/hash.ts";
 import type { Frontend } from "./frontend.ts";
 import { newId } from "./store.ts";
@@ -8,36 +9,49 @@ import {
   type ApprovalFields,
   type ApprovalRecord,
   type ApprovalState,
+  type McpApprovalFields,
+  type McpFields,
 } from "./types.ts";
 
-/** JSON with every object's keys sorted; arrays keep their order. */
-export function canonicalJson(value: unknown): string {
-  if (Array.isArray(value)) return `[${value.map(canonicalJson).join(",")}]`;
-  if (value !== null && typeof value === "object")
-    return `{${Object.keys(value)
-      .toSorted()
-      .map((k) => `${JSON.stringify(k)}:${canonicalJson((value as Record<string, unknown>)[k])}`)
-      .join(",")}}`;
-  return JSON.stringify(value);
-}
+/** What a card binds: the action as it will run, and the approval and conversation it is for. */
+export const approvalHash = (
+  a: { convId: string } & (
+    | McpApprovalFields
+    | {
+        action?: "run_script";
+        approvalId: string;
+        argv: readonly string[];
+        script: string;
+        version: string;
+      }
+  ),
+): string =>
+  a.action === "mcp_call"
+    ? sha256(
+        canonicalJson({
+          approvalId: a.approvalId,
+          convId: a.convId,
+          tool: "mcp_call",
+          serverId: a.serverId,
+          generation: a.generation,
+          server: a.server,
+          mcpTool: a.tool,
+          arguments: a.arguments,
+          toolsSha256: a.toolsSha256,
+        }),
+      )
+    : sha256(
+        canonicalJson({
+          approvalId: a.approvalId,
+          convId: a.convId,
+          tool: "tars",
+          argv: a.argv,
+          script: a.script,
+          version: a.version,
+        }),
+      );
 
-export const approvalHash = (a: {
-  approvalId: string;
-  convId: string;
-  argv: readonly string[];
-  script: string;
-  version: string;
-}) =>
-  sha256(
-    canonicalJson({
-      approvalId: a.approvalId,
-      convId: a.convId,
-      tool: "tars",
-      argv: a.argv,
-      script: a.script,
-      version: a.version,
-    }),
-  );
+export type CardFields = ScriptFields | McpFields;
 
 /**
  * Records the pending approval and moves the call to pending_approval in one transaction,
@@ -45,7 +59,7 @@ export const approvalHash = (a: {
  */
 export function create(
   db: Database,
-  a: { toolCallId: string; convId: string; fields: ScriptFields; now: number; timeoutS: number },
+  a: { toolCallId: string; convId: string; fields: CardFields; now: number; timeoutS: number },
 ): ApprovalRecord {
   const id = newId();
   const expiresAt = a.now + a.timeoutS * 1000;
@@ -195,7 +209,11 @@ export function basisFor(db: Database, convId: string, fields: ScriptFields): st
        ORDER BY created_at DESC, rowid DESC`,
     )
     .all(convId) as { id: string; fields: string; state: string; decided_via: string | null }[];
-  const last = rows.find((r) => actionHash(JSON.parse(r.fields) as ApprovalFields) === want);
+  // Only a script's approval is a basis: an MCP card and a row wiped to '{}' never are.
+  const last = rows.find((r) => {
+    const f = JSON.parse(r.fields) as Partial<ApprovalFields>;
+    return f.action === "run_script" && actionHash(f as ScriptFields) === want;
+  });
   return last?.state === "approved" && (last.decided_via === "tty" || last.decided_via === "remote")
     ? last.id
     : undefined;
@@ -296,7 +314,7 @@ export function byToolCall(db: Database, toolCallId: string): DecidedApproval | 
 /** create, for a gate that runs again on every wake: the first row of a call stays its only one. */
 export function createOnce(
   db: Database,
-  a: { toolCallId: string; convId: string; fields: ScriptFields; now: number; timeoutS: number },
+  a: { toolCallId: string; convId: string; fields: CardFields; now: number; timeoutS: number },
 ): DecidedApproval {
   return db.transaction(() => {
     const id = newId();

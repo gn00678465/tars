@@ -9,7 +9,7 @@ import type { TurnOutcome } from "../../../src/features/agent/core/engine.ts";
 import { readItems } from "../../../src/features/agent/store.ts";
 import { wireLookup } from "../../../src/features/serve/wire.ts";
 import { tarsCall, text } from "../../fakes/anthropic.ts";
-import { TEST_NOW, tempHome } from "../../helpers.ts";
+import { scriptFields, TEST_NOW, tempHome } from "../../helpers.ts";
 import { installSample, sampleScript } from "../script/sample.ts";
 import { engineHarness, MODEL_ID, type EngineHarness } from "./engine-fixture.ts";
 
@@ -144,7 +144,10 @@ describe("Auto mode (M5 story 3)", () => {
     unlinkSync(join(dir, "current"));
     symlinkSync(join("versions", next), join(dir, "current"));
     await call(h, run("note"), convId);
-    expect(h.frontend.approvals.map((a) => a.fields.version)).toEqual([VERSION, next]);
+    expect(h.frontend.approvals.map((a) => scriptFields(a.fields).version)).toEqual([
+      VERSION,
+      next,
+    ]);
     expect(rows(h.db).map((r) => r.decided_via)).toEqual(["remote", "remote"]);
   });
 
@@ -191,7 +194,7 @@ describe("Auto mode (M5 story 3)", () => {
       const { convId } = await call(h, run(name));
       await call(h, run(name), convId);
       expect(h.frontend.approvals).toHaveLength(2);
-      expect(h.frontend.approvals[0]?.fields.secret).toBe("demo-key");
+      expect(scriptFields(h.frontend.approvals[0]?.fields).secret).toBe("demo-key");
       expect(rows(h.db).map((r) => r.decided_via)).toEqual(["remote", "remote"]);
     },
   );

@@ -1,21 +1,25 @@
 // Contract 7: the beforeTool gate, the card's notifications, and the signals that wake the gate.
 import type { Context } from "@earendil-works/chord/context";
+import type { JsonValue } from "@earendil-works/chord/json";
 import {
   defineSignal,
   type EntryRecord,
   type HookApi,
   type ToolHookCall,
 } from "@earendil-works/pi-durable";
+import { approvalProblem } from "@tars/protocol";
+import { canonicalJson } from "../../../core/canonical-json.ts";
+import { mcpReasons } from "../../mcp/policy.ts";
 import { loadConfig } from "../config.ts";
 import * as approvals from "../approvals.ts";
 import { reusedFields, runKey, type RunKey } from "../idempotency.ts";
 import { limitReached } from "../ledger.ts";
 import type { LogFields } from "../log.ts";
 import type { SkillEntry } from "../prompt.ts";
-import { REASON_TEXT } from "../request.ts";
+import { errorText, REASON_TEXT } from "../request.ts";
 import * as store from "../store.ts";
 import { classify, REFUSAL_TEXT, type Classified, type ClassifyContext } from "../tars-tool.ts";
-import type { ApprovalState, BudgetReason, Refusal } from "../types.ts";
+import type { ApprovalState, BudgetReason, McpFields, Refusal } from "../types.ts";
 import type { Frontend } from "../frontend.ts";
 import type { CancelTimer, CoreDeps } from "./deps.ts";
 import type { GuardTurn } from "./guard.ts";
@@ -61,10 +65,11 @@ export interface GateHost {
 }
 
 /**
- * After the gate's checks, after its first write, before a run, after a run's end is written;
+ * After the gate's checks, after its first write, before a run, once an MCP call is running but
+ * not yet sent, after a run's end is written;
  * after beforeCompact bound the compaction to its turn; when afterTool settles a cut-off call.
  */
-export type HookFault = "call" | "received" | "execute" | "ran" | "bound" | "lost";
+export type HookFault = "call" | "received" | "execute" | "mcp_running" | "ran" | "bound" | "lost";
 
 /** Where a call sits: its key and the turn's model request that made it (contract 6). */
 export interface CallPlace {
@@ -217,7 +222,7 @@ export function approvalGate(host: GateHost) {
       now: deps.now().getTime(),
     });
     await host.faults?.("received");
-    if (call.name !== "tars") return undefined;
+    if (call.name !== "tars" && call.name !== "mcp_call") return undefined;
 
     // Pi keeps a block's words only in its diagnostic; afterTool puts them in the result.
     const block = async (text: string, refusal?: Refusal) => {
@@ -236,6 +241,61 @@ export function approvalGate(host: GateHost) {
     // Sequential calls: a call after one the owner did not let run is skipped (engine.ts did so).
     if (store.haltedBefore(db, id) || budgetHalted.has(stepOf(id)))
       return blocked(TEXT.skipped, "skipped");
+
+    /** A card's wait, run again on every wake until the row is decided or past its deadline. */
+    const waitOn = (record: approvals.DecidedApproval, now: number) => {
+      if (record.state === "pending" && now < record.expiresAt) {
+        host.bus.announce(record.id);
+        return { sleep: { until: record.expiresAt, signals: [ApprovalWake.key(record.id)] } };
+      }
+      if (record.state === "pending") {
+        const r = approvals.expireTimeout(db, record.id, now);
+        if (r !== undefined) t.frontend.emit(resolvedEvent(r));
+        deps.log.log("approval", { turn: turnId, state: "expired" });
+        return block(TEXT.expired);
+      }
+      if (record.state === "approved") return undefined;
+      store.settleToolCall(db, id, record.state, now);
+      return block(TEXT[record.state]);
+    };
+
+    if (call.name === "mcp_call") {
+      // Budget first and before any connection: over it, no server is asked anything.
+      const budget = budgetReason(deps, t);
+      if (budget !== null) {
+        budgetHalted.add(stepOf(id));
+        return blocked(`${REASON_TEXT[budget]}，沒有執行`, "refused", "budget");
+      }
+      let record = approvals.byToolCall(db, id);
+      if (record === undefined) {
+        // Memoized: a rerun after a wake neither connects again nor changes its answer.
+        const decision = ((await api.memo<JsonValue>(MCP_GATE_MEMO, ctx)) ??
+          (await api.memo(
+            MCP_GATE_MEMO,
+            (await mcpDecision(deps, call.arguments)) as unknown as JsonValue,
+            ctx,
+          ))) as unknown as McpDecision;
+        if (decision.kind === "refused") return blocked(decision.text, "refused", "not_offered");
+        // No Auto for MCP (M4): every call with a reason asks the owner.
+        if (decision.fields.reasons.length === 0) return undefined;
+        const problem = approvalProblem(wireMcpFields(decision.fields));
+        if (problem !== undefined)
+          return blocked(
+            `核准卡的 ${problem} 超出網頁的上限，沒有建立核准。請減少參數或縮短內容`,
+            "refused",
+            "not_offered",
+          );
+        record = approvals.createOnce(db, {
+          toolCallId: id,
+          convId: conv,
+          fields: decision.fields,
+          now: deps.now().getTime(),
+          timeoutS: t.setup.limits.approval_timeout_s,
+        });
+        deps.log.log("approval", { turn: turnId, state: "pending" });
+      }
+      return waitOn(record, deps.now().getTime());
+    }
 
     const argv = (call.arguments as { argv?: unknown }).argv;
     const cctx = classifyContext(deps, t);
@@ -288,21 +348,87 @@ export function approvalGate(host: GateHost) {
       });
       deps.log.log("approval", { turn: turnId, state: "pending", script: fields.script });
     }
-    if (record.state === "pending" && now < record.expiresAt) {
-      host.bus.announce(record.id);
-      return { sleep: { until: record.expiresAt, signals: [ApprovalWake.key(record.id)] } };
-    }
-    if (record.state === "pending") {
-      const r = approvals.expireTimeout(db, record.id, now);
-      if (r !== undefined) t.frontend.emit(resolvedEvent(r));
-      deps.log.log("approval", { turn: turnId, state: "expired" });
-      return block(TEXT.expired);
-    }
-    if (record.state === "approved") return undefined;
-    store.settleToolCall(db, id, record.state, now);
-    return block(TEXT[record.state]);
+    return waitOn(record, now);
   };
 }
+
+// --- mcp_call's decision (M4 D7).
+
+export const MCP_GATE_MEMO = "tars.mcpGate";
+const MCP_DESCRIPTION_CHARS = 1000;
+
+/** The gate's one reading of the server for a call: a refusal, or the card's fields. */
+export type McpDecision =
+  | { readonly kind: "refused"; readonly text: string }
+  | { readonly kind: "ok"; readonly fields: McpFields };
+
+export interface McpCallInput {
+  readonly server?: unknown;
+  readonly tool?: unknown;
+  readonly arguments?: unknown;
+}
+
+/** Cut at `max` UTF-16 units with "…", never inside a surrogate pair. */
+function clip(text: string, max: number): string {
+  if (text.length <= max) return text;
+  const end = /[\uD800-\uDBFF]/.test(text[max - 1] ?? "") ? max - 1 : max;
+  return `${text.slice(0, end)}…`;
+}
+
+/** Reads the server's tools/list once and decides whether the call needs a card, and which. */
+export async function mcpDecision(
+  deps: Pick<CoreDeps, "mcp">,
+  input: McpCallInput,
+): Promise<McpDecision> {
+  const server = typeof input.server === "string" ? input.server : "";
+  const name = typeof input.tool === "string" ? input.tool : "";
+  const row = deps.mcp.row(server);
+  if (row === undefined) return { kind: "refused", text: `沒有叫 ${server} 的 MCP server` };
+  if (row.status !== "active")
+    return { kind: "refused", text: `MCP server ${row.name} 需要擁有者到 Plugin 頁重新授權` };
+  let read;
+  try {
+    // tools() reads the row before its first await: the same snapshot as `row`.
+    read = await deps.mcp.tools(row.name, new AbortController().signal);
+  } catch (err) {
+    return { kind: "refused", text: `無法連線到 MCP server ${row.name}：${errorText(err)}` };
+  }
+  const tool = read.tools.find((x) => x.name === name);
+  if (tool === undefined) return { kind: "refused", text: `${row.name} 沒有叫 ${name} 的工具` };
+  const pinned = row.pinned_tools_sha256 ?? "";
+  const title = tool.title ?? tool.annotations?.title;
+  return {
+    kind: "ok",
+    fields: {
+      action: "mcp_call",
+      serverId: read.binding.serverId,
+      generation: read.binding.generation,
+      server: row.name,
+      serverUrl: row.url,
+      tool: tool.name,
+      ...(title === undefined ? {} : { title }),
+      description: clip(tool.description ?? "", MCP_DESCRIPTION_CHARS),
+      arguments: canonicalJson(input.arguments ?? {}),
+      reasons: mcpReasons(tool, read.liveSha256, pinned),
+      toolsSha256: read.liveSha256,
+      pinnedSha256: pinned,
+    },
+  };
+}
+
+/** The card as the page gets it, without what only the hash binds. */
+const wireMcpFields = (f: McpFields) => ({
+  action: f.action,
+  server: f.server,
+  serverUrl: f.serverUrl,
+  tool: f.tool,
+  ...(f.title === undefined ? {} : { title: f.title }),
+  description: f.description,
+  arguments: f.arguments,
+  reasons: [...f.reasons],
+  toolsSha256: f.toolsSha256,
+  pinnedSha256: f.pinnedSha256,
+});
 
 // --- Notifications of a card (contract 7, ApprovalBus).
 

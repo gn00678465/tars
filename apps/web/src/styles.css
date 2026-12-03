@@ -593,6 +593,16 @@ button:disabled:not(:where([data-slot])) {
   gap: 12px;
 }
 
+.sidebar-plugin {
+  padding: 6px 12px;
+  border-top: 1px solid var(--glass-edge);
+}
+
+.sidebar-plugin .sg-btn {
+  width: 100%;
+  justify-content: flex-start;
+}
+
 .sidebar-footer {
   padding: 10px 12px;
   border-top: 1px solid var(--glass-edge);
@@ -1312,6 +1322,44 @@ button:disabled:not(:where([data-slot])) {
   white-space: pre-wrap;
   overflow-wrap: anywhere;
   word-break: normal;
+}
+
+/* An MCP card shows its grounds and arguments open (M4 D10.7); the arguments scroll, never cut. */
+.approval-mcp {
+  padding: 12px 14px 0;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.approval-mcp .approval-purpose,
+.approval-mcp .approval-args {
+  padding: 0;
+  border-bottom: 0;
+}
+
+.approval-reasons {
+  margin: 0;
+  padding-inline-start: 1.2em;
+  font-size: 13.5px;
+  line-height: 1.55;
+  color: var(--foreground);
+}
+
+.approval-mcp-args {
+  margin: 0;
+  padding: 10px 12px;
+  max-block-size: 16rem;
+  overflow: auto;
+  border-radius: var(--radius-control);
+  background: var(--field);
+  border: 1px solid var(--glass-edge);
+  font-family: var(--font-mono);
+  font-size: 12.5px;
+  line-height: 1.55;
+  color: var(--foreground);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }
 
 .approval-foot {

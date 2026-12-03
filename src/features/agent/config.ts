@@ -53,6 +53,8 @@ export interface LinkConfig {
   readonly access_team_domain?: string;
   readonly access_aud?: string;
   readonly owner_email?: string;
+  /** https://<host>[:port] of the web page, for its MCP sign-in callback; tars serve runs without it. */
+  readonly app_url?: string;
 }
 
 export const LINK_KEYS = ["url", "access_team_domain", "access_aud", "owner_email"] as const;
@@ -180,6 +182,7 @@ model = ""               # 空字串：Anthropic 在 models.json 的預設模型
 # access_team_domain = "<TEAM>.cloudflareaccess.com"
 # access_aud = "<ACCESS_AUD>"
 # owner_email = "<OWNER_EMAIL>"
+# app_url = "https://<APP_HOST>"   # 網頁授權 MCP server 的回呼網址，和 Worker 的 APP_HOST 相同
 
 # [notify]
 # script = ""                                    # 入庫腳本的名稱；空字串是不通知
@@ -307,8 +310,18 @@ function parseLink(table: Record<string, unknown>, problems: string[]): LinkConf
     );
     if (value !== undefined) link[key] = value;
   }
+  // Not in LINK_KEYS: tars serve starts without it, only the web sign-in needs it.
+  const appUrl = f.optionalText("app_url", isAppOrigin, "https://<host>[:port], nothing else");
+  if (appUrl !== undefined) link.app_url = appUrl;
   f.rejectUnknown();
   return link;
+}
+
+/** An https origin as written: no path, query, fragment, credentials or template placeholder. */
+export function isAppOrigin(value: string): boolean {
+  if (/[<>]/.test(value) || !URL.canParse(value)) return false;
+  const url = new URL(value);
+  return url.protocol === "https:" && url.origin === value;
 }
 
 const isNotifyArg = (a: unknown) =>

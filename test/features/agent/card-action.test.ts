@@ -18,7 +18,7 @@ import { actionText, MISSING, VALUE_CHARS } from "../../../src/features/script/c
 import { parseScriptMeta, ScriptMetaError } from "../../../src/features/script/metadata.ts";
 import { toWire, wireApproval, wireLookup } from "../../../src/features/serve/wire.ts";
 import { tarsCall, text } from "../../fakes/anthropic.ts";
-import { TEST_NOW, tempHome } from "../../helpers.ts";
+import { scriptFields, TEST_NOW, tempHome } from "../../helpers.ts";
 import { installSample, sampleScript } from "../script/sample.ts";
 import { engineHarness, MODEL_ID, type EngineHarness } from "./engine-fixture.ts";
 
@@ -329,10 +329,10 @@ describe("a card for a subcommand with a line", () => {
     const h = await harness();
     await call(h, ["script", "run", "fava-ledger", "--", ...add()]);
     const card = h.frontend.approvals[0] as ApprovalRecord;
-    expect(card.fields.actionText).toBe(LINE);
+    expect(scriptFields(card.fields).actionText).toBe(LINE);
     expect(stored(h)).toEqual([expect.objectContaining({ actionText: LINE })]);
     const wired = wireApproval(card);
-    expect(wired.actionText).toBe(LINE);
+    expect(wired.action === "run_script" && wired.actionText).toBe(LINE);
     expect(wireApprovalSchema.safeParse(wired).success).toBe(true);
     expect(approvalCard(card)).toContain(`本次動作：${LINE}\n`);
   });
@@ -370,7 +370,9 @@ describe("F6: long values never cost the card", () => {
       ...add("--narration", "😀".repeat(100)).toSpliced(1, 2),
     ]);
     const card = h.frontend.approvals[0] as ApprovalRecord;
-    expect(card.fields.actionText).toStartWith(`記帳：「${"😀".repeat(VALUE_CHARS - 1)}…」`);
+    expect(scriptFields(card.fields).actionText).toStartWith(
+      `記帳：「${"😀".repeat(VALUE_CHARS - 1)}…」`,
+    );
     expect(approvalProblem(wireApproval(card))).toBeUndefined();
   });
 
@@ -380,7 +382,8 @@ describe("F6: long values never cost the card", () => {
     await call(h, ["script", "run", "fava-ledger", "--", "add", ...many]);
     const card = h.frontend.approvals[0] as ApprovalRecord;
     expect(card.fields).not.toHaveProperty("actionText");
-    expect(wireApproval(card).summary).toContain("新增待核准交易");
+    const wired = wireApproval(card);
+    expect(wired.action === "run_script" ? wired.summary : "").toContain("新增待核准交易");
   });
 });
 
@@ -416,7 +419,7 @@ describe("a card with no line keeps the card as it was", () => {
       id: string;
       fields: string;
     };
-    const { actionText: _gone, ...before } = JSON.parse(fields) as ApprovalRecord["fields"];
+    const { actionText: _gone, ...before } = scriptFields(JSON.parse(fields));
     h.db.run("UPDATE approvals SET fields = ? WHERE id = ?", [JSON.stringify(before), id]);
     const record = {
       id,
@@ -429,6 +432,7 @@ describe("a card with no line keeps the card as it was", () => {
       expiresAt: 1,
     } as const;
     expect(wireApproval(record)).not.toHaveProperty("actionText");
-    expect(wireApproval(record).summary).toContain("新增待核准交易");
+    const wired = wireApproval(record);
+    expect(wired.action === "run_script" ? wired.summary : "").toContain("新增待核准交易");
   });
 });

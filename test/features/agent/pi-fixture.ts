@@ -23,6 +23,8 @@ import { E2E_BASE_URL_VAR } from "../../../src/features/agent/provider.ts";
 import { runTool } from "../../../src/features/agent/tools.ts";
 import type { ApprovalRecord, Item, NoticeCode } from "../../../src/features/agent/types.ts";
 import type { WikiSpend } from "../../../src/features/wiki/db.ts";
+import { createMcpService, type McpService } from "../../../src/features/mcp/service.ts";
+import { memoryTokens, type MemoryTokens } from "../../../src/features/mcp/tokens.ts";
 import type { SandboxResult } from "../../../src/core/spawn.ts";
 import { startFakeAnthropic, type FakeAnthropic } from "../../fakes/anthropic.ts";
 import type { ChildPlan } from "./pi-child.ts";
@@ -142,6 +144,12 @@ export interface PiHarness {
     opts: RunTarsOptions,
   ) => Promise<SandboxResult>;
   otherSpend: WikiSpend | undefined;
+  /** The MCP service the engine uses; a restart makes a new one, as a new process would. */
+  mcp: McpService;
+  /** Its keyring, kept across a restart. */
+  readonly mcpTokens: MemoryTokens;
+  /** Called on every change the service reports, as tars serve broadcasts it; a test sets it. */
+  onMcpChange: () => void;
   /** The engine's log lines, parsed. */
   log(): { event: string; [k: string]: unknown }[];
   /** A turn with the default model; the text is the message. */
@@ -172,6 +180,8 @@ export interface PiHarnessOptions {
   readonly fake?: FakeAnthropic;
   /** CoreDeps.timeZone; Asia/Taipei by default. */
   readonly timeZone?: string;
+  /** [link] app_url for the MCP service. */
+  readonly appUrl?: string;
 }
 
 export interface PiHome {
@@ -261,6 +271,16 @@ export async function piHarness(opts: PiHarnessOptions = {}): Promise<PiHarness>
   const log = createLog(paths.agentLog, () => clock.now());
 
   let storage = await openPiStorage(paths.agentDb);
+  const mcpTokens = memoryTokens();
+  const mcpService = () =>
+    createMcpService({
+      db,
+      tokens: mcpTokens,
+      env,
+      config: () => (opts.appUrl === undefined ? {} : { app_url: opts.appUrl }),
+      now: () => clock.now().getTime(),
+      onChange: () => h.onMcpChange(),
+    });
   const h: PiHarness = {
     paths,
     env,
@@ -274,6 +294,9 @@ export async function piHarness(opts: PiHarnessOptions = {}): Promise<PiHarness>
     sleeps,
     warnings,
     runs,
+    mcp: undefined as unknown as McpService,
+    mcpTokens,
+    onMcpChange: () => undefined,
     runTars: async () =>
       ({ exit: 0, stdout: "ok\n", stderr: "", truncated: false }) as SandboxResult,
     get otherSpend() {
@@ -300,13 +323,16 @@ export async function piHarness(opts: PiHarnessOptions = {}): Promise<PiHarness>
       ),
     async restart(o) {
       await h.engine.close();
+      await h.mcp.close();
       await storage.close(BG);
       storage = await openPiStorage(paths.agentDb);
+      h.mcp = mcpService();
       h.engine = build(o ?? opts.engine ?? {});
       return h.engine.start();
     },
     async stop() {
       await h.engine.close();
+      await h.mcp.close();
       await storage.close(BG);
       db.close();
       if (opts.fake === undefined) await fake.stop();
@@ -328,11 +354,13 @@ export async function piHarness(opts: PiHarnessOptions = {}): Promise<PiHarness>
       return h.runTars(argv, timeoutMs, o);
     },
     readLocal: (name, input, ctx) => runTool(name, input, ctx),
+    mcp: h.mcp.host,
     timeZone: opts.timeZone ?? "Asia/Taipei",
     now: () => clock.now(),
     setTimer,
   });
   const build = (o: EngineOptions) => createEngine(deps(), o);
+  h.mcp = mcpService();
   h.engine = build(opts.engine ?? {});
   if (opts.start !== false) h.startReport = await h.engine.start();
   return h;

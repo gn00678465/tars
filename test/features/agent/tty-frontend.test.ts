@@ -14,6 +14,7 @@ import {
   ZERO_USAGE,
   type ApprovalRecord,
   type Item,
+  type ScriptApprovalFields,
   type UserItem,
 } from "../../../src/features/agent/types.ts";
 import { captureIo, scriptedTerminal } from "../../helpers.ts";
@@ -47,7 +48,7 @@ const settle = () => new Promise((r) => setTimeout(r, 5));
 
 const item = (i: Omit<Item, "turnId" | "seq">): Item => ({ seq: 1, turnId: "t", ...i }) as Item;
 
-const APPROVAL: ApprovalRecord = {
+const APPROVAL: ApprovalRecord & { readonly fields: ScriptApprovalFields } = {
   id: "01a1f461-1658-7002-a9cf-f903d4f890a4",
   toolCallId: "call-1",
   convId: "conv-1",

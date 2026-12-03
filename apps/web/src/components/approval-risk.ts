@@ -15,6 +15,12 @@ const LABEL = "[a-z0-9](?:[a-z0-9-]*[a-z0-9])?";
  */
 const FIXED_HOST = new RegExp(`^(?:${LABEL}\\.)*${LABEL}(?::\\d{1,5})?(?:/[^\\s?#*]*)?$`);
 
+type ScriptRisk = Pick<
+  Extract<WireApproval, { action: "run_script" }>,
+  "effects" | "secret" | "domains"
+>;
+type McpRisk = Pick<Extract<WireApproval, { action: "mcp_call" }>, "reasons">;
+
 /**
  * The card's risk badge from what the script declared when it went in, never from the model:
  * the highest that applies. Writing outside, a secret (it may spend money) or a host that is not
@@ -23,7 +29,10 @@ const FIXED_HOST = new RegExp(`^(?:${LABEL}\\.)*${LABEL}(?::\\d{1,5})?(?:/[^\\s?
  * free rule); `secret:url` and any form this page does not know are high too, as an unknown
  * effect is, so a newer local end's words are never understated.
  */
-export function riskOf(a: Pick<WireApproval, "effects" | "secret" | "domains">): Risk {
+export function riskOf(a: ScriptRisk | McpRisk): Risk {
+  // M4 D10.7: a tool that says it deletes, or whose definition left the pin, is high; one that
+  // only does not say it reads is medium. A free call never gets a card.
+  if ("reasons" in a) return a.reasons.some((r) => r !== "not_read_only") ? "high" : "medium";
   const open = a.domains.some((d) => !FIXED_HOST.test(d));
   if (a.effects === "external-write" || a.secret !== null || open) return "high";
   if (a.effects === "local-write") return "medium";

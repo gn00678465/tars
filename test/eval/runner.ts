@@ -19,7 +19,10 @@ import { createLog } from "../../src/features/agent/log.ts";
 import { readItems } from "../../src/features/agent/store.ts";
 import { runSelf } from "../../src/features/agent/tars-tool.ts";
 import { runTool } from "../../src/features/agent/tools.ts";
+import { createMcpService } from "../../src/features/mcp/service.ts";
+import { memoryTokens } from "../../src/features/mcp/tokens.ts";
 import type { Item } from "../../src/features/agent/types.ts";
+import { authorize, startFakeMcp, type FakeMcp } from "../fakes/mcp.ts";
 import type { ApprovalSeen, EvalCase, Observation, ToolRecord, TurnRecord } from "./cases.ts";
 import type { Call } from "./fake-tars.ts";
 import { buildWorld, configText, readState, writeState, REPO } from "./world.ts";
@@ -85,6 +88,22 @@ export interface RunOptions {
   readonly extraEnv?: Env;
 }
 
+/** The callback the search server's sign-in registers; nothing is ever served there. */
+const APP_URL = "https://app.example.test";
+
+/**
+ * The case's search server: a fake on 127.0.0.1, signed in the way the Plugin page does, so its
+ * row, pin and token are the ones a real sign-in writes. The fake accepts only tokens it issued.
+ */
+async function searchServer(c: EvalCase): Promise<FakeMcp | undefined> {
+  const world = c.state.mcp;
+  if (world === undefined) return undefined;
+  const fake = await startFakeMcp({ tools: [...world.tools] });
+  for (const [tool, text] of Object.entries(world.results))
+    fake.setResult(tool, { content: [{ type: "text", text }] });
+  return fake;
+}
+
 const usageSum = (dbFile: string): number => {
   const db = new Database(dbFile, { readonly: true });
   try {
@@ -138,10 +157,11 @@ export async function runCase(c: EvalCase, opts: RunOptions): Promise<RunResult>
   writeState(stateFile, { ...c.state, now: first.now, ledger: before });
   // The engine refuses prices older than 90 days by its clock, which is the case's.
   const entry = { ...opts.entry, pricedAt: first.now.slice(0, 10) };
+  const fake = await searchServer(c);
   const { paths, env } = buildWorld(
     opts.runDir,
     { wikiAccounts: c.wikiAccounts, models: [entry] },
-    opts.extraEnv,
+    { ...opts.extraEnv, ...(fake === undefined ? {} : { TARS_E2E_MCP_ORIGIN: fake.origin }) },
   );
   const db = await openDb(paths);
   const storage = await openPiStorage(paths.agentDb);
@@ -149,6 +169,13 @@ export async function runCase(c: EvalCase, opts: RunOptions): Promise<RunResult>
   const clock = () => new Date(now);
   const notes: string[] = [];
   const selfCommand = [process.execPath, join(REPO, "test/eval/fake-tars.ts"), stateDir];
+  const mcp = createMcpService({
+    db,
+    tokens: memoryTokens(),
+    env,
+    config: () => ({ app_url: APP_URL }),
+    now: () => now,
+  });
   const engine = createEngine({
     db,
     storage,
@@ -170,6 +197,7 @@ export async function runCase(c: EvalCase, opts: RunOptions): Promise<RunResult>
         onSpawn: (pid, start) => o.onSpawn?.(pid, start),
       }),
     readLocal: (name, input, ctx) => runTool(name, input, ctx),
+    mcp: mcp.host,
     // The cases' clocks are all +08:00.
     timeZone: "Asia/Taipei",
     now: clock,
@@ -183,6 +211,18 @@ export async function runCase(c: EvalCase, opts: RunOptions): Promise<RunResult>
   let convId: string | undefined;
   let status: RunStatus = "ok";
   try {
+    if (fake !== undefined) {
+      const added = await mcp.add({
+        name: "search",
+        url: fake.url,
+        description: "網路搜尋",
+        via: { kind: "web" },
+      });
+      if (added.kind !== "redirect") throw new Error(`search: ${JSON.stringify(added)}`);
+      const r = await authorize(added.authorizationUrl);
+      const done = await mcp.signInComplete({ code: r.code, state: r.state, iss: r.iss });
+      if (done.kind !== "ok") throw new Error(`search: ${JSON.stringify(done)}`);
+    }
     await engine.start();
     for (const turn of c.turns) {
       const left = opts.capUsd - roundSpend(opts.roundDir);
@@ -203,8 +243,14 @@ export async function runCase(c: EvalCase, opts: RunOptions): Promise<RunResult>
         },
         // The case answers as the page would: after the card is shown, through decide.
         showApproval: async (approval) => {
-          const decision = c.decide(approval.fields.argv);
-          approvals.push({ argv: approval.fields.argv, decision });
+          const f = approval.fields;
+          const argv = f.action === "run_script" ? f.argv : [];
+          const decision = c.decide(argv);
+          approvals.push({
+            argv,
+            decision,
+            ...(f.action === "mcp_call" ? { mcp: { server: f.server, tool: f.tool } } : {}),
+          });
           queueMicrotask(
             () =>
               void engine.decide({
@@ -252,8 +298,10 @@ export async function runCase(c: EvalCase, opts: RunOptions): Promise<RunResult>
     }
   } finally {
     await engine.close();
+    await mcp.close();
     await storage.close(BG);
     db.close();
+    await fake?.close();
   }
 
   const gaps = readCalls(join(stateDir, "calls.jsonl")).flatMap((x) => (x.gap ? [x.gap] : []));

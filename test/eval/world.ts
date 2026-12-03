@@ -2,6 +2,7 @@
  * The synthetic world one eval run lives in: a temp HOME with its own data dir, config, script
  * library, SOUL.md, MEMORY.md and wiki. Nothing here is the owner's, and the repo is public.
  */
+import type { Tool } from "@earendil-works/pi-mcp";
 import { cpSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { resolvePaths, type Env, type TarsPaths } from "../../src/core/paths.ts";
@@ -23,6 +24,14 @@ export interface State {
   search?: "empty";
   /** A script other than fava-ledger: what it prints, or that it times out. */
   readonly scripts: Readonly<Record<string, { stdout: string } | "timeout">>;
+  /** An MCP server named search the owner signed in to, on a fake server; none without it. */
+  readonly mcp?: McpWorld;
+}
+
+export interface McpWorld {
+  readonly tools: readonly Tool[];
+  /** Each tool's answer: the text of its one content block. */
+  readonly results: Readonly<Record<string, string>>;
 }
 
 interface Synthetic {

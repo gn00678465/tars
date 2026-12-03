@@ -36,6 +36,8 @@ export function ConversationList(props: {
   tabs?: ReactNode;
   /** The knowledge base's pages, in place of the conversations while its tab is on. */
   wiki?: ReactNode;
+  /** Opens the Plugin page; absent until the local end answered plugin.list. */
+  onPlugin?: () => void;
   /**
    * Archiving, when the local end takes it: why a conversation cannot be archived now (the
    * action is off and says so), or undefined; and the action itself.
@@ -149,6 +151,14 @@ export function ConversationList(props: {
           })
         )}
       </div>
+      {props.onPlugin === undefined ? null : (
+        <div className="sidebar-plugin">
+          <button className="sg-btn sg-btn-ghost" type="button" onClick={props.onPlugin}>
+            <Icon name="layers" size={15} />
+            <span>Plugin</span>
+          </button>
+        </div>
+      )}
       {props.cert === undefined ? null : (
         <div className="sidebar-footer">
           {/* The page is not told the link host the prototype shows here. */}

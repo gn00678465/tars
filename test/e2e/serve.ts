@@ -4,9 +4,11 @@ import { join } from "node:path";
 import { exportJWK, generateKeyPair, SignJWT, type JWK } from "jose";
 import { PROTOCOL_VERSION } from "@tars/protocol";
 import { E2E_BASE_URL_VAR } from "../../src/features/agent/provider.ts";
+import { E2E_MCP_ORIGIN_VAR } from "../../src/features/mcp/url.ts";
 import { E2E_ACCESS_CERTS_URL_VAR, E2E_LINK_URL_VAR } from "../../src/features/serve/command.ts";
 import { capabilities, startFakeAnthropic, tarsCall, text, toolUse } from "../fakes/anthropic.ts";
 import sample from "../../apps/web/src/components/ledger-form.sample.json";
+import { authorize, startFakeMcp } from "../fakes/mcp.ts";
 import { startFakeRelay } from "../fakes/relay.ts";
 import { runDialog } from "./pty.ts";
 import {
@@ -32,6 +34,7 @@ url = "wss://link.example.test/link"
 access_team_domain = "${TEAM}"
 access_aud = "${AUD}"
 owner_email = "${OWNER}"
+app_url = "https://app.example.test"
 `;
 
 const pusher = `# /// script
@@ -75,6 +78,24 @@ async function inner(): Promise<number> {
     },
   ];
   const relay = startFakeRelay();
+  // T92: a search server the page signs in to; one read-only tool, one that asks.
+  const mcp = await startFakeMcp({
+    tools: [
+      {
+        name: "web_search",
+        description: "Search the web.",
+        inputSchema: { type: "object", properties: { q: { type: "string" } } },
+        annotations: { readOnlyHint: true },
+      },
+      {
+        name: "post_message",
+        description: "Post a message.",
+        inputSchema: { type: "object", properties: { text: { type: "string" } } },
+      },
+    ],
+  });
+  mcp.setResult("web_search", { content: [{ type: "text", text: "e2e search result" }] });
+  mcp.setResult("post_message", { content: [{ type: "text", text: "posted" }] });
   const { publicKey, privateKey } = await generateKeyPair("RS256");
   const jwk: JWK = { ...(await exportJWK(publicKey)), kid: "e2e-1", alg: "RS256" };
   const certs = Bun.serve({
@@ -89,6 +110,7 @@ async function inner(): Promise<number> {
     [E2E_BASE_URL_VAR]: fake.url,
     [E2E_LINK_URL_VAR]: relay.url,
     [E2E_ACCESS_CERTS_URL_VAR]: `http://127.0.0.1:${certs.port}`,
+    [E2E_MCP_ORIGIN_VAR]: mcp.origin,
   };
   /** An Access JWT as the team would sign it; `exp` in seconds from now. */
   const jwt = (opts: { email?: string; exp?: number } = {}) => {
@@ -567,6 +589,95 @@ async function inner(): Promise<number> {
       JSON.stringify(version.p),
     );
 
+    // --- T92. An MCP server added and signed in from the page, then called in a turn.
+    const added = await reply(
+      A,
+      send(A, "mcp.add", { name: "search", url: mcp.url, trusted: true }),
+    );
+    const redirect = (added.p.outcome ?? {}) as { kind?: string; authorizationUrl?: string };
+    check(
+      "T92-add",
+      "T92 mcp.add answers mcp.result with a redirect to the fake server's /authorize",
+      added.kind === "mcp.result" &&
+        redirect.kind === "redirect" &&
+        (redirect.authorizationUrl ?? "").startsWith(`${mcp.origin}/authorize`),
+      JSON.stringify(added.p).slice(0, 300),
+    );
+    const granted = await authorize(redirect.authorizationUrl ?? "");
+    const completed = await reply(
+      A,
+      send(A, "mcp.signin.complete", {
+        state: granted.state,
+        code: granted.code,
+        iss: granted.iss,
+      }),
+    );
+    const servers = (completed.p.servers ?? []) as { name: string; status: string }[];
+    check(
+      "T92-signin",
+      "T92 the test follows authorizationUrl for a code; mcp.signin.complete answers ok and search is active",
+      completed.kind === "mcp.result" &&
+        (completed.p.outcome as { kind?: string } | undefined)?.kind === "ok" &&
+        servers.some((x) => x.name === "search" && x.status === "active") &&
+        mcp.registeredRedirects()[0]?.[0] === "https://app.example.test/mcp/oauth/callback",
+      `${JSON.stringify(completed.p).slice(0, 300)}; redirects ${JSON.stringify(mcp.registeredRedirects())}`,
+    );
+    const call = (id: string, tool: string, args: unknown) =>
+      toolUse(id, "mcp_call", { server: "search", tool, arguments: args });
+    fake.reply(
+      call("m1", "web_search", { q: "tars" }),
+      call("m2", "post_message", { text: "hi" }),
+      text("搜尋並發送了"),
+    );
+    const fromMcp = relay.frames.length;
+    send(A, "turn.submit", { requestId: "req-mcp", text: "搜尋再發送" });
+    const mcpCard = await waitMsg(A, (m) => m.kind === "approval.request", 30_000, fromMcp);
+    const card = mcpCard.p.approval as {
+      approvalId: string;
+      hash: string;
+      action?: string;
+      tool?: string;
+      reasons?: string[];
+    };
+    const beforeApproval = mcp.calls("post_message");
+    await reply(
+      A,
+      send(A, "approval.decide", {
+        approvalId: card.approvalId,
+        decision: "approved",
+        hash: card.hash,
+      }),
+    );
+    await turnEnd(A, "req-mcp");
+    const mcpConv =
+      query<{ conv_id: string }>("SELECT conv_id FROM turns WHERE request_id = 'req-mcp'")[0]
+        ?.conv_id ?? "";
+    const mcpCalls = query<{ id: string; state: string; input: string }>(
+      "SELECT id, state, input FROM tool_calls WHERE conv_id = ? AND name = 'mcp_call' ORDER BY rowid",
+      mcpConv,
+    );
+    const mcpApprovals = query<{ tool_call_id: string; state: string; decided_via: string }>(
+      "SELECT tool_call_id, state, decided_via FROM approvals WHERE conv_id = ?",
+      mcpConv,
+    );
+    check(
+      "T92-turn",
+      "T92 a turn: the read-only web_search runs with no card; post_message brings an MCP card, approved, then runs; tool_calls are done and the one approval is the second call's",
+      card.action === "mcp_call" &&
+        card.tool === "post_message" &&
+        JSON.stringify(card.reasons) === JSON.stringify(["not_read_only"]) &&
+        beforeApproval === 0 &&
+        mcp.calls("web_search") === 1 &&
+        mcp.calls("post_message") === 1 &&
+        mcpCalls.length === 2 &&
+        mcpCalls.every((c) => c.state === "done") &&
+        mcpApprovals.length === 1 &&
+        mcpApprovals[0]?.tool_call_id === mcpCalls[1]?.id &&
+        mcpApprovals[0]?.state === "approved" &&
+        mcpApprovals[0]?.decided_via === "remote",
+      `${JSON.stringify(card).slice(0, 200)}; calls ${mcp.calls("web_search")}/${mcp.calls("post_message")} (${beforeApproval} before); ${JSON.stringify(mcpCalls.map((c) => c.state))}; ${JSON.stringify(mcpApprovals)}`,
+    );
+
     // --- A card still pending when tars serve is killed (T5 after a restart).
     fake.reply(tarsCall("p3", ["script", "run", "pusher", "--", "y"]), text("不會到這裡"));
     const fromKill = relay.frames.length;
@@ -684,6 +795,7 @@ async function inner(): Promise<number> {
     await relay.stop();
     await certs.stop(true);
     await fake.stop();
+    await mcp.close();
   }
   printChecks(checks);
   return finishChecks(checks, host.work);

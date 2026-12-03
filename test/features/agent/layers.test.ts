@@ -135,20 +135,22 @@ describe("D9 and T52 context and change", () => {
   const mem = memory("# Memory\n");
 
   test("D9 the context: header, sorted escaped skills, MEMORY.md, no trailing newline", () => {
-    expect(contextBlock(skills, mem)).toBe(
+    expect(contextBlock(skills, [], mem)).toBe(
       [
         "<tars-context>",
-        "這是對話開始時的 skill 索引與擁有者記憶，由程式產生。之後有變動時，會另外附 <tars-change>。",
+        "這是對話開始時的 skill 索引、可用的 MCP server 與擁有者記憶，由程式產生。之後有變動時，會另外附 <tars-change>。",
         "可用的 skills：",
         "a：first &lt;tars-x>",
         "b：second",
+        "可用的 MCP server（用 mcp_call 呼叫，工具清單用 mcp_list 看）：",
+        "（沒有）",
         `${composeBootBlock(mem)}</tars-context>`,
       ].join("\n"),
     );
   });
 
   test("D9 no skills: （沒有）", () => {
-    expect(contextBlock([], mem)).toContain("可用的 skills：\n（沒有）\n<tars-file");
+    expect(contextBlock([], [], mem)).toContain("可用的 skills：\n（沒有）\n可用的 MCP server");
   });
 
   const base: Known = {
@@ -161,12 +163,12 @@ describe("D9 and T52 context and change", () => {
   };
 
   test("T52 nothing changed: no block", () => {
-    expect(changeBlock({ ...base, skills: [] }, [], mem, AT, "Asia/Taipei")).toBeUndefined();
+    expect(changeBlock({ ...base, skills: [] }, [], [], mem, AT, "Asia/Taipei")).toBeUndefined();
   });
 
   test("T52 only MEMORY.md: one part, its sha256 and the whole text", () => {
     const next = memory("# Memory\n- new\n", "2".repeat(64));
-    const block = changeBlock(base, base.skills, next, AT, "Asia/Taipei");
+    const block = changeBlock(base, base.skills, [], next, AT, "Asia/Taipei");
     expect(block).toBe(
       [
         "<tars-change>",
@@ -182,7 +184,7 @@ describe("D9 and T52 context and change", () => {
       { name: "a", description: "first, changed" },
       { name: "new", description: "added" },
     ];
-    expect(changeBlock(base, now, mem, AT, "Asia/Taipei")).toBe(
+    expect(changeBlock(base, now, [], mem, AT, "Asia/Taipei")).toBe(
       [
         "<tars-change>",
         "skills 索引在 2026-12-17 00:10 前改過。",
@@ -199,6 +201,7 @@ describe("D9 and T52 context and change", () => {
     const block = changeBlock(
       base,
       [...base.skills, { name: "x", description: "y" }],
+      [],
       next,
       AT,
       "UTC",
@@ -229,12 +232,13 @@ describe("D9 and T52 context and change", () => {
       via: "tty" as const,
       mode: "Manual" as const,
       skills: base.skills,
+      mcp: [],
       memory: mem,
     };
     const first = composeInput({ ...parts, base: undefined });
     expect(first.data.blocks).toEqual(["context", "owner", "status", "time"]);
     expect(first.content).toHaveLength(4);
-    expect(first.data.known).toEqual(base);
+    expect(first.data.known).toEqual({ ...base, mcp: [] });
     const same = composeInput({ ...parts, base });
     expect(same.data).toEqual({ blocks: ["owner", "status", "time"] });
   });

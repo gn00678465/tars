@@ -1,4 +1,13 @@
-import { useCallback, useEffect, useLayoutEffect, useReducer, useRef, useState } from "react";
+import {
+  lazy,
+  Suspense,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useReducer,
+  useRef,
+  useState,
+} from "react";
 import { ApprovalCard, announceText } from "./components/ApprovalCard.tsx";
 import { ArchiveToast } from "./components/ArchiveToast.tsx";
 import { Composer } from "./components/Composer.tsx";
@@ -58,6 +67,13 @@ import { keep, readKept } from "./kept.ts";
 import { entryNow, useWikiHistory } from "./wiki/history.ts";
 import { useWikiRequests } from "./wiki/requests.ts";
 import { categoryOf, type WikiEvent } from "./wiki/state.ts";
+import { usePluginRequests } from "./plugin/requests.ts";
+import { PLUGIN_KIT } from "./plugin/kit.ts";
+import { pluginReduce, type McpCallback, type PluginEvent } from "./plugin/state.ts";
+
+/** The Plugin page and everything on it come only when it is opened (M4 D10). */
+const PluginPage = lazy(() => import("./components/plugin/PluginPage.tsx"));
+const assignLocation = (url: string) => window.location.assign(url);
 
 /** Within this much of the end counts as at the bottom (rounding, a last line half shown). */
 const BOTTOM_PX = 24;
@@ -103,7 +119,19 @@ const RESULT: Readonly<Record<string, string>> = {
   cancelled: "已取消",
 };
 
-export function App({ socket, now }: { socket: Socket; now: () => number }) {
+export function App({
+  socket,
+  now,
+  mcpCallback,
+  assign = assignLocation,
+}: {
+  socket: Socket;
+  now: () => number;
+  /** An authorization response this page was opened with (mcp-callback.ts). */
+  mcpCallback?: McpCallback;
+  /** Sends the browser to an authorization server; tests watch it. */
+  assign?: (url: string) => void;
+}) {
   // A reload comes back where the tab was (kept.ts): the conversation is opened after the hello,
   // the knowledge base once the local end says it has one.
   const [state, dispatch] = useReducer(reduce, initial, (s): State => {
@@ -123,6 +151,9 @@ export function App({ socket, now }: { socket: Socket; now: () => number }) {
       ...s,
       ...(kept.conv === undefined ? {} : { conv: kept.conv }),
       ...(wiki === undefined ? {} : { wiki: { ...s.wiki, ...wiki } }),
+      ...(mcpCallback === undefined
+        ? {}
+        : { plugin: pluginReduce(s.plugin, { type: "callback", callback: mcpCallback }) }),
     };
   });
   const [tick, setTick] = useState(now);
@@ -241,6 +272,8 @@ export function App({ socket, now }: { socket: Socket; now: () => number }) {
   }, []);
   const reachable = live && state.relay.online;
   useWikiRequests(socket, state.wiki, toWiki, reachable);
+  const toPlugin = useCallback((e: PluginEvent) => dispatch({ type: "plugin", e }), []);
+  const askPlugin = usePluginRequests(socket, state.plugin, toPlugin, reachable, assign);
   const { wiki } = state;
   const wikiOn = wiki.available && wiki.view === "wiki";
   useEffect(() => keep(state.conv, wiki), [state.conv, wiki]);
@@ -698,6 +731,9 @@ export function App({ socket, now }: { socket: Socket; now: () => number }) {
             ? { archive: { blocked: archiveWhy, onArchive: (c: string) => archive(c, false) } }
             : {})}
           {...(wiki.available ? { tabs: <WikiTabs wiki={wiki} dispatch={toWiki} /> } : {})}
+          {...(state.plugin.available
+            ? { onPlugin: () => toPlugin({ type: "open", open: true }) }
+            : {})}
           {...(wikiOn
             ? {
                 wiki: (
@@ -926,8 +962,13 @@ export function App({ socket, now }: { socket: Socket; now: () => number }) {
                   cards={pinned.map((card) => ({
                     id: card.approval.approvalId,
                     ...originOf(card.approval),
-                    script: card.approval.script,
-                    external: card.approval.effects === "external-write",
+                    // The dock's 寫外部 tag is a script's declared effect; an MCP call has none.
+                    ...(card.approval.action === "mcp_call"
+                      ? { script: `${card.approval.server}/${card.approval.tool}`, external: false }
+                      : {
+                          script: card.approval.script,
+                          external: card.approval.effects === "external-write",
+                        }),
                     state: card.resolved !== undefined ? "done" : toDecide(card) ? "wait" : "sent",
                     ...(card.resolved === undefined
                       ? {}
@@ -1110,6 +1151,17 @@ export function App({ socket, now }: { socket: Socket; now: () => number }) {
             onClose={() => setContextSheet(undefined)}
           />
         )}
+        {state.plugin.available && state.plugin.open ? (
+          <Suspense fallback={null}>
+            <PluginPage
+              plugin={state.plugin}
+              kit={PLUGIN_KIT}
+              phone={phone}
+              ask={askPlugin}
+              onClose={() => toPlugin({ type: "open", open: false })}
+            />
+          </Suspense>
+        ) : null}
         {wikiOn && wiki.source !== undefined ? (
           <SourceOverlay
             source={wiki.source}
