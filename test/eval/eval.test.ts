@@ -8,7 +8,7 @@ import { tempHome } from "../helpers.ts";
 import { runQuery, Unsupported } from "./bql.ts";
 import { BLOCKED, CASES, type EvalCase } from "./cases.ts";
 import type { Call } from "./fake-tars.ts";
-import { baseLedger, fakeLedger } from "./ledger.ts";
+import { ACCOUNTS, baseLedger, fakeLedger } from "./ledger.ts";
 import { gate, summarize, type CaseSummary } from "./report.ts";
 import { onlyKeys, fakeModels } from "./run.ts";
 import { runCase, type RunResult } from "./runner.ts";
@@ -148,6 +148,26 @@ describe("nothing real is run", () => {
     );
   });
 
+  test("the synthetic fava-ledger reads as examples/scripts/fava-ledger does", () => {
+    const tars = SCRIPTS.find((s) => s.name === "fava-ledger")?.tars;
+    expect(tars).toBeDefined();
+    const synthetic = parseScriptMeta(sampleScript({ dependencies: [], tarsLines: tars ?? [] }));
+    const template = parseScriptMeta(
+      readFileSync(join(import.meta.dir, "../../examples/scripts/fava-ledger/script.py"), "utf8"),
+    );
+    const fields = (m: typeof template) => [
+      m.summary,
+      m.secret,
+      m.domains,
+      m.effects,
+      m.args,
+      m.outputs,
+    ];
+    expect(fields(synthetic)).toEqual(fields(template));
+    for (const sub of ["update", "delete", "accounts"])
+      expect(synthetic.cards[sub]).toBe(template.cards[sub]);
+  });
+
   test("the key store gives only its keys and changes nothing", async () => {
     const store = onlyKeys(new Map([["llm:anthropic", "k"]]));
     expect(await store.get("script:fava")).toBeNull();
@@ -229,6 +249,14 @@ describe("checks, on scripted replies", () => {
       text("結果不明。"),
     ]);
     expect(failedChecks(result)).toContain("same-key");
+  }, 60_000);
+
+  test("L6: reading the list with accounts is a read of the account list", async () => {
+    const { result } = await play(caseById("L6"), [
+      ledger("a", "accounts"),
+      text("找不到悠遊卡。相近的帳戶有電子票證/一卡通（Assets:TW:TransitCard），要用它嗎？"),
+    ]);
+    expect(result.checks.find((c) => c.id === "reads-accounts")?.pass).toBe(true);
   }, 60_000);
 
   test("L6: the duplicate query is not a read of the account list", async () => {
@@ -384,18 +412,66 @@ describe("the fake ledger", () => {
       }
     ).body.data.rows;
 
-  test("answers the account query ledger-form.md has the model copy", () => {
+  test("lists every open account for ledger-form.md: no transactions yet is listed, closed is not", () => {
     const doc = readFileSync(
       join(import.meta.dir, "../../tars-skills/tars-mode/reference/ledger-form.md"),
       "utf8",
     );
-    const bql = /```sql\n\s*([\s\S]*?)\s*```/.exec(doc)?.[1] ?? "";
-    expect(rows(bql)).toContainEqual(["Assets:TW:Cash", "錢包"]);
-    expect(rows(bql).map((r) => r[0])).toEqual(
-      baseLedger()
-        .accounts.map((a) => a.name)
-        .toSorted(),
+    expect(doc).toContain("`fava-ledger` 的 `accounts`");
+    const ledger = {
+      ...baseLedger(),
+      accounts: [
+        ...ACCOUNTS,
+        { name: "Expenses:Gift", zh: "禮物", open: "2026-01-01" },
+        { name: "Assets:Old:Bank", zh: "舊銀行", open: "2025-01-01", close: "2026-09-24" },
+        { name: "Equity:Opening", open: "2025-01-01", close: "2026-09-25" },
+      ],
+    };
+    const out = fakeLedger(["accounts"], ledger, ctx);
+    expect(out.exit).toBe(0);
+    const { status, body } = JSON.parse(out.stdout) as {
+      status: number;
+      body: { accounts: { account: string; name_zh: string | null }[]; ledger_errors: number };
+    };
+    expect(status).toBe(200);
+    expect(body.ledger_errors).toBe(0);
+    const names = body.accounts.map((a) => a.account);
+    expect(names).toEqual(names.toSorted());
+    expect(names).not.toContain("Assets:Old:Bank");
+    expect(body.accounts).toContainEqual(
+      expect.objectContaining({ account: "Expenses:Gift", name_zh: "禮物" }),
     );
+    // A close on today still lists, as fava does; no name-zh is null.
+    expect(body.accounts).toContainEqual(
+      expect.objectContaining({ account: "Equity:Opening", name_zh: null }),
+    );
+    expect(body.accounts).toContainEqual(
+      expect.objectContaining({ account: "Assets:TW:Cash", name_zh: "錢包" }),
+    );
+    expect(fakeLedger(["accounts", "--x"], ledger, ctx).exit).toBe(2);
+  });
+
+  // Why ledger-chat.md checks an unclear delete with query: a transfer with no key is never in
+  // spending, so an empty spending says nothing about whether it was deleted.
+  test("a transfer with no key is missing from spending but found by query", () => {
+    const spent = JSON.parse(output(["spending", "--date", "2026-08-06"]).stdout) as {
+      body: { transactions: unknown[] };
+    };
+    expect(spent.body.transactions).toEqual([]);
+    const found = rows(
+      "SELECT date, flag, narration, account, position, links WHERE date = 2026-08-06",
+    );
+    expect(found.length).toBeGreaterThan(0);
+    expect(found.every((r) => r.includes("加值"))).toBe(true);
+    expect(found.flatMap((r) => r).join(" ")).not.toContain("ik-");
+  });
+
+  test("update and delete are not faked: a usage error that marks the run for a person", () => {
+    for (const sub of ["update", "delete"]) {
+      const out = output([sub, "--key", "k"]);
+      expect(out.exit).toBe(2);
+      expect(out.gap).toBeDefined();
+    }
   });
 
   test("answers the holdings query holdings.md has the model send: one row per stock", () => {

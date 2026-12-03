@@ -321,25 +321,88 @@ describe("ledger-chat.md (beancount-ledger for tars chat and the web page)", () 
       "`query`",
       "`spending`",
       "`add`",
+      "`accounts`",
+      "`update`",
+      "`delete`",
       "直接執行 `add` 寫入",
     ])
       expect(text).toContain(part);
   });
 
-  test("accounts from the wiki's account page; queried only when it cannot tell, once; two cards", () => {
+  test("accounts from the wiki's account page; the list read with accounts only when it cannot tell, once; two cards", () => {
     const text = ledgerChat();
     for (const part of [
       "先用 wiki 的帳戶對應頁",
-      "wiki 頁已經能決定 `source` 與 `target` 時，不要用 `query` 查帳戶",
-      "才查一次帳戶，而且要用的東西放在同一個 BQL 裡",
+      "wiki 頁已經能決定 `source` 與 `target` 時，不要讀帳戶清單",
+      "用 `accounts` 讀一次帳戶清單，同一個對話讀過就沿用。不要用 `query` 查帳戶",
       "不要另外查今天的日期：在這一次查詢裡用 `today()`",
-      "這一筆總共兩張核准卡：查重複與 `add`。要查帳戶時最多三張",
+      "這一筆總共兩張核准卡：查重複與 `add`。要讀帳戶清單時最多三張",
     ])
       expect(text).toContain(part);
     // The order the cards come in: the account page, then the duplicate check, then add.
     const at = (s: string) => text.indexOf(s);
     expect(at("先用 wiki 的帳戶對應頁")).toBeLessThan(at("查同一天、同金額的交易"));
     expect(at("查同一天、同金額的交易")).toBeLessThan(at("直接執行 `add` 寫入"));
+  });
+
+  test("pending entries are updated or deleted here; the old delete-and-rewrite is gone; the form reads accounts", () => {
+    const text = ledgerChat();
+    expect(text).not.toContain("請擁有者在 fava 刪掉原本那筆");
+    expect(text).toContain("分錄核准");
+    const form = readFileSync(join(REPO_SKILLS, "tars-mode/reference/ledger-form.md"), "utf8");
+    expect(form).toContain("`accounts`");
+    expect(form).not.toContain("```sql");
+  });
+
+  // spending lists only entries with an expense posting: a transfer or a buy is never in it,
+  // so its absence there says nothing about whether an update or delete went through.
+  test("an unclear update or delete is checked with query, never inferred from spending", () => {
+    const text = ledgerChat();
+    for (const part of [
+      "`spending` 只列有費用 posting 的交易，轉帳與買股不在裡面",
+      "用 `query` 查，不要用 `spending`",
+      "只帶 `--id`：查那一天的完整交易",
+      "對不出唯一的一筆時，直說結果不明，請擁有者在 fava 網頁確認",
+      "不要用 `spending` 推斷已刪除",
+    ])
+      expect(text).toContain(part);
+    for (const line of text.split("\n").filter((l) => l.includes("結果不明」")))
+      expect(line).not.toMatch(/(用|讀)[^，。]*`spending`(?! 推斷)/);
+  });
+
+  // spending carries only an expense summary: no payee, tags, meta, @ price or other postings.
+  // Fava's PRINT returns an empty string to the query API, so only SELECT ... entry reads it whole.
+  test("update and delete read the whole entry with SELECT DISTINCT id, entry, never from spending", () => {
+    const text = ledgerChat();
+    for (const part of [
+      "SELECT DISTINCT id, entry WHERE 'ik-<key>' IN links",
+      "SELECT DISTINCT id, entry WHERE date = 2026-08-06",
+      "不是帳本檔案裡的原文",
+      "不要猜也不要寫入，請擁有者在 fava 網頁處理",
+    ])
+      expect(text).toContain(part);
+    expect(text).not.toMatch(/\bPRINT\b/);
+    const section = (from: string, to: string) => text.slice(text.indexOf(from), text.indexOf(to));
+    const touching = [
+      section("## 更新待核准交易", "## 刪除待核准交易"),
+      section("## 刪除待核准交易", "## 分錄核准"),
+      ...text.split("\n").filter((l) => l.includes("結果不明")),
+    ];
+    for (const part of touching)
+      for (const clause of part.split(/[，。；：\n]/).filter((c) => c.includes("`spending`")))
+        expect(clause).toMatch(/不要|不能|不在|只列/);
+  });
+
+  // engine.ts asks for a listed subcommand only when the owner left it off auto_subcommands.
+  test("delete asks for the owner's consent first; the card depends on the owner's list", () => {
+    const text = ledgerChat();
+    expect(text).not.toMatch(/`delete` (一定|每次都)出/);
+    for (const part of [
+      "沒列入的子指令每次執行前都會出動作核准卡",
+      "`delete` 不建議列入自動執行清單，但無論設定為何，執行 `delete` 前都要先列出那一筆的完整 `entry`，取得擁有者明確同意",
+      "擁有者明確同意後才執行 `delete`",
+    ])
+      expect(text).toContain(part);
   });
 
   test("writes with add straight after the duplicate check: --dry-run only when the owner asks for a preview", () => {

@@ -204,6 +204,47 @@ describe("Auto runs the owner's listed read-only subcommands (config.toml)", () 
   });
 });
 
+// M1-D5: the owner lists update and accounts; delete stays off the list, so it always asks.
+describe("M1-D5: fava-ledger with update and accounts listed, delete not", () => {
+  const M1 =
+    '\n[chat.auto_subcommands]\nfava-ledger = ["query", "spending", "update", "accounts"]\n';
+
+  test.each([
+    ["accounts", ledger("--", "accounts")],
+    ["update", ledger("--", "update", "--key", "k", "--amount", "190", "--date", "2026-09-24")],
+  ])("Auto runs %s with no card", async (sub, argv) => {
+    const h = await harness(M1);
+    auto(h);
+    await call(h, argv);
+    expect(h.frontend.approvals).toHaveLength(0);
+    expect(rows(h.db).map((r) => r.auto_basis)).toEqual([`allowlist:fava-ledger ${sub}`]);
+  });
+
+  test("Auto asks for delete", async () => {
+    const h = await harness(M1);
+    auto(h);
+    await call(h, ledger("--", "delete", "--key", "k"));
+    asked(h);
+  });
+
+  test("Manual asks for accounts", async () => {
+    const h = await harness(M1);
+    await call(h, ledger("--", "accounts"));
+    asked(h);
+  });
+
+  // The card is the owner's setting, not a property of delete: ledger-chat.md must not promise one.
+  test("an owner who lists delete gets Auto running it with no card", async () => {
+    const list = '\n[chat.auto_subcommands]\nfava-ledger = ["query", "delete"]\n';
+    expect(parseConfig(Bun.TOML.parse(withList(list))).problems).toEqual([]);
+    const h = await harness(list);
+    auto(h);
+    await call(h, ledger("--", "delete", "--key", "k"));
+    expect(h.frontend.approvals).toHaveLength(0);
+    expect(rows(h.db).map((r) => r.auto_basis)).toEqual(["allowlist:fava-ledger delete"]);
+  });
+});
+
 describe("[chat.auto_subcommands] in config.toml", () => {
   const parse = (list: string) => parseConfig(Bun.TOML.parse(withList(list)));
 
