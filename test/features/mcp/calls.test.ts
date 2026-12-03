@@ -6,6 +6,7 @@ import * as approvals from "../../../src/features/agent/approvals.ts";
 import type { HookFault } from "../../../src/features/agent/core/gate.ts";
 import type { ApprovalRecord, McpApprovalFields } from "../../../src/features/agent/types.ts";
 import { sha256 } from "../../../src/core/hash.ts";
+import { INTERRUPTED } from "../../../src/features/agent/reconcile.ts";
 import { toolsSha256 } from "../../../src/features/mcp/pin.ts";
 import { TEST_NOW } from "../../helpers.ts";
 import { configWith } from "../agent/pi-fixture.ts";
@@ -211,6 +212,20 @@ describe("T75 between the decision and the call", () => {
     expect(e.results(out.convId)[0]?.status).toBe("interrupted");
     expect(e.calls()).toEqual([{ name: "mcp_call", state: "interrupted" }]);
   });
+
+  for (const end of ["unlink", "remove"] as const)
+    test(`(e) refreshed, then ${end} while the call is in flight: the retired connection closes, interrupted`, async () => {
+      const e = await mcpEngine();
+      const held = e.fake.hold("tools/call");
+      const turn = e.turn([READ]);
+      await held.arrived;
+      expect((await e.h.mcp.refreshDefinitions("search")).kind).toBe("ok");
+      expect((await e.h.mcp[end]("search")).kind).toBe("ok");
+      held();
+      const out = await turn;
+      expect(e.results(out.convId)[0]).toEqual({ text: INTERRUPTED, status: "interrupted" });
+      expect(e.calls()).toEqual([{ name: "mcp_call", state: "interrupted" }]);
+    });
 
   test("(f) unlinked and signed in again while the card waits: refused, changed", async () => {
     const e = await mcpEngine();

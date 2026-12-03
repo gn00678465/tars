@@ -123,8 +123,8 @@ interface Slot {
 
 /**
  * The connections, one current per server, keyed by (serverId, generation). unlink and remove close
- * the current one at once; signing in again and refreshing the definitions retire it, so a request
- * already on it finishes before it closes.
+ * every live one of the server at once; signing in again and refreshing the definitions retire the
+ * current one, so a request already on it finishes before it closes.
  */
 export class McpConnections {
   private readonly current = new Map<string, Slot>();
@@ -169,12 +169,10 @@ export class McpConnections {
     }
   }
 
-  /** unlink and remove: requests in flight end as interrupted. */
+  /** unlink and remove: requests in flight end as interrupted, retired connections' too. */
   close(serverId: string): void {
-    const slot = this.current.get(serverId);
-    if (slot === undefined) return;
     this.current.delete(serverId);
-    this.closeSlot(slot);
+    for (const slot of this.live) if (slot.conn.serverId === serverId) this.closeSlot(slot);
   }
 
   /** A new generation: no new request goes out on the old connection. */
