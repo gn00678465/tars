@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { TarsError } from "../../../src/core/exit.ts";
 import type { Terminal } from "../../../src/core/terminal.ts";
 import { CONFIG_TEMPLATE } from "../../../src/features/agent/config.ts";
-import { acquireLock } from "../../../src/features/agent/db.ts";
+import { acquireLock, MIGRATIONS } from "../../../src/features/agent/db.ts";
 import { deleteCommand } from "../../../src/features/agent/delete-command.ts";
 import * as store from "../../../src/features/agent/store.ts";
 import { adapterFor } from "../../../src/features/agent/provider.ts";
@@ -664,7 +664,43 @@ test("upgrade backups still hold the text: listed before and after, never delete
   const { h } = await world([40]);
   // The database as version 6 left it: the next writer upgrades it and backs it up first.
   write(h, (db) => {
-    db.exec("ALTER TABLE conversations DROP COLUMN content_deleted_at");
+    // Version 10's fork_of is a foreign key, which DROP COLUMN refuses: the table is rebuilt as
+    // version 6 made it.
+    const v6 = new Database(":memory:");
+    for (const sql of MIGRATIONS.slice(0, 6)) if (!sql.startsWith("--")) v6.exec(sql);
+    const schema = (
+      v6.query("SELECT sql FROM sqlite_master WHERE name = 'conversations'").get() as {
+        sql: string;
+      }
+    ).sql;
+    const columns = (v6.query("PRAGMA table_info(conversations)").all() as { name: string }[])
+      .map((c) => c.name)
+      .join(", ");
+    v6.close();
+    db.exec("PRAGMA foreign_keys=OFF");
+    db.exec("DROP INDEX conversations_pi");
+    db.exec("DROP INDEX conversations_active");
+    db.exec(schema.replace("CREATE TABLE conversations", "CREATE TABLE conversations_v6"));
+    db.exec(`INSERT INTO conversations_v6 SELECT ${columns} FROM conversations`);
+    db.exec("DROP TABLE conversations");
+    db.exec("ALTER TABLE conversations_v6 RENAME TO conversations");
+    db.exec(
+      "CREATE INDEX conversations_active ON conversations (updated_at DESC) WHERE archived_at IS NULL",
+    );
+    db.exec("DROP INDEX items_pi");
+    for (const [table, column] of [
+      ["items", "pi_entry"],
+      ["items", "sub"],
+      ["items", "from_conv"],
+      ["turns", "pi_entry_start"],
+      ["turns", "pi_task_id"],
+      ["turns", "compaction"],
+      ["tool_calls", "pi_task_id"],
+      ["approvals", "decided_conn"],
+      ["approvals", "signaled_at"],
+      ["approvals", "signal_result"],
+    ])
+      db.exec(`ALTER TABLE ${table} DROP COLUMN ${column}`);
     db.exec("DROP TABLE deletions");
     db.exec("ALTER TABLE approvals DROP COLUMN auto_basis");
     db.exec("DROP TABLE approval_modes");

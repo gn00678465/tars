@@ -282,7 +282,7 @@ async function chat(opts: ChatOptions, ctx: ChatContext): Promise<number> {
   const lock = await acquireLock(paths, ctx.now());
   let db: Database | undefined;
   try {
-    db = await openDb(paths);
+    db = await openDb(paths, { notice: (l) => ctx.io.err(l) });
     const summary = reconcileSummary(await reconcileAtStart(db, paths.data, ctx.now()));
     if (summary !== undefined) ctx.io.err(summary);
     if (start.conv !== undefined) {

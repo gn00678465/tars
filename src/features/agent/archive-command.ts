@@ -103,7 +103,7 @@ export async function withWriteDb<T>(
   const lock: LockHandle = await lockForWrite(ctx, paths, flag);
   let db: Database | undefined;
   try {
-    db = await openDb(paths);
+    db = await openDb(paths, { notice: (l) => ctx.io.err(l) });
     return await work(db);
   } finally {
     db?.close();

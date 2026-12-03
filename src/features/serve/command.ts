@@ -120,7 +120,7 @@ export async function serve(ctx: ServeContext): Promise<number> {
   const { config } = await loadConfig(paths);
   const settings = linkSettings(config, ctx.env, warn);
   const lock = await acquireLock(paths, ctx.now(), "serve");
-  const db = await openDb(paths);
+  const db = await openDb(paths, { notice: (l) => ctx.io.err(l) });
   const timers = ctx.timers ?? realTimers;
   const stops: (() => void)[] = [];
   try {

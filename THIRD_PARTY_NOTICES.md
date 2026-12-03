@@ -149,3 +149,31 @@ SOFTWARE.
 - 位置：不複製進 repo。npm 套件 `@fontsource-variable/noto-sans-tc` 5.3.1（`apps/web/package.json`，完整性雜湊在 `bun.lock`），網頁建置時把字體檔輸出到 `dist/client/assets/`，由網站自己提供。
 - 來源：https://github.com/fontsource/font-files/tree/main/fonts/variable/noto-sans-tc （Google Fonts 的 Noto Sans TC 可變字體，字體版本 v40）
 - 授權：SIL Open Font License 1.1。全文在套件的 `LICENSE`，也在 https://openfontlicense.org/open-font-license-official-text/ 。
+
+## Pi Durable 與 Pi AI
+
+- 位置：不複製進 repo。npm 套件 `@earendil-works/pi-durable` 1.7.0、`@earendil-works/pi-ai` 1.7.0（`package.json`，完整性雜湊在 `bun.lock`），連同間接相依 `@earendil-works/pi-schema`、`pi-codemode`、`pi-telemetry`、`chord`（都是 1.7.0）。`bun scripts/build.ts` 把它們打包進 tars 的執行檔。
+- 來源：https://github.com/earendil-works/pi
+- 授權：MIT（各套件 `package.json` 的 `license`）。著作權人依套件的 `author`：`pi-durable`、`pi-schema`、`pi-codemode`、`chord` 是 Earendil Works，`pi-ai`、`pi-telemetry` 是 Mario Zechner。套件沒有附授權全文，下面是 MIT 授權的標準文字。`pi-schema` 內含的 TypeBox 授權在它的 `THIRD_PARTY_NOTICES/typebox-LICENSE`。
+
+```
+MIT License
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```

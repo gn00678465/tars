@@ -1,7 +1,6 @@
 import {
   beginTurn,
   findTurnByRequest,
-  getConversation,
   newId,
   readEpoch,
 } from "../../../src/features/agent/store.ts";
@@ -122,12 +121,15 @@ describe("openSqlite", () => {
 });
 
 describe("openDb", () => {
-  test("an empty database migrates to version 9 with every table", async () => {
+  test("an empty database migrates to version 10 with every table, and nothing to wipe", async () => {
     const { db } = await agentDb();
-    expect(MIGRATIONS.length).toBe(9);
+    expect(MIGRATIONS.length).toBe(10);
     expect(db.query("SELECT value FROM meta WHERE key = 'schema_version'").get()).toEqual({
-      value: "9",
+      value: "10",
     });
+    // No conversation: Q3 records no deletion and leaves no cleanup pending.
+    expect(db.query("SELECT COUNT(*) AS n FROM deletions").get()).toEqual({ n: 0 });
+    expect(db.query("SELECT 1 FROM meta WHERE key = 'vacuum_pending'").get()).toBeNull();
     const tables = (
       db.query("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name").all() as {
         name: string;
@@ -216,7 +218,7 @@ describe("openDb", () => {
     },
   );
 
-  test("version 2 to 9 adds parent_id, request_id and its index, the epoch, the deletion columns, Auto's and the run keys", async () => {
+  test("version 2 to 10 adds parent_id, request_id and its index, the epoch, the deletion columns, Auto's, the run keys and Pi's columns", async () => {
     const paths = isolatedPaths();
     mkdirSync(paths.agent, { recursive: true });
     const v2 = new Database(paths.agentDb, { create: true });
@@ -229,13 +231,16 @@ describe("openDb", () => {
     const dump = (db: Database) =>
       ["conversations", "turns"].map((t) => db.query(`SELECT * FROM ${t} ORDER BY 1, 2`).all());
     const changed = (m: Master) =>
-      m.type === "table" && ["conversations", "turns", "approvals", "tool_calls"].includes(m.name);
+      m.type === "table" &&
+      ["conversations", "turns", "approvals", "tool_calls", "items"].includes(m.name);
     const added = new Set([
       "turns_request_id",
       "conversations_active",
       "deletions",
       "approval_modes",
       "tool_calls_action",
+      "conversations_pi",
+      "items_pi",
     ]);
     const before = { master: master(v2), rows: dump(v2) };
     v2.close();
@@ -248,42 +253,85 @@ describe("openDb", () => {
       ms.find((m) => m.type === "table" && m.name === name)?.sql as string;
     const plus = (sql: string, column: string) =>
       `${sql.slice(0, sql.lastIndexOf(")"))}, ${column})`;
+    const plusAll = (sql: string, ...columns: string[]) => columns.reduce(plus, sql);
     expect(sqlOf(after, "conversations")).toBe(
-      plus(
-        plus(sqlOf(before.master, "conversations"), "parent_id TEXT REFERENCES conversations(id)"),
+      plusAll(
+        sqlOf(before.master, "conversations"),
+        "parent_id TEXT REFERENCES conversations(id)",
         "archived_at INTEGER",
-      ).replace(/\)$/, ", content_deleted_at INTEGER)"),
-    );
-    expect(sqlOf(after, "turns")).toBe(plus(sqlOf(before.master, "turns"), "request_id TEXT"));
-    expect(sqlOf(after, "approvals")).toBe(
-      plus(sqlOf(before.master, "approvals"), "auto_basis TEXT"),
-    );
-    expect(sqlOf(after, "tool_calls")).toBe(
-      plus(
-        plus(plus(sqlOf(before.master, "tool_calls"), "idempotency_key TEXT"), "action_hash TEXT"),
-        "key_reuse TEXT CHECK (key_reuse IN ('reused', 'refused'))",
+        "content_deleted_at INTEGER",
+        "pi_conv_id INTEGER",
+        "fork_of TEXT REFERENCES conversations(id)",
+        "fork_entry INTEGER",
+        "pi_projected INTEGER",
+        "thinking_key TEXT",
       ),
     );
-    expect(after.find((m) => m.name === "turns_request_id")?.type).toBe("index");
-    expect(after.find((m) => m.name === "tool_calls_action")?.type).toBe("index");
+    expect(sqlOf(after, "turns")).toBe(
+      plusAll(
+        sqlOf(before.master, "turns"),
+        "request_id TEXT",
+        "pi_entry_start INTEGER",
+        "pi_task_id INTEGER",
+        "compaction TEXT",
+      ),
+    );
+    // items has a table constraint, which SQLite keeps after the added columns.
+    expect(sqlOf(after, "items")).toBe(
+      sqlOf(before.master, "items").replace(
+        "created_at INTEGER NOT NULL,",
+        "created_at INTEGER NOT NULL, pi_entry INTEGER, sub INTEGER, from_conv TEXT,",
+      ),
+    );
+    expect(sqlOf(after, "approvals")).toBe(
+      plusAll(
+        sqlOf(before.master, "approvals"),
+        "auto_basis TEXT",
+        "decided_conn TEXT",
+        "signaled_at INTEGER",
+        "signal_result TEXT",
+      ),
+    );
+    expect(sqlOf(after, "tool_calls")).toBe(
+      plusAll(
+        sqlOf(before.master, "tool_calls"),
+        "idempotency_key TEXT",
+        "action_hash TEXT",
+        "key_reuse TEXT CHECK (key_reuse IN ('reused', 'refused'))",
+        "pi_task_id INTEGER",
+      ),
+    );
+    for (const name of ["turns_request_id", "tool_calls_action", "conversations_pi", "items_pi"])
+      expect(after.find((m) => m.name === name)?.type).toBe("index");
+    // Q3: the title is wiped and the conversation is archived with its content gone.
     expect(dump(db)).toEqual(
       before.rows.map((rows, i) =>
         rows.map((r) => ({
           ...(r as object),
           ...(i === 0
-            ? { parent_id: null, archived_at: null, content_deleted_at: null }
-            : { request_id: null }),
+            ? {
+                title: "",
+                parent_id: null,
+                archived_at: expect.any(Number),
+                content_deleted_at: expect.any(Number),
+                pi_conv_id: null,
+                fork_of: null,
+                fork_entry: null,
+                pi_projected: null,
+                thinking_key: null,
+              }
+            : { request_id: null, pi_entry_start: null, pi_task_id: null, compaction: null }),
         })),
       ),
     );
     expect(db.query("SELECT value FROM meta WHERE key = 'schema_version'").get()).toEqual({
-      value: "9",
+      value: "10",
     });
     expect(readEpoch(db)).toMatch(/^[0-9a-f]{32}$/);
     db.close();
   });
 
-  test("version 7 to 8 (M5 story 3): every approval keeps its row, none is Auto's, the mode is Manual", async () => {
+  test("version 7 to 10 (M5 story 3): every approval keeps its row, none is Auto's, the mode is Manual", async () => {
     const paths = isolatedPaths();
     mkdirSync(paths.agent, { recursive: true });
     const v7 = new Database(paths.agentDb, { create: true });
@@ -297,14 +345,22 @@ describe("openDb", () => {
     const before = v7.query("SELECT * FROM approvals").all();
     v7.close();
     const db = await openDb(paths);
+    // Q3 wipes the approved fields; the rest of the row stays.
     expect(db.query("SELECT * FROM approvals").all()).toEqual(
-      before.map((r) => ({ ...(r as object), auto_basis: null })),
+      before.map((r) => ({
+        ...(r as object),
+        fields: "{}",
+        auto_basis: null,
+        decided_conn: null,
+        signaled_at: null,
+        signal_result: null,
+      })),
     );
     expect(db.query("SELECT COUNT(*) AS n FROM approval_modes").get()).toEqual({ n: 0 });
     db.close();
   });
 
-  test("version 8 to 9 (M5 G1): every tool call keeps its row, with no key and no action", async () => {
+  test("version 8 to 10 (M5 G1): every tool call keeps its row, with no key and no action", async () => {
     const paths = isolatedPaths();
     mkdirSync(paths.agent, { recursive: true });
     const v8 = new Database(paths.agentDb, { create: true });
@@ -322,9 +378,11 @@ describe("openDb", () => {
     expect(db.query("SELECT * FROM tool_calls").all()).toEqual(
       before.map((r) => ({
         ...(r as object),
+        input: "{}",
         idempotency_key: null,
         action_hash: null,
         key_reuse: null,
+        pi_task_id: null,
       })),
     );
     db.close();
@@ -340,9 +398,10 @@ describe("openDb", () => {
     const { convId } = seedTurn(v3);
     v3.close();
     const db = await openDb(paths);
-    const conv = getConversation(db, convId);
-    expect(conv.parentId).toBeUndefined();
-    expect("parentId" in conv).toBe(false);
+    // Version 10 wipes its content, so the row is read as it is.
+    expect(
+      db.query("SELECT parent_id, fork_of FROM conversations WHERE id = ?").get(convId),
+    ).toEqual({ parent_id: null, fork_of: null });
     db.close();
   });
 
@@ -362,7 +421,7 @@ describe("openDb", () => {
     return { paths, v5 };
   }
 
-  test("version 5 to 6 backs the file up first, owner-only, and keeps every count", async () => {
+  test("version 5 to 10 backs the file up first, owner-only, and keeps every count but the wiped items", async () => {
     const { paths, v5 } = await v5WithData();
     const counts = (d: Database) =>
       ["conversations", "turns", "items"].map(
@@ -371,10 +430,11 @@ describe("openDb", () => {
     const before = counts(v5);
     v5.close();
     const db = await openDb(paths);
-    expect(counts(db)).toEqual(before);
+    // Q3: the items are wiped, every other row stays, and each conversation is put away.
+    expect(counts(db)).toEqual([...before.slice(0, 2), 0]);
     expect(
       db.query("SELECT COUNT(*) AS n FROM conversations WHERE archived_at IS NULL").get(),
-    ).toEqual({ n: 3 });
+    ).toEqual({ n: 0 });
     const backups = readdirSync(paths.agent).filter((f) => f.startsWith("agent.db.bak-v5-"));
     expect(backups).toHaveLength(1);
     const file = join(paths.agent, backups[0] as string);
