@@ -5,6 +5,7 @@ import type { Provider } from "../../core/secrets.ts";
 import type {
   CompactionBody,
   Effort,
+  ErrorBody,
   Item,
   NewItem,
   ReasonCode,
@@ -31,7 +32,14 @@ export interface Conversation {
   readonly parentId?: string;
   /** When the owner archived it; absent while it is in use. */
   readonly archivedAt?: number;
+  /** The Pi conversation holding its model context; null before its first turn reaches Pi. */
+  readonly piConvId: number | null;
+  /** The key the conversation's last request's thinking was made under (contract 11). */
+  readonly thinkingKey: string | null;
 }
+
+/** tars's connection to agent.db. */
+export type TarsDb = Database;
 
 export interface ToolCallRow {
   readonly id: string;
@@ -69,6 +77,9 @@ interface ConversationRow {
   archived_at?: number | null;
   /** Absent before version 7. */
   content_deleted_at?: number | null;
+  /** Absent before version 10. */
+  pi_conv_id?: number | null;
+  thinking_key?: string | null;
 }
 
 const toConversation = (r: ConversationRow): Conversation => ({
@@ -84,6 +95,8 @@ const toConversation = (r: ConversationRow): Conversation => ({
   lastPrefixKey: r.last_prefix_key,
   ...(r.parent_id === null ? {} : { parentId: r.parent_id }),
   ...(r.archived_at == null ? {} : { archivedAt: r.archived_at }),
+  piConvId: r.pi_conv_id ?? null,
+  thinkingKey: r.thinking_key ?? null,
 });
 
 /** A conversation whose content --delete-archived cleared is nobody's to open: only its spend is left. */
@@ -1008,4 +1021,368 @@ export function finishCompaction(
   setRequestState(db, c.convId, { totalInput: 0, at: null, prefixKey: null });
   endTurn(db, { id: c.turnId, convId: c.convId, state: "completed", now: c.now });
   return seq as number;
+}
+
+// --- The Pi engine's rows (contracts 2, 3, 6, 12).
+
+/** The tars conversation linked to a Pi conversation, while its content is kept. */
+export function convByPi(db: Database, piConvId: number): string | undefined {
+  const r = db
+    .query("SELECT id FROM conversations WHERE pi_conv_id = ? AND content_deleted_at IS NULL")
+    .get(piConvId) as { id: string } | null;
+  return r?.id;
+}
+
+/** Every conversation start() reads: linked to Pi, content kept. */
+export function piConversations(db: Database): { id: string; piConvId: number }[] {
+  return db
+    .query(
+      `SELECT id, pi_conv_id AS piConvId FROM conversations
+       WHERE content_deleted_at IS NULL AND pi_conv_id IS NOT NULL ORDER BY created_at, id`,
+    )
+    .all() as { id: string; piConvId: number }[];
+}
+
+/** Up Pi's owner links to the conversation no task owns: the one tars's input reaches. */
+export function piRoot(db: Database, piConvId: number): number {
+  let id = piConvId;
+  for (const seen = new Set<number>(); !seen.has(id);) {
+    seen.add(id);
+    const r = db
+      .query("SELECT owner_conversation_id AS owner FROM pi_conversations WHERE id = ?")
+      .get(id) as { owner: number | null } | null;
+    if (r === null || r.owner === null) return id;
+    id = r.owner;
+  }
+  return id;
+}
+
+/** B2: the link, and the projection cursor where the conversation's own entries start. */
+export function linkPi(db: Database, convId: string, piConvId: number): void {
+  db.transaction(() =>
+    db.run(
+      `UPDATE conversations SET pi_conv_id = ?, pi_projected = COALESCE(fork_entry, 0)
+       WHERE id = ? AND pi_conv_id IS NULL`,
+      [piConvId, convId],
+    ),
+  ).immediate();
+}
+
+export function setThinkingKey(db: Database, convId: string, key: string): void {
+  db.run("UPDATE conversations SET thinking_key = ? WHERE id = ?", [key, convId]);
+}
+
+export function runningTurnId(db: Database, convId: string): string | undefined {
+  const r = db
+    .query("SELECT id FROM turns WHERE conv_id = ? AND state = 'running'")
+    .get(convId) as { id: string } | null;
+  return r?.id;
+}
+
+export function turnByRequest(
+  db: Database,
+  requestId: string,
+): { id: string; convId: string } | undefined {
+  const r = db
+    .query("SELECT id, conv_id AS convId FROM turns WHERE request_id = ?")
+    .get(requestId) as { id: string; convId: string } | null;
+  return r ?? undefined;
+}
+
+export function turnRow(db: Database, id: string): { state: TurnState; reason: string | null } {
+  return db.query("SELECT state, reason FROM turns WHERE id = ?").get(id) as {
+    state: TurnState;
+    reason: string | null;
+  };
+}
+
+export const turnState = (db: Database, id: string) => turnRow(db, id).state;
+
+/** The turn's model requests so far: its usage rows of a first attempt. */
+export function requestSteps(db: Database, turnId: string): number {
+  return (
+    db.query("SELECT COUNT(*) AS n FROM usage WHERE turn_id = ? AND attempt = 1").get(turnId) as {
+      n: number;
+    }
+  ).n;
+}
+
+/** The sum over the turn's finalized requests. */
+export function turnUsage(db: Database, turnId: string) {
+  const r = db
+    .query(
+      `SELECT COALESCE(SUM(uncached_input_tokens), 0) AS u, COALESCE(SUM(cache_read_tokens), 0) AS r,
+         COALESCE(SUM(cache_write_tokens), 0) AS w, COALESCE(SUM(output_tokens), 0) AS o,
+         COALESCE(SUM(thinking_tokens), 0) AS t
+       FROM usage WHERE turn_id = ? AND state = 'final'`,
+    )
+    .get(turnId) as { u: number; r: number; w: number; o: number; t: number };
+  return {
+    uncachedInputTokens: r.u,
+    cacheReadTokens: r.r,
+    cacheWriteTokens: r.w,
+    outputTokens: r.o,
+    thinkingTokens: r.t,
+  };
+}
+
+/** B4, or a compaction's summary: the entry the turn starts at, written once. */
+export function setEntryStart(db: Database, turnId: string, entry: number): void {
+  db.run("UPDATE turns SET pi_entry_start = ? WHERE id = ? AND pi_entry_start IS NULL", [
+    entry,
+    turnId,
+  ]);
+}
+
+export function setTurnCompaction(db: Database, turnId: string, info: object): void {
+  db.run("UPDATE turns SET compaction = ? WHERE id = ?", [JSON.stringify(info), turnId]);
+}
+
+export function turnPiTask(db: Database, turnId: string): number | null {
+  return (
+    db.query("SELECT pi_task_id AS t FROM turns WHERE id = ?").get(turnId) as { t: number | null }
+  ).t;
+}
+
+/** Running turns whose start entry was not recorded: start() looks them up by requestId. */
+export function unplacedTurns(
+  db: Database,
+): { id: string; kind: TurnKind; piTaskId: number | null; piConvId: number }[] {
+  return db
+    .query(
+      `SELECT t.id, t.kind, t.pi_task_id AS piTaskId, c.pi_conv_id AS piConvId
+       FROM turns t JOIN conversations c ON c.id = t.conv_id
+       WHERE t.state = 'running' AND t.pi_entry_start IS NULL
+         AND c.pi_conv_id IS NOT NULL AND c.content_deleted_at IS NULL`,
+    )
+    .all() as { id: string; kind: TurnKind; piTaskId: number | null; piConvId: number }[];
+}
+
+/**
+ * Contract 12, in beforeCompact: the conversation's one running compaction turn takes Pi's task,
+ * before Pi writes the summary. A rerun after a restart writes the same value.
+ */
+export function bindCompaction(
+  db: Database,
+  piConvId: number,
+  taskId: number,
+  info: { replacedCount: number; replacedTokens: number },
+): boolean {
+  return db
+    .transaction(() => {
+      const turns = db
+        .query(
+          `SELECT t.id, t.compaction FROM turns t JOIN conversations c ON c.id = t.conv_id
+           WHERE c.pi_conv_id = ? AND c.content_deleted_at IS NULL
+             AND t.state = 'running' AND t.kind = 'compaction'`,
+        )
+        .all(piConvId) as { id: string; compaction: string | null }[];
+      const turn = turns[0];
+      if (turns.length !== 1 || turn === undefined) return false;
+      const before = JSON.parse(turn.compaction ?? "{}") as { tokensBefore?: number };
+      const merged = {
+        ...before,
+        replacedCount: info.replacedCount,
+        keptTokens: Math.max(0, (before.tokensBefore ?? 0) - info.replacedTokens),
+      };
+      return (
+        db.run(
+          `UPDATE turns SET pi_task_id = ?, compaction = ?
+           WHERE id = ? AND (pi_task_id IS NULL OR pi_task_id = ?)`,
+          [taskId, JSON.stringify(merged), turn.id, taskId],
+        ).changes === 1
+      );
+    })
+    .immediate();
+}
+
+/** The compaction row a turn's projection wrote. */
+export function compactionItem(db: Database, turnId: string): Item | undefined {
+  const r = db
+    .query(
+      "SELECT seq, turn_id, step, kind, body FROM items WHERE turn_id = ? AND kind = 'compaction' AND sub = 0",
+    )
+    .get(turnId) as {
+    seq: number;
+    turn_id: string;
+    step: number;
+    kind: string;
+    body: string;
+  } | null;
+  return r === null
+    ? undefined
+    : ({
+        seq: r.seq,
+        turnId: r.turn_id,
+        step: r.step,
+        kind: r.kind,
+        body: JSON.parse(r.body),
+      } as Item);
+}
+
+/** engine.abort's first step: the running turn ends aborted. */
+export function abortRunning(db: Database, convId: string, now: number): string | undefined {
+  const id = runningTurnId(db, convId);
+  if (id === undefined) return undefined;
+  db.run("UPDATE turns SET state = 'aborted', ended_at = ? WHERE id = ? AND state = 'running'", [
+    now,
+    id,
+  ]);
+  db.run("UPDATE conversations SET updated_at = ? WHERE id = ?", [now, convId]);
+  return id;
+}
+
+/** An error row: written only by finishTurn and writeMissingTurnErrors (contract 3). */
+export function insertErrorItem(
+  db: Database,
+  e: { convId: string; turnId: string; step: number; body: ErrorBody; now: number },
+): number {
+  return (
+    db
+      .query(
+        `INSERT INTO items (conv_id, seq, turn_id, step, kind, body, created_at)
+         VALUES (?1, (SELECT COALESCE(MAX(seq), 0) + 1 FROM items WHERE conv_id = ?1), ?2, ?3, 'error', ?4, ?5)
+         RETURNING seq`,
+      )
+      .get(e.convId, e.turnId, e.step, JSON.stringify(e.body), e.now) as { seq: number }
+  ).seq;
+}
+
+/**
+ * A turn's end, once: the error row only when this call moved it off running, so a second
+ * call writes nothing. A completed compaction also resets the request state (finishCompaction).
+ */
+export function finishTurn(
+  db: Database,
+  t: {
+    id: string;
+    convId: string;
+    state: Exclude<TurnState, "running">;
+    reason?: ReasonCode;
+    error?: ErrorBody;
+    now: number;
+  },
+): boolean {
+  return db
+    .transaction(() => {
+      const changed =
+        db.run(
+          "UPDATE turns SET state = ?, reason = ?, ended_at = ? WHERE id = ? AND state = 'running'",
+          [t.state, t.reason ?? null, t.now, t.id],
+        ).changes === 1;
+      if (!changed) return false;
+      db.run("UPDATE conversations SET updated_at = ? WHERE id = ?", [t.now, t.convId]);
+      if (t.error !== undefined) {
+        const step = (
+          db
+            .query("SELECT COALESCE(MAX(step), 0) AS step FROM items WHERE turn_id = ?")
+            .get(t.id) as { step: number }
+        ).step;
+        insertErrorItem(db, { convId: t.convId, turnId: t.id, step, body: t.error, now: t.now });
+      }
+      const kind = (db.query("SELECT kind FROM turns WHERE id = ?").get(t.id) as { kind: string })
+        .kind;
+      if (kind === "compaction" && t.state === "completed")
+        setRequestState(db, t.convId, { totalInput: 0, at: null, prefixKey: null });
+      return true;
+    })
+    .immediate();
+}
+
+/** The gate's first write: the call's row, once, before any approval row points at it. */
+export function receiveToolCall(
+  db: Database,
+  c: {
+    id: string;
+    turnId: string;
+    convId: string;
+    step: number;
+    providerCallId: string;
+    name: string;
+    input: unknown;
+    piTaskId: number;
+    now: number;
+  },
+): void {
+  db.run(
+    `INSERT INTO tool_calls (id, turn_id, conv_id, step, provider_call_id, name, input, state, pi_task_id)
+     VALUES (?, ?, ?, ?, ?, ?, ?, 'received', ?) ON CONFLICT (id) DO NOTHING`,
+    [
+      c.id,
+      c.turnId,
+      c.convId,
+      c.step,
+      c.providerCallId,
+      c.name,
+      JSON.stringify(c.input ?? {}),
+      c.piTaskId,
+    ],
+  );
+}
+
+const OPEN_STATES = "('received', 'pending_approval', 'approved', 'running')";
+
+/** A call's end, unless it already has one. */
+export function settleToolCall(
+  db: Database,
+  id: string,
+  state: ToolCallEndState,
+  now: number,
+): void {
+  db.run(
+    `UPDATE tool_calls SET state = ?, ended_at = COALESCE(ended_at, ?), child_pid = NULL
+     WHERE id = ? AND state IN ${OPEN_STATES}`,
+    [state, now, id],
+  );
+}
+
+/** Contract 6: the end afterTool writes, only from the state it read. */
+export function settleToolCallFrom(
+  db: Database,
+  id: string,
+  from: ToolCallState,
+  to: ToolCallEndState,
+  now: number,
+): void {
+  db.run(
+    `UPDATE tool_calls SET state = ?, ended_at = COALESCE(ended_at, ?), child_pid = NULL
+     WHERE id = ? AND state = ?`,
+    [to, now, id, from],
+  );
+}
+
+export function toolCallRow(db: Database, id: string): { state: ToolCallState } | undefined {
+  return (
+    (db.query("SELECT state FROM tool_calls WHERE id = ?").get(id) as {
+      state: ToolCallState;
+    } | null) ?? undefined
+  );
+}
+
+/** The run key already written on the call, if any. */
+export function toolCallKey(
+  db: Database,
+  id: string,
+): { key: string; reused: boolean } | undefined {
+  const r = db
+    .query("SELECT idempotency_key AS key, key_reuse AS reuse FROM tool_calls WHERE id = ?")
+    .get(id) as { key: string | null; reuse: string | null } | null;
+  return r === null || r.key === null ? undefined : { key: r.key, reused: r.reuse === "reused" };
+}
+
+/**
+ * Whether a call before this one, of the same answer, was not let run: the rest of the step is
+ * skipped, as engine.ts's runCalls did.
+ */
+export function haltedBefore(db: Database, id: string): boolean {
+  const entry = id.slice(0, id.indexOf(":") + 1);
+  return (
+    db
+      .query(
+        `SELECT 1 FROM tool_calls WHERE substr(id, 1, ?) = ? AND id != ?
+           AND rowid < (SELECT rowid FROM tool_calls WHERE id = ?)
+           AND state IN ('denied', 'expired', 'cancelled', 'interrupted', 'skipped')`,
+      )
+      .get(entry.length, entry, id, id) !== null
+  );
 }

@@ -288,7 +288,9 @@ export type RejectReason =
   | ModelReason
   | "conv_too_long"
   | BudgetReason
-  | "budget_unreadable";
+  | "budget_unreadable"
+  /** The conversation has a turn running, or Pi work start() could not end yet (contract 8). */
+  | "busy";
 
 /** Why a turn ended as failed. */
 export type FailReason =

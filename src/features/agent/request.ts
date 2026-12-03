@@ -34,6 +34,7 @@ export const REASON_TEXT: Readonly<Record<ReasonCode, string>> = {
   budget_stopped: "本期花費已到停用門檻",
   daily_cap: "今日花費已到上限",
   turn_cap: "這個回合的花費已到上限",
+  busy: "這個對話還有進行中的工作，等它結束再送",
   budget_unreadable: "讀不到 wiki.db 的用量帳（它可能由較新的 tars 建立），請更新 tars",
   request_limit: "這個回合的模型請求次數已到上限",
   provider_spend_limit: "provider 端的花費上限已到",
@@ -95,12 +96,41 @@ export interface PrepareDeps {
   warn(message: string): void;
 }
 
+/** A Setup without the old adapter: Pi's models make the requests. */
+export type ModelSetup = Omit<Setup, "adapter">;
+
 /** Config, catalog and key read fresh, the model resolved, and its adapter built. */
 export async function prepareModel(
   deps: PrepareDeps,
   provider: Provider,
   modelId: string,
 ): Promise<Setup | Rejected> {
+  const r = await prepare(deps, provider, modelId);
+  if ("kind" in r) return r;
+  const { key, ...setup } = r;
+  return {
+    ...setup,
+    adapter: await deps.adapterFor(provider, key, deps.env, (w) => deps.warn(w)),
+  };
+}
+
+/** prepareModel's checks, with the key left in deps.secrets for Pi's models to read. */
+export async function prepareSetup(
+  deps: Omit<PrepareDeps, "adapterFor">,
+  provider: Provider,
+  modelId: string,
+): Promise<ModelSetup | Rejected> {
+  const r = await prepare(deps, provider, modelId);
+  if ("kind" in r) return r;
+  const { key: _key, ...setup } = r;
+  return setup;
+}
+
+async function prepare(
+  deps: Omit<PrepareDeps, "adapterFor">,
+  provider: Provider,
+  modelId: string,
+): Promise<(ModelSetup & { key: string }) | Rejected> {
   let config;
   try {
     const loaded = await loadConfig(deps.paths);
@@ -136,7 +166,7 @@ export async function prepareModel(
     cfg,
     limits: config.limits,
     model: r.model,
-    adapter: await deps.adapterFor(provider, key, deps.env, (w) => deps.warn(w)),
+    key,
     priceAgeDays: r.priceAgeDays,
     pricesWarn: r.warn === "prices_warn",
     autoSubcommands: config.chat.auto_subcommands,

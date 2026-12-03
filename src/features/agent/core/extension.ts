@@ -1,0 +1,346 @@
+// tars inside Pi: the four tools, the system sections, and the tool and compaction hooks.
+import type { Context } from "@earendil-works/chord/context";
+import {
+  CompactionTask,
+  defineExtension,
+  defineTool,
+  hook,
+  section,
+  ToolTask,
+  type CompactionHooks,
+  type HookApi,
+  type ToolExecutionApi,
+  type ToolExecutionResult,
+  type ToolHookCall,
+} from "@earendil-works/pi-durable";
+import type { Message } from "@earendil-works/pi-ai";
+import * as approvals from "../approvals.ts";
+import { estimateTokens, utf8Bytes } from "../bytes.ts";
+import { TOOL_SPECS } from "../prompt.ts";
+import { INTERRUPTED } from "../reconcile.ts";
+import { errorText } from "../request.ts";
+import * as store from "../store.ts";
+import { classify, REFUSAL_TEXT, toolText } from "../tars-tool.ts";
+import type { ToolOutcome } from "../tools.ts";
+import type { Refusal, SystemBlock, ToolCallEndState } from "../types.ts";
+import { uiShow } from "../ui-form.ts";
+import {
+  approvalGate,
+  CALL_MEMO,
+  classifyContext,
+  EXIT_MEMO,
+  freshHosts,
+  OUTCOME_MEMO,
+  placeCall,
+  TEXT,
+  type CallPlace,
+  type GateHost,
+  type LiveTurn,
+  type Outcome,
+} from "./gate.ts";
+
+export interface ExtensionHost extends GateHost {
+  /** The system blocks of the turn being prepared: buildSystem's, in its order (contract 11). */
+  system(): readonly SystemBlock[];
+}
+
+/** tars's own summary (compaction.ts); only used with summary: "tars". */
+export type Summarizer = (
+  messages: readonly Message[],
+  instructions: string | undefined,
+) => Promise<string>;
+
+export interface ExtensionOptions {
+  /** Contract 12: Pi's model summary, or tars's. */
+  readonly summary: "pi" | "tars";
+  readonly summarize?: Summarizer;
+}
+
+export const EXTENSION = "tars";
+const SECTION_KEYS = ["preamble", "soul", "memory"] as const;
+
+/** Contract 6's text for a call Pi could not finish, by what the tars row says. */
+const LOST = {
+  notRun: "程式中斷，這個動作沒有執行",
+  waiting: "等待核准時程式中斷，沒有執行",
+  approved: "核准後程式中斷，沒有執行",
+  done: (exit: number | undefined) =>
+    `這個動作已執行完畢（結束碼 ${exit ?? "不明"}），但結果在程式中斷時遺失，沒有自動重跑`,
+};
+const CUT_OFF = new Set(["interrupted", "aborted", "abandoned", "restart_limit"]);
+const ABORTED = new Set(["aborted", "abandoned"]);
+
+interface Details {
+  readonly truncated: boolean;
+  readonly exit?: number;
+  readonly refusal?: Refusal;
+}
+
+const result = (
+  text: string,
+  status: ToolCallEndState,
+  extra: { truncated?: boolean; exit?: number; refusal?: Refusal } = {},
+): ToolExecutionResult<Details & Record<string, never>> =>
+  ({
+    output: [{ type: "text", text }],
+    isError: status !== "done",
+    details: {
+      truncated: extra.truncated ?? false,
+      ...(extra.exit === undefined ? {} : { exit: extra.exit }),
+      ...(extra.refusal === undefined ? {} : { refusal: extra.refusal }),
+    },
+  }) as ToolExecutionResult<Details & Record<string, never>>;
+
+const fromOutcome = (o: ToolOutcome) =>
+  result(o.text, o.status, {
+    truncated: o.truncated,
+    ...(o.exit === undefined ? {} : { exit: o.exit }),
+  });
+
+export function createTarsExtension(host: ExtensionHost, opts: ExtensionOptions) {
+  const { deps } = host;
+  const { db } = deps;
+  const now = () => deps.now().getTime();
+  const liveOf = (api: { conversationId: unknown }) => host.liveTurn(Number(api.conversationId));
+  const placeOf = (api: Pick<ToolExecutionApi, "memo">, ctx: Context) =>
+    api.memo<{ key: string; step: number }>(CALL_MEMO, ctx) as Promise<CallPlace | undefined>;
+
+  const settle = (id: string, o: ToolOutcome | { status: ToolCallEndState }) => {
+    store.settleToolCall(db, id, o.status, now());
+    deps.log.log("tool", { state: o.status });
+  };
+
+  async function local(
+    name: "skill_load" | "file_read",
+    args: unknown,
+    api: ToolExecutionApi,
+    ctx: Context,
+  ) {
+    const t = liveOf(api);
+    const place = await placeOf(api, ctx);
+    if (t === undefined || place === undefined) return result(TEXT.noTurn, "failed");
+    const o = await deps.readLocal(name, args, {
+      paths: deps.paths,
+      skills: t.skills,
+      toolResultBytes: t.setup.limits.tool_result_bytes,
+    });
+    settle(place.key, o);
+    return fromOutcome(o);
+  }
+
+  async function runTars(args: { argv?: unknown }, api: ToolExecutionApi, ctx: Context) {
+    const t = liveOf(api);
+    const place = await placeOf(api, ctx);
+    if (t === undefined || place === undefined) return result(TEXT.noTurn, "failed");
+    const id = place.key;
+    const record = approvals.byToolCall(db, id);
+    const cctx = classifyContext(deps, t);
+    // The script, the --out target or, for a host: name, config.toml may have changed while the
+    // owner was deciding; this turn's [hosts] are fixed, so the last is checked on a fresh read.
+    const again = await classify(args.argv, {
+      ...cctx,
+      hosts: record === undefined ? cctx.hosts : await freshHosts(deps),
+    });
+    const same =
+      record === undefined
+        ? again.kind === "allow"
+        : again.kind === "approve" &&
+          JSON.stringify(again.canonicalArgv) === JSON.stringify(record.fields.argv) &&
+          JSON.stringify(again.fields.domains) === JSON.stringify(record.fields.domains);
+    if (!same || again.kind === "refuse") {
+      settle(id, { status: "refused" });
+      return result(`${REFUSAL_TEXT}\n原因：${TEXT.changed}`, "refused", { refusal: "changed" });
+    }
+    const listed =
+      again.kind === "approve" &&
+      approvals.listedBasis(again.fields, t.setup.autoSubcommands) !== undefined;
+    const key = store.toolCallKey(db, id)?.key;
+    const signal = ctx.abortSignal ?? new AbortController().signal;
+    await host.faults?.("execute");
+    store.setToolCallState(db, id, "running", { now: now() });
+    let ran;
+    try {
+      ran = await deps.runTars(again.canonicalArgv, again.timeoutMs, {
+        signal,
+        ...(key === undefined ? {} : { key }),
+        onSpawn: (pid, start) =>
+          store.setToolCallState(db, id, "running", { childPid: pid, childStart: start }),
+      });
+    } catch (err) {
+      settle(id, { status: "failed" });
+      return result(`無法啟動 tars：${errorText(err)}`, "failed");
+    }
+    await api.memo(EXIT_MEMO, ran.exit, ctx);
+    if (signal.aborted) {
+      settle(id, { status: "interrupted" });
+      return result(TEXT.interrupted, "interrupted");
+    }
+    // M5 D4: only a script that writes outside may have done its write before it stopped.
+    const writesOutside =
+      again.kind === "approve" && again.fields.effects === "external-write" && !listed;
+    const o = toolText(ran, writesOutside);
+    settle(id, o);
+    await host.faults?.("ran");
+    return fromOutcome(o);
+  }
+
+  const spec = (name: string) => {
+    const s = TOOL_SPECS.find((x) => x.name === name);
+    if (s === undefined) throw new Error(`no tool spec ${name}`);
+    return { name: s.name, description: s.description, parameters: s.inputSchema as object };
+  };
+  const tools = [
+    defineTool({
+      ...spec("skill_load"),
+      executionMode: "sequential",
+      replay: "safe",
+      execute: (args, api, ctx) => local("skill_load", args, api, ctx),
+    }),
+    defineTool({
+      ...spec("file_read"),
+      executionMode: "sequential",
+      replay: "safe",
+      execute: (args, api, ctx) => local("file_read", args, api, ctx),
+    }),
+    // Not replay-safe: a run cut off mid-way is never run again (invariant 4).
+    defineTool({
+      ...spec("tars"),
+      executionMode: "sequential",
+      execute: (args, api, ctx) => runTars(args as { argv?: unknown }, api, ctx),
+    }),
+    defineTool({
+      ...spec("ui_show"),
+      executionMode: "sequential",
+      execute: async (args, api, ctx) => {
+        const t = liveOf(api);
+        const place = await placeOf(api, ctx);
+        if (t === undefined || place === undefined) return result(TEXT.noTurn, "failed");
+        const o = uiShow(args, t.frontend.via);
+        settle(place.key, o);
+        return fromOutcome(o);
+      },
+    }),
+  ];
+
+  /** Contract 6's table: the tars row owns the state, Pi's text follows it. */
+  async function lost(
+    call: ToolHookCall,
+    codes: readonly string[],
+    api: HookApi,
+    ctx: Context,
+  ): Promise<{ text: string; status: ToolCallEndState }> {
+    await host.faults?.("lost");
+    const place =
+      (await api.memo<{ key: string; step: number }>(CALL_MEMO, ctx)) ??
+      (await placeCall(api, call.id, ctx));
+    const row = place === undefined ? undefined : store.toolCallRow(db, place.key);
+    const aborted = codes.some((c) => ABORTED.has(c));
+    const at = now();
+    if (row === undefined || place === undefined) return { text: LOST.notRun, status: "skipped" };
+    switch (row.state) {
+      case "received":
+        store.settleToolCallFrom(db, place.key, "received", "skipped", at);
+        return { text: LOST.notRun, status: "skipped" };
+      case "pending_approval": {
+        const state = aborted ? "cancelled" : "expired";
+        approvals.settleLost(db, place.key, state, aborted ? "abort" : "restart", at);
+        store.settleToolCallFrom(db, place.key, "pending_approval", state, at);
+        return { text: aborted ? TEXT.cancelled : LOST.waiting, status: state };
+      }
+      case "approved":
+        store.settleToolCallFrom(db, place.key, "approved", "skipped", at);
+        return { text: LOST.approved, status: "skipped" };
+      case "running":
+        store.settleToolCallFrom(db, place.key, "running", "interrupted", at);
+        return { text: INTERRUPTED, status: "interrupted" };
+      case "skipped":
+        return {
+          text:
+            approvals.byToolCall(db, place.key)?.state === "approved" ? LOST.approved : LOST.notRun,
+          status: "skipped",
+        };
+      case "expired":
+        return { text: LOST.waiting, status: "expired" };
+      case "cancelled":
+        return { text: TEXT.cancelled, status: "cancelled" };
+      case "interrupted":
+        return { text: INTERRUPTED, status: "interrupted" };
+      case "done":
+      case "failed":
+        return {
+          text: LOST.done(await api.memo<number>(EXIT_MEMO, ctx)),
+          status: row.state,
+        };
+      default:
+        return { text: LOST.notRun, status: row.state as ToolCallEndState };
+    }
+  }
+
+  const afterTool = async (
+    call: ToolHookCall,
+    r: ToolExecutionResult,
+    api: HookApi,
+    ctx: Context,
+  ): Promise<ToolExecutionResult | undefined> => {
+    const codes = (r.diagnostics ?? []).map((d) => d.code ?? "");
+    if (codes.some((c) => CUT_OFF.has(c))) {
+      const l = await lost(call, codes, api, ctx);
+      return { ...r, output: [{ type: "text", text: l.text }], details: { truncated: false } };
+    }
+    if (codes.includes("blocked")) {
+      const o = await api.memo<Outcome>(OUTCOME_MEMO, ctx);
+      if (o === undefined) return undefined;
+      return {
+        ...r,
+        output: [{ type: "text", text: o.text }],
+        details: { truncated: false, ...(o.refusal === undefined ? {} : { refusal: o.refusal }) },
+      };
+    }
+    return undefined;
+  };
+
+  /**
+   * Contract 12: the turn and Pi's task are bound before Pi writes the summary. Never throws: Pi
+   * would take a throw as no decision and summarize anyway, for no turn.
+   */
+  const beforeCompact: CompactionHooks["beforeCompact"] = async (compaction, api) => {
+    try {
+      const replaced = compaction.entries.length;
+      const replacedTokens = estimateTokens(utf8Bytes(JSON.stringify(compaction.messages)));
+      const bound = store.bindCompaction(db, Number(api.conversationId), Number(api.taskId), {
+        replacedCount: replaced,
+        replacedTokens,
+      });
+      if (!bound) {
+        deps.log.log("compaction_unattributed", { piConv: Number(api.conversationId) });
+        return { kind: "decline" };
+      }
+      await host.faults?.("bound");
+      if (opts.summary === "pi" || opts.summarize === undefined) return undefined;
+      return {
+        kind: "summary",
+        summary: await opts.summarize(compaction.messages, compaction.instructions),
+      };
+    } catch (err) {
+      deps.log.log("compaction_unattributed", {
+        errorName: err instanceof Error ? err.name : "unknown",
+      });
+      return { kind: "decline" };
+    }
+  };
+
+  return defineExtension({
+    name: EXTENSION,
+    tools,
+    // Nothing that changes per turn: the same files give the same bytes (invariant 9).
+    sections: SECTION_KEYS.map((key, i) =>
+      section(key, () => host.system()[i]?.text, { tag: false }),
+    ),
+    hooks: [
+      hook(ToolTask, { beforeTool: approvalGate(host), afterTool }),
+      hook(CompactionTask, { beforeCompact }),
+    ],
+  });
+}
+
+export type { LiveTurn };

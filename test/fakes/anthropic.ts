@@ -12,7 +12,8 @@ export type FakeBlock =
       readonly name: string;
       readonly input: unknown;
     }
-  | { readonly type: "thinking"; readonly thinking: string; readonly signature: string };
+  /** Without a signature the fake signs it (signatureFor) and checks it when it comes back. */
+  | { readonly type: "thinking"; readonly thinking: string; readonly signature?: string };
 
 export interface FakeUsage {
   readonly input?: number;
@@ -104,8 +105,48 @@ function usageJson(u: FakeUsage = {}) {
   };
 }
 
+const SIGNED = "fake-sig:";
+
+/**
+ * What the real API binds a thinking block to besides the messages before it: the model, the
+ * system and the tools. A block sent back under other ones is refused, as the API does.
+ */
+export function signatureFor(body: Record<string, unknown>): string {
+  const system = body.system;
+  const systemText =
+    typeof system === "string"
+      ? system
+      : Array.isArray(system)
+        ? system.map((b) => String((b as { text?: unknown }).text ?? "")).join("")
+        : "";
+  const tools = (
+    (body.tools as
+      | { name?: unknown; description?: unknown; input_schema?: unknown }[]
+      | undefined) ?? []
+  ).map((t) => ({ name: t.name, description: t.description, input_schema: t.input_schema }));
+  const hash = new Bun.CryptoHasher("sha256")
+    .update(String(body.model) + systemText + JSON.stringify(tools))
+    .digest("hex");
+  return `${SIGNED}${hash}`;
+}
+
+/** A thinking block signed by this fake under another model, system or tools. */
+function badSignature(body: Record<string, unknown>): boolean {
+  const want = signatureFor(body);
+  const messages = (body.messages as { role?: string; content?: unknown }[] | undefined) ?? [];
+  return messages.some(
+    (m) =>
+      m.role === "assistant" &&
+      Array.isArray(m.content) &&
+      m.content.some((b: { type?: string; signature?: string }) => {
+        const sig = b.type === "thinking" ? b.signature : undefined;
+        return sig !== undefined && sig.startsWith(SIGNED) && sig !== want;
+      }),
+  );
+}
+
 /** The SSE events for each block, in order. */
-function blockEvents(blocks: readonly FakeBlock[]): Uint8Array[] {
+function blockEvents(blocks: readonly FakeBlock[], signature = ""): Uint8Array[] {
   return blocks.flatMap((block, index) => {
     if (block.type === "text")
       return [
@@ -144,7 +185,7 @@ function blockEvents(blocks: readonly FakeBlock[]): Uint8Array[] {
         sse("content_block_delta", {
           type: "content_block_delta",
           index,
-          delta: { type: "signature_delta", signature: block.signature },
+          delta: { type: "signature_delta", signature: block.signature ?? signature },
         }),
         sse("content_block_stop", { type: "content_block_stop", index }),
       ];
@@ -181,7 +222,12 @@ function messageStart(model: string, u?: FakeUsage) {
   });
 }
 
-function streamReply(reply: FakeReply, model: string, signal: AbortSignal): Response {
+function streamReply(
+  reply: FakeReply,
+  model: string,
+  signal: AbortSignal,
+  signature: string,
+): Response {
   if (reply.kind === "http_error") {
     const error = {
       type: reply.type,
@@ -208,7 +254,7 @@ function streamReply(reply: FakeReply, model: string, signal: AbortSignal): Resp
       }
       send([
         messageStart(model, reply.kind === "message" ? reply.usage : undefined),
-        ...blockEvents(reply.blocks),
+        ...blockEvents(reply.blocks, signature),
       ]);
       if (reply.kind === "stream_error") {
         send([sse("error", { type: "error", error: { type: reply.type, message: reply.type } })]);
@@ -314,13 +360,24 @@ export function startFakeAnthropic(): FakeAnthropic {
         return modelsPage(fake.models, url);
       if (req.method !== "POST" || url.pathname !== "/v1/messages")
         return new Response("not found", { status: 404 });
+      if (badSignature(body))
+        return Response.json(
+          {
+            type: "error",
+            error: {
+              type: "invalid_request_error",
+              message: "Invalid signature in thinking block",
+            },
+          },
+          { status: 400 },
+        );
       const reply = queue.shift() ?? fake.handler?.(body);
       if (reply === undefined)
         return Response.json(
           { type: "error", error: { type: "api_error", message: "fake: no reply queued" } },
           { status: 500 },
         );
-      return streamReply(reply, String(body.model), req.signal);
+      return streamReply(reply, String(body.model), req.signal, signatureFor(body));
     },
   });
   return Object.assign(fake, { url: `http://127.0.0.1:${server.port}` });

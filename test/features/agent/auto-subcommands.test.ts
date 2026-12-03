@@ -319,7 +319,10 @@ describe("only config.toml gives the list", () => {
   });
 
   test("autoSubcommands is set only from that config, and used only by the approval step", () => {
+    // The Pi engine's approval step is its gate and the tars tool's execute (core/).
     expect(naming("autoSubcommands")).toEqual([
+      "src/features/agent/core/extension.ts",
+      "src/features/agent/core/gate.ts",
       "src/features/agent/engine.ts",
       "src/features/agent/request.ts",
     ]);
