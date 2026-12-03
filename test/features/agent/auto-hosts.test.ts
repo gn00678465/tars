@@ -7,7 +7,7 @@ import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import * as approvals from "../../../src/features/agent/approvals.ts";
 import { CONFIG_TEMPLATE } from "../../../src/features/agent/config.ts";
-import type { TurnOutcome } from "../../../src/features/agent/engine.ts";
+import type { TurnOutcome } from "../../../src/features/agent/core/engine.ts";
 import { readItems } from "../../../src/features/agent/store.ts";
 import { tarsCall, text } from "../../fakes/anthropic.ts";
 import { TEST_NOW, tempHome } from "../../helpers.ts";

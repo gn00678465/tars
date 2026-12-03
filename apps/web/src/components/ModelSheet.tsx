@@ -28,22 +28,14 @@ export interface ModelRef {
 const same = (a: ModelRef | undefined, b: ModelRef | undefined) =>
   a !== undefined && b !== undefined && a.provider === b.provider && a.id === b.id;
 
-/** The local end's carryoverMaxBytes: 40% of the new model's effective window. */
-const CARRY_SHARE = 0.4;
-
-/**
- * What continuing costs, said before it is chosen. The page cannot measure this conversation's
- * text, so the figure is the upper bound the window allows.
- */
-const carryNote = (window: number) =>
-  `會帶入這個對話的文字，最多約為新模型視窗的 40%（約 ${Math.round(window * CARRY_SHARE).toLocaleString("en-US")} tokens，上限估計）。新對話第一則請求以全價計費，之後才吃得到快取；工具輸出不會帶入。`;
+const COST = "新對話第一則請求以全價計費，之後才吃得到快取。";
 
 export const windowText = (w: number) =>
   w >= 1_000_000 ? `${(w / 1_000_000).toLocaleString("en-US")}M` : `${Math.round(w / 1000)}K`;
 
 /**
  * The prototype's model sheet (ui_spec 5.x): a new conversation's model, or another model to
- * continue this conversation in (`from`). A model the local end cannot use is shown, not
+ * fork this conversation into (`from`). A model the local end cannot use is shown, not
  * choosable, with the reason.
  */
 export function ModelSheet(props: {
@@ -76,7 +68,6 @@ export function ModelSheet(props: {
     // makes the local end answer bad_message when the owner confirms the model already picked.
     return pick === undefined ? undefined : { provider: pick.provider, id: pick.id };
   });
-  const chosen = props.models.find((m) => same(m, choice));
   const providers = [...new Set(props.models.map((m) => m.provider))];
   const fork = props.from !== undefined;
   return (
@@ -162,11 +153,11 @@ export function ModelSheet(props: {
       menus === undefined ? null : (
         <menus.default effort={props.effort.control} title={`推理強度（${props.effort.label}）`} />
       )}
-      {fork && chosen?.window !== undefined ? (
+      {fork ? (
         <div className="task-notice warn">
           <div className="task-notice-body">
-            <div className="task-notice-title">接續的成本</div>
-            <div className="task-notice-desc">{carryNote(chosen.window)}</div>
+            <div className="task-notice-title">從這個對話最後一則完整的回覆分叉</div>
+            <div className="task-notice-desc">之前的內容照原樣帶過去。{COST}</div>
           </div>
         </div>
       ) : null}
@@ -174,44 +165,18 @@ export function ModelSheet(props: {
   );
 }
 
-const SCOPES = [undefined, 10, 3, 1] as const;
-
 /**
- * Above the composer while the next message will continue a conversation in another model: what
- * it costs, how much it carries (keepLast; the summary only with all of it), and a way back.
+ * Above the composer while the next message will fork a conversation into another model: what it
+ * costs, and a way back.
  */
-export function ContinueBanner(props: {
-  title: string;
-  label: string;
-  window: number | undefined;
-  keepLast: number | undefined;
-  onKeepLast: (n: number | undefined) => void;
-  onCancel: () => void;
-}) {
+export function ForkBanner(props: { title: string; label: string; onCancel: () => void }) {
   return (
     <div className="task-notice active" role="status">
       <div className="task-notice-body">
         <div className="task-notice-title">
-          下一則訊息會用 {props.label} 開新對話，接續「{props.title}」
+          下一則訊息會用 {props.label} 開新對話，從「{props.title}」分叉
         </div>
-        {props.window === undefined ? null : (
-          <div className="task-notice-desc">{carryNote(props.window)}</div>
-        )}
-        <div className="btn-chip-row" role="group" aria-label="帶入範圍">
-          {SCOPES.map((n) => (
-            <button
-              key={n ?? "all"}
-              className={
-                n === props.keepLast ? "sg-btn sg-btn-sm sg-btn-primary" : "sg-btn sg-btn-sm"
-              }
-              type="button"
-              aria-pressed={n === props.keepLast}
-              onClick={() => props.onKeepLast(n)}
-            >
-              {n === undefined ? "全部（含摘要）" : `最後 ${n} 回合`}
-            </button>
-          ))}
-        </div>
+        <div className="task-notice-desc">{COST}</div>
       </div>
       <button className="sg-btn sg-btn-sm" type="button" onClick={props.onCancel}>
         取消

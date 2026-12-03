@@ -4,7 +4,7 @@ import { shortId } from "../agent/store.ts";
 import type { ApprovalRecord } from "../agent/types.ts";
 import type { Timers } from "./access.ts";
 
-/** A notification's child is killed after this; askApproval and a turn wait at most this long. */
+/** A notification's child is killed after this; a decision and a turn wait at most this long. */
 export const NOTIFY_TIMEOUT_MS = 15_000;
 const BATCH_MS = 60_000;
 const REPLACED_EVERY_MS = 60 * 60 * 1000;

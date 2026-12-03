@@ -3,7 +3,7 @@ import { BACKGROUND_CONTEXT as BG } from "@earendil-works/chord/context";
 import type { Database } from "bun:sqlite";
 import { afterEach, describe, expect, test } from "bun:test";
 import * as approvals from "../../../src/features/agent/approvals.ts";
-import type { CoreFrontend } from "../../../src/features/agent/core/deps.ts";
+import type { Frontend } from "../../../src/features/agent/frontend.ts";
 import {
   ApprovalWake,
   createApprovalBus,
@@ -244,7 +244,7 @@ describe("T11 an approval nobody answers", () => {
 
 interface Bench {
   readonly db: Database;
-  readonly frontend: CoreFrontend & { events: FrontendEvent[]; shows: number[]; pushes: number[] };
+  readonly frontend: Frontend & { events: FrontendEvent[]; shows: number[]; pushes: number[] };
   show: () => Promise<void>;
   push: () => Promise<void>;
   readonly bus: ReturnType<typeof createApprovalBus>;

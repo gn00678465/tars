@@ -18,8 +18,7 @@ import {
   readLockInfo,
 } from "../../../src/features/agent/db.ts";
 import { spent } from "../../../src/features/agent/ledger.ts";
-import { appendItems } from "../../../src/features/agent/store.ts";
-import { agentDb, isolatedPaths, NOW, PROVIDER, seedTurn } from "./db-fixture.ts";
+import { agentDb, insertItems, isolatedPaths, NOW, PROVIDER, seedTurn } from "./db-fixture.ts";
 
 async function refusal(promise: Promise<unknown>): Promise<TarsError> {
   try {
@@ -416,7 +415,7 @@ describe("openDb", () => {
     v5.run("INSERT OR REPLACE INTO meta (key, value) VALUES ('schema_version', '5')");
     for (const text of ["一", "二", "三"]) {
       const t = seedTurn(v5, { text });
-      appendItems(v5, t.convId, t.turnId, [{ kind: "user", step: 0, body: { text } }], 1);
+      insertItems(v5, t.convId, t.turnId, [{ kind: "user", step: 0, body: { text } }], 1);
     }
     return { paths, v5 };
   }

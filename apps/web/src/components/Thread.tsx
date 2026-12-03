@@ -192,9 +192,6 @@ function ToolStep({ call, result }: { call: ToolCall; result: ToolResult | undef
 /** What is drawn right after an item: the approval cards that belong to it. */
 export type After = (seq: number) => ReactNode;
 
-/** A conversation a new one continues: its title and its model's label, when it is listed. */
-export type Origin = (conv: string) => { title: string; model: string } | undefined;
-
 /** The forms in the thread: what the page can do with them, and those already sent. */
 interface Forms {
   readonly hooks: FormHooks | undefined;
@@ -205,13 +202,11 @@ function Rest({
   items,
   after,
   provider,
-  origin,
   forms,
 }: {
   items: readonly WireItem[];
   after: After;
   provider: string | undefined;
-  origin: Origin | undefined;
   forms: Forms;
 }) {
   const results = new Map(
@@ -224,7 +219,6 @@ function Rest({
         reply={item.kind === "assistant" ? replyId(items, item.turn, item.seq) : undefined}
         result={item.kind === "tool_call" ? results.get(item.callId) : undefined}
         provider={provider}
-        origin={origin}
         forms={forms}
       />
       {after(item.seq)}
@@ -245,33 +239,18 @@ function One({
   reply,
   result,
   provider,
-  origin,
   forms,
 }: {
   item: WireItem;
   reply: string | undefined;
   result: ToolResult | undefined;
   provider: string | undefined;
-  origin: Origin | undefined;
   forms: Forms;
 }) {
   switch (item.kind) {
     case "user":
     case "tool_result":
       return null;
-    case "carried": {
-      // As the prototype (9-01); one past the list's 500 is named by its id.
-      const from = origin?.(item.from);
-      return (
-        <Marker key={item.seq} className="fork-banner">
-          <span>
-            接續自{from === undefined ? `對話 ${shortId(item.from)}` : `「${from.title}」`}
-            （只帶入渲染後文字，不含工具執行紀錄）
-          </span>
-          {from === undefined ? null : <span className="sg-tag">原模型 {from.model}</span>}
-        </Marker>
-      );
-    }
     case "assistant":
       return (
         <div key={item.seq} className="msg-assistant-text">
@@ -602,7 +581,6 @@ export function Thread(props: {
   welcome?: boolean;
   /** Opens the effort control; absent when the page offers none. */
   onEffort?: () => void;
-  origin?: Origin;
   /** What a form in the thread can do; absent where forms cannot be sent. */
   forms?: FormHooks;
 }) {
@@ -686,13 +664,7 @@ export function Thread(props: {
               <Message>
                 <MessageContent className="msg-assistant">
                   {g.user === undefined ? null : props.after(g.user.seq)}
-                  <Rest
-                    items={g.rest}
-                    after={props.after}
-                    provider={provider}
-                    origin={props.origin}
-                    forms={forms}
-                  />
+                  <Rest items={g.rest} after={props.after} provider={provider} forms={forms} />
                   {i === all.length - 1 ? streaming : null}
                 </MessageContent>
               </Message>

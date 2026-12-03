@@ -167,18 +167,6 @@ describe("state: a conversation", () => {
     expect(s.running?.text).toBe("到這");
   });
 
-  test("a carried item is kept as a marker", () => {
-    const s = run([
-      ...open,
-      server(
-        "item",
-        { item: { seq: 1, turn: TURN, kind: "carried", from: "conv-earlier" } },
-        { conv: CONV },
-      ),
-    ]);
-    expect(s.items).toEqual([{ seq: 1, turn: TURN, kind: "carried", from: "conv-earlier" }]);
-  });
-
   test("a new conversation is followed once our turn starts; a rejected one says why", () => {
     const s = run([
       ...open,
@@ -424,6 +412,19 @@ describe("state: approvals", () => {
     ]);
     expect(late.cards[0]?.error).toBe("本機端已收到先前的決定，結果以本機為準；請重新整理確認");
     expect(late.cards[0]?.deciding).toBeUndefined();
+  });
+
+  test("ran out on a restart: expired, and marked as the restart's", () => {
+    const s = run([
+      ...open,
+      server("approval.request", { approval }),
+      server("approval.resolved", {
+        approvalId: approval.approvalId,
+        state: "expired",
+        via: "restart",
+      }),
+    ]);
+    expect(s.cards[0]?.resolved).toEqual({ state: "expired", here: false, restart: true });
   });
 
   test("B1, B2: the local end says when and which device; a late decision shows what won", () => {

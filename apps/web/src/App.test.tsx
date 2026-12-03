@@ -1280,7 +1280,7 @@ describe("another model: chosen for a new conversation, or continuing one", () =
       provider: "anthropic",
       model: "model-b",
       updatedAt: 1,
-      parentId: "conv-1",
+      forkOf: "conv-1",
     },
   ];
   async function ready(models: boolean) {
@@ -1420,10 +1420,10 @@ describe("another model: chosen for a new conversation, or continuing one", () =
       [...root.querySelectorAll(".conv-item .conv-meta span:first-child")].map(
         (e) => e.textContent,
       ),
-    ).toEqual(["Model A", "Model B", "接續自「甲」"]);
+    ).toEqual(["Model A", "Model B", "分叉自「甲」"]);
     const header = () => root.querySelector(".conv-header-bar") as HTMLElement;
     const fork = () => button(header(), "以另一個模型接續");
-    // A new conversation: its model, and nothing to carry yet (9-06).
+    // A new conversation: its model, and nothing to fork yet (9-06).
     expect(header().querySelector(".conv-header-model")?.textContent).toBe("Model A");
     expect(header().querySelector(".sg-tag")?.textContent).toBe("Anthropic");
     expect([fork().disabled, fork().title]).toEqual([true, "對話還沒有訊息，直接在輸入框換模型"]);
@@ -1434,7 +1434,7 @@ describe("another model: chosen for a new conversation, or continuing one", () =
     unmount();
   });
 
-  test("continuing: the cost said first, then a new conversation that carries this one", async () => {
+  test("forking: where it starts and the cost said first, then a new conversation forked from this one", async () => {
     const { h, root, send, submitted, unmount } = await ready(true);
     await act(async () => (root.querySelector(".conv-item") as HTMLButtonElement).click());
     expect(button(root, "以另一個模型接續").getAttribute("aria-expanded")).toBe("false");
@@ -1444,17 +1444,15 @@ describe("another model: chosen for a new conversation, or continuing one", () =
     expect(sheet.textContent).toContain("來源對話：甲（原模型 Model A）");
     const a = [...sheet.querySelectorAll<HTMLButtonElement>(".model-option")][0];
     expect([a?.disabled, a?.textContent?.includes("目前")]).toEqual([true, true]);
-    // Model B, the first one usable, is chosen: 40% of its 100K window.
-    expect(sheet.textContent).toContain("約 40,000 tokens，上限估計");
-    expect(sheet.textContent).toContain("工具輸出不會帶入");
+    expect(sheet.textContent).toContain("從這個對話最後一則完整的回覆分叉");
+    expect(sheet.textContent).toContain("之前的內容照原樣帶過去");
     await act(async () => button(sheet, "建立接續對話").click());
     expect(root.querySelector(".empty-state")).not.toBeNull();
     const banner = root.querySelector(".composer-wrap .task-notice.active") as HTMLElement;
-    expect(banner.textContent).toContain("下一則訊息會用 Model B 開新對話，接續「甲」");
+    expect(banner.textContent).toContain("下一則訊息會用 Model B 開新對話，從「甲」分叉");
     expect(banner.textContent).toContain("新對話第一則請求以全價計費");
-    await act(async () => button(banner, "最後 3 回合").click());
     await send("繼續");
-    expect(submitted()?.p).toMatchObject({ from: "conv-1", keepLast: 3 });
+    expect(submitted()?.p.fork).toStrictEqual({ conv: "conv-1" });
     // Exactly the ref, not the sheet's whole model: toMatchObject let a label and a window through,
     // and the local end refused the message as bad_message.
     expect(submitted()?.p.model).toStrictEqual({ provider: "anthropic", id: "model-b" });
@@ -1462,11 +1460,13 @@ describe("another model: chosen for a new conversation, or continuing one", () =
     expect(submitted()?.conv).toBeUndefined();
     const requestId = String(submitted()?.p.requestId);
     await act(async () =>
-      h.last().receive(server("turn", { requestId, state: "rejected", reason: "carry_over_stop" })),
+      h
+        .last()
+        .receive(server("turn", { requestId, state: "rejected", reason: "fork_point_invalid" })),
     );
     // Refused: still here, with the choice, and what to do next.
     expect(root.querySelector("[role=alert]:not(.sr-only)")?.textContent).toContain(
-      "把帶入範圍改成更少的回合",
+      "這個對話還沒有可以分叉的完整回覆",
     );
     expect(root.querySelector(".composer-wrap .task-notice.active")).not.toBeNull();
     await act(async () => button(root, "取消").click());
@@ -1501,11 +1501,11 @@ describe("another model: chosen for a new conversation, or continuing one", () =
     }
   });
 
-  test("the list says which conversation one continues", async () => {
+  test("the list says which conversation one was forked from", async () => {
     const { root, unmount } = await ready(true);
     const rows = [...root.querySelectorAll(".conv-item")].map((e) => e.textContent ?? "");
-    expect(rows[1]).toContain("接續自「甲」");
-    expect(rows[0]).not.toContain("接續自");
+    expect(rows[1]).toContain("分叉自「甲」");
+    expect(rows[0]).not.toContain("分叉自");
     unmount();
   });
 });
@@ -1943,7 +1943,7 @@ describe("effort: the level beside the model, its menu, and what the message car
     await act(async () => button(sheet, "建立接續對話").click());
     expect(said()).toBe("模型 Model B，推理強度 中（這個模型不支援推理 高，改用 中）");
     await send("繼續");
-    expect(submitted()?.p).toMatchObject({ from: "conv-1", effort: "medium" });
+    expect(submitted()?.p).toMatchObject({ fork: { conv: "conv-1" }, effort: "medium" });
     unmount();
   });
 

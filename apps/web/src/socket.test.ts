@@ -234,9 +234,9 @@ describe("Socket: heartbeat and resend", () => {
     expect(h.events.find((e) => e.type === "submit_result")).toMatchObject({ requestId, ok: true });
   });
 
-  test("a continuation is resent as itself: the model, the conversation it continues, keepLast", async () => {
+  test("a fork is resent as itself: the model and the conversation it forks", async () => {
     const h = await opened();
-    const start = { model: { provider: "gemini", id: "g" }, from: "conv-1", keepLast: 3 };
+    const start = { model: { provider: "gemini", id: "g" }, fork: { conv: "conv-1" } };
     h.socket.submit("繼續", undefined, start);
     await h.advance(10_000);
     const subs = h

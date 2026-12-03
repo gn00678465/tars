@@ -44,6 +44,8 @@ export interface Card {
     readonly at?: number;
     /** Which connection decided, when the local end knows; absent for an expiry or a cancel. */
     readonly source?: "this" | "other_device";
+    /** Expired because the local end started again while it waited, not after its 10 minutes. */
+    readonly restart?: true;
   };
   readonly error?: string;
   /** Which decision this was among those this page saw, 1 first: the newest ones are kept. */
@@ -553,6 +555,7 @@ function message(s: State, m: ServerMessage, at: number): State {
                         : m.p.source === "this",
                     ...(m.p.at === undefined ? {} : { at: m.p.at }),
                     ...(m.p.source === undefined ? {} : { source: m.p.source }),
+                    ...(m.p.via === "restart" ? { restart: true as const } : {}),
                   },
                   decidedOrder: order,
                 },

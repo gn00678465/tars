@@ -56,19 +56,21 @@ export function assertArchiveUsage(o: ArchiveOptions): void {
     throw new TarsError("--yes 與 --dry-run 不能一起用：一個執行，一個只預覽", EXIT.usage);
 }
 
-/** The listing's lines: id, title, model, effort, updated, continued-from; and when archived. */
+/** The listing's lines: id, title, model, effort, updated, forked-from; and when archived. */
 function listLines(db: Database | undefined, archived: boolean): string[] {
-  return (db === undefined ? [] : store.listConversations(db, { archived })).map((c) =>
-    [
+  return (db === undefined ? [] : store.listConversations(db, { archived })).map((c) => {
+    // Conversations from before contract 10 name their source in parent_id.
+    const from = c.fork?.of ?? c.parentId;
+    return [
       c.id,
       c.title,
       `${c.provider}/${c.model}`,
       c.effort,
       new Date(c.updatedAt).toISOString(),
-      c.parentId === undefined ? "" : store.shortId(c.parentId),
+      from === undefined ? "" : store.shortId(from),
       ...(archived ? [new Date(c.archivedAt as number).toISOString()] : []),
-    ].join("\t"),
-  );
+    ].join("\t");
+  });
 }
 
 /** The single writer lock; held by tars serve, the refusal says what to do. */

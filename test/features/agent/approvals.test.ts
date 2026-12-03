@@ -8,9 +8,9 @@ import {
   decide,
   expire,
 } from "../../../src/features/agent/approvals.ts";
-import { newId, recordToolCalls } from "../../../src/features/agent/store.ts";
+import { newId } from "../../../src/features/agent/store.ts";
 import type { ScriptFields } from "../../../src/features/agent/tars-tool.ts";
-import { agentDb, NOW, seedTurn } from "./db-fixture.ts";
+import { agentDb, insertToolCalls, NOW, seedTurn } from "./db-fixture.ts";
 
 const FIELDS: ScriptFields = {
   action: "run_script",
@@ -38,7 +38,7 @@ async function pending(timeoutS = 600) {
   const { db } = await agentDb();
   const { convId, turnId } = seedTurn(db);
   const toolCallId = newId();
-  recordToolCalls(db, [
+  insertToolCalls(db, [
     { id: toolCallId, turnId, convId, step: 1, providerCallId: "tu_1", name: "tars", input: {} },
   ]);
   const record = create(db, { toolCallId, convId, fields: FIELDS, now: T0, timeoutS });
@@ -84,7 +84,7 @@ describe("create", () => {
     const { db } = await agentDb();
     const { convId, turnId } = seedTurn(db);
     const toolCallId = newId();
-    recordToolCalls(db, [
+    insertToolCalls(db, [
       { id: toolCallId, turnId, convId, step: 1, providerCallId: "tu_1", name: "tars", input: {} },
     ]);
     db.run(

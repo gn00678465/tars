@@ -40,13 +40,12 @@ export interface SocketDeps {
 }
 
 /**
- * turn.submit's options: a new conversation's model and the conversation it continues, and the
+ * turn.submit's options: a new conversation's model and the conversation it forks, and the
  * effort level from this turn on.
  */
 export interface Start {
   readonly model?: { readonly provider: string; readonly id: string };
-  readonly from?: string;
-  readonly keepLast?: number;
+  readonly fork?: { readonly conv: string };
   readonly effort?: string;
 }
 

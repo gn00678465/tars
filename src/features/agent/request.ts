@@ -67,15 +67,10 @@ export interface Setup {
   readonly hosts: Hosts;
 }
 
-/** Why a continuation's text could not be carried; reason is conv_too_long with each. */
-export type CarryFailure = "summary_too_long" | "turn_too_long" | "over_stop";
-
 export interface Rejected {
   readonly kind: "rejected";
   readonly reason: RejectReason;
   readonly message: string;
-  /** conv_too_long from carrying: which next step helps, for a page that gets only codes. */
-  readonly carry?: CarryFailure;
   /** The figures behind reason: a provider, amounts, limits. */
   readonly data?: ReasonData;
 }
@@ -298,7 +293,7 @@ export function settleEnd(
   db: Database,
   usageId: number,
   got: Consumed,
-  opts: { readonly turnKind: TurnKind | "sync"; readonly prefixKey: string },
+  opts: { readonly turnKind: TurnKind | "sync" },
 ): { readonly usage?: Usage } {
   const end = got.end as NonNullable<Consumed["end"]>;
   if (end.usage === undefined) {
@@ -312,7 +307,6 @@ export function settleEnd(
     usage: end.usage,
     ...(end.costUsd === undefined ? {} : { costUsd: end.costUsd }),
     turnKind: opts.turnKind,
-    prefixKey: opts.prefixKey,
   });
   return { usage: end.usage };
 }

@@ -8,7 +8,7 @@ import { join } from "node:path";
 import * as approvals from "../../../src/features/agent/approvals.ts";
 import { adjust } from "../../../src/features/agent/ledger.ts";
 import { CONFIG_TEMPLATE, parseConfig } from "../../../src/features/agent/config.ts";
-import type { TurnOutcome } from "../../../src/features/agent/engine.ts";
+import type { TurnOutcome } from "../../../src/features/agent/core/engine.ts";
 import { readItems } from "../../../src/features/agent/store.ts";
 import { wireLookup } from "../../../src/features/serve/wire.ts";
 import { tarsCall, text } from "../../fakes/anthropic.ts";
@@ -173,7 +173,7 @@ describe("Auto runs the owner's listed read-only subcommands (config.toml)", () 
     const h = await harness();
     auto(h);
     adjust(h.db, "anthropic", 94.5, undefined, h.clock.now());
-    h.clock.advance(1);
+    h.clock.set(h.clock.now().getTime() + 1);
     h.fake.reply({
       kind: "message",
       usage: { output: 40000 },
@@ -323,7 +323,6 @@ describe("only config.toml gives the list", () => {
     expect(naming("autoSubcommands")).toEqual([
       "src/features/agent/core/extension.ts",
       "src/features/agent/core/gate.ts",
-      "src/features/agent/engine.ts",
       "src/features/agent/request.ts",
     ]);
   });

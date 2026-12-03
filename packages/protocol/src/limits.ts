@@ -31,8 +31,6 @@ export const MODELS = 200;
 /** A model's effort levels in models.result, and one level's name. */
 export const EFFORT_LEVELS = 8;
 export const EFFORT_NAME = 16;
-/** turn.submit's keepLast: the turns a continuation carries at most. */
-export const KEEP_LAST = 1_000;
 
 /**
  * The knowledge base (wiki.*). The page's own rules live in the local end's wiki/page.ts

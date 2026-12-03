@@ -4,12 +4,10 @@ import type { Env, TarsPaths } from "../../../core/paths.ts";
 import type { Provider, SecretStore } from "../../../core/secrets.ts";
 import type { WikiSpend } from "../../wiki/db.ts";
 import type { ProviderConfig } from "../config.ts";
-import type { FrontendEvent } from "../frontend.ts";
 import type { Log } from "../log.ts";
 import type { TarsDb } from "../store.ts";
 import type { SandboxResult } from "../../../core/spawn.ts";
 import type { ReadToolContext, ToolOutcome } from "../tools.ts";
-import type { ApprovalRecord } from "../types.ts";
 
 /** Cancels a timer set with CoreDeps.setTimer. */
 export type CancelTimer = () => void;
@@ -18,7 +16,7 @@ export interface RunTarsOptions {
   readonly signal: AbortSignal;
   /** TARS_IDEMPOTENCY_KEY for a script run. */
   readonly key?: string;
-  onSpawn?(pid: number, start: string): void;
+  onSpawn?(pid: number, start: string | null): void;
 }
 
 export interface CoreDeps {
@@ -50,18 +48,4 @@ export interface CoreDeps {
   now(): Date;
   /** Timers for Pi and the engine; a test gives fake ones. */
   setTimer(ms: number, fire: () => void): CancelTimer;
-}
-
-/**
- * Contract 2's Frontend while the old engine still uses frontend.ts: the card is only shown,
- * and every answer comes back through engine.decide.
- */
-export interface CoreFrontend {
-  /** Where this frontend's answers come from; decide records it as decided_via. */
-  readonly via: "tty" | "remote";
-  emit(event: FrontendEvent): void;
-  /** Shows the card; rejects when it could not be shown. */
-  showApproval(record: ApprovalRecord): Promise<void>;
-  /** The page's push notification of the card; absent where there is none. */
-  push?(record: ApprovalRecord): Promise<void>;
 }

@@ -25,8 +25,11 @@ import {
 import { ProviderError, type ProviderErrorKind } from "../provider.ts";
 import { failureOf, retryWait, type ModelSetup } from "../request.ts";
 import * as store from "../store.ts";
-import type { FailReason, TurnKind } from "../types.ts";
-import type { CoreDeps, CoreFrontend } from "./deps.ts";
+import { isToolName, type FailReason, type TurnKind, type Usage } from "../types.ts";
+import { SIGNATURE_LIMIT } from "../openai-compat.ts";
+import type { Frontend } from "../frontend.ts";
+import { compatTap, withSignatures } from "./compat-tap.ts";
+import type { CoreDeps } from "./deps.ts";
 
 /** The tars turn a request belongs to, as the engine holds it while the turn runs. */
 export interface GuardTurn {
@@ -34,17 +37,19 @@ export interface GuardTurn {
   readonly convId: string;
   readonly kind: TurnKind;
   readonly setup: ModelSetup;
-  readonly frontend: CoreFrontend;
+  readonly frontend: Frontend;
   /** The key this turn's thinking is made under (contract 11); "" for a compaction turn. */
   readonly thinkingKey: string;
+  /** The conversation's last request was made under another key, read when the turn started. */
+  readonly keyChanged: boolean;
 }
 
 export interface GuardHost {
   readonly deps: CoreDeps;
   /** options.sessionId → Pi conversation → tars conversation → its one running turn. */
   attribute(sessionId: string | undefined): Promise<GuardTurn | undefined>;
-  /** A request tars itself ended, with why. */
-  onFailure?(turnId: string, reason: FailReason): void;
+  /** A request tars itself ended, with why and the provider's redacted words. */
+  onFailure?(turnId: string, reason: FailReason, detail: string | undefined): void;
 }
 
 /** What Pi stores as a failed request's detail: the reason first, so the engine reads it back. */
@@ -137,24 +142,53 @@ function classify(
 const isThinking = (b: { type: string }) => b.type === "thinking";
 
 /**
- * Contract 11: under another key every thinking block goes (a leading run, which the provider
- * accepts); under the same key, those of other models, up to the last message that has one.
+ * Contract 11: under another key every thinking block made before this turn goes (a leading run,
+ * which the provider accepts; the turn's own, after its user message, were made under this key);
+ * under the same key, those of other models, up to the last message that has one.
  */
 export function stripThinking(
   messages: readonly Message[],
   sameKey: boolean,
   model: Pick<Model<Api>, "provider" | "id">,
 ): Message[] {
+  const turnStart = messages.findLastIndex((m) => m.role === "user");
   let last = -1;
   messages.forEach((m, i) => {
     if (m.role !== "assistant" || !m.content.some(isThinking)) return;
-    if (!sameKey || m.provider !== model.provider || m.model !== model.id) last = i;
+    if ((!sameKey && i < turnStart) || m.provider !== model.provider || m.model !== model.id)
+      last = i;
   });
   return messages.map((m, i) =>
     i <= last && m.role === "assistant"
       ? { ...m, content: m.content.filter((b) => !isThinking(b)) }
       : m,
   );
+}
+
+/** Anthropic's usage as pi-ai read it; none reported reads as all zeros. */
+function piUsage(m: AssistantMessage): { usage: Usage; costUsd?: number } | undefined {
+  const u = m.usage;
+  if (u.input + u.output + u.cacheRead + u.cacheWrite === 0) return undefined;
+  return {
+    usage: {
+      uncachedInputTokens: u.input,
+      cacheReadTokens: u.cacheRead,
+      cacheWriteTokens: u.cacheWrite,
+      outputTokens: u.output,
+      thinkingTokens: u.reasoning ?? 0,
+    },
+    ...(u.cost.totalFromProvider === true ? { costUsd: u.cost.total } : {}),
+  };
+}
+
+/** Gemini's signatures on the calls Pi stores, so the next request can send them back. */
+function keepSignatures(m: AssistantMessage, signatures: ReadonlyMap<string, string>): void {
+  for (const b of m.content) {
+    if (b.type !== "toolCall") continue;
+    const signature = signatures.get(b.id);
+    if (signature !== undefined && utf8Bytes(signature) <= SIGNATURE_LIMIT)
+      b.thoughtSignature = signature;
+  }
 }
 
 const messageBytes = (c: PiContext) =>
@@ -243,7 +277,8 @@ async function guarded(
   const isAborted = () => signal?.aborted === true;
   let turnId: string | undefined;
   const fail = (reason: FailReason | "aborted", detail?: string) => {
-    if (turnId !== undefined && reason !== "aborted") host.onFailure?.(turnId, reason);
+    if (turnId !== undefined && reason !== "aborted")
+      host.onFailure?.(turnId, reason, detail === undefined ? undefined : redact(detail, key));
     const text =
       reason === "aborted"
         ? `${TARS_ERROR}aborted`
@@ -261,13 +296,9 @@ async function guarded(
   turnId = t.turnId;
   const s = t.setup;
   const limits = s.limits;
-  if (store.turnRequests(db, t.turnId) >= limits.max_requests_per_turn)
-    return fail("request_limit");
-
-  const conv = store.getConversation(db, t.convId);
   const messages =
     t.kind === "chat"
-      ? stripThinking(context.messages, conv.thinkingKey === t.thinkingKey, model)
+      ? stripThinking(context.messages, !t.keyChanged, model)
       : [...context.messages];
   const sent: PiContext = { ...context, messages };
   const estInput = estimateInput({ fullBytes: messageBytes(sent), newBytes: 0, lastTotal: 0 });
@@ -276,8 +307,13 @@ async function guarded(
       ? Math.min(limits.compact_max_output_tokens, s.model.maxOutput)
       : Math.min(limits.max_output_tokens, s.model.maxOutput);
 
+  const compat =
+    model.provider === "gemini" || model.provider === "openrouter" ? model.provider : undefined;
   let step = 0;
   for (let attempt = 1; ; attempt++) {
+    // A retry is a request too.
+    if (store.turnRequests(db, t.turnId) >= limits.max_requests_per_turn)
+      return fail("request_limit");
     const other = deps.otherSpend(s.model.provider, s.cfg, deps.now());
     if (other === undefined) return fail("budget_unreadable");
     // Reading the spend and writing the reservation in one IMMEDIATE transaction: cost adjust
@@ -291,8 +327,6 @@ async function guarded(
           provider: s.cfg,
           limits,
           model: s.model,
-          conv: undefined,
-          prefixKey: "",
           estInput,
           turnId: t.turnId,
           turnKind: t.kind,
@@ -326,6 +360,8 @@ async function guarded(
 
     let response: { status: number; headers: Record<string, string> } | undefined;
     const upstream = options.onResponse;
+    const tap = compat === undefined ? undefined : compatTap(compat);
+    const payload = options.onPayload;
     const stream = inner(model, sent, {
       ...options,
       maxTokens: reserved.maxTokens,
@@ -333,6 +369,15 @@ async function guarded(
         response = { status: r.status, headers: r.headers };
         await upstream?.(r, m);
       },
+      ...(tap === undefined
+        ? {}
+        : {
+            fetch: tap.fetch(options.fetch ?? fetch),
+            onPayload: async (params, m) => {
+              const next = (await payload?.(params, m)) ?? params;
+              return compat === "gemini" ? withSignatures(next, sent) : next;
+            },
+          }),
     });
     let start: AssistantMessageEvent | undefined;
     let started = false;
@@ -365,30 +410,48 @@ async function guarded(
         break;
       }
     }
-    const reasoning = sawThinking || (model.reasoning && options.reasoning !== undefined);
+    const reasoning =
+      sawThinking ||
+      tap?.sawReasoning === true ||
+      (model.reasoning && options.reasoning !== undefined);
+    // The tool calls are output too: the bytes received, not the parsed input.
+    const outputBytes = textBytes + (tap?.callBytes ?? 0);
 
     if (ended?.type === "done") {
-      const u = ended.message.usage;
+      const settled = tap === undefined ? piUsage(ended.message) : tap.usage();
       db.transaction(() => {
-        if (u.input + u.output + u.cacheRead + u.cacheWrite === 0)
-          recordEstimatedEnd(db, { usageId: reserved.usageId, textBytes, reasoning });
+        if (settled === undefined)
+          recordEstimatedEnd(db, { usageId: reserved.usageId, textBytes: outputBytes, reasoning });
         else
           recordEnd(db, {
             usageId: reserved.usageId,
-            usage: {
-              uncachedInputTokens: u.input,
-              cacheReadTokens: u.cacheRead,
-              cacheWriteTokens: u.cacheWrite,
-              outputTokens: u.output,
-              thinkingTokens: u.reasoning ?? 0,
-            },
-            ...(u.cost.totalFromProvider === true ? { costUsd: u.cost.total } : {}),
+            usage: settled.usage,
+            ...(settled.costUsd === undefined ? {} : { costUsd: settled.costUsd }),
             turnKind: t.kind,
-            prefixKey: "",
           });
         if (t.kind === "chat") store.setThinkingKey(db, t.convId, t.thinkingKey);
       })();
-      deps.log.log("request_end", { turn: t.turnId, step, state: "final" });
+      deps.log.log("request_end", {
+        turn: t.turnId,
+        step,
+        state: settled === undefined ? "estimated" : "final",
+      });
+      if (settled === undefined) t.frontend.emit({ type: "notice", code: "usage_missing" });
+      // The output limit went on thinking: not a word of answer.
+      if (t.kind === "chat" && ended.message.stopReason === "length" && textBytes === 0)
+        t.frontend.emit({ type: "notice", code: "effort_truncated" });
+      if (tap !== undefined) {
+        keepSignatures(ended.message, tap.signatures);
+        if (ended.message.stopReason === "toolUse")
+          for (const { name, ...shape } of tap.invalidCalls())
+            deps.log.log("invalid_arguments", {
+              turn: t.turnId,
+              step,
+              provider: compat,
+              ...(isToolName(name) ? { tool: name } : {}),
+              ...shape,
+            });
+      }
       if (!content && start !== undefined) out.push(start);
       out.push(ended);
       out.end(ended.message);
@@ -412,8 +475,16 @@ async function guarded(
     recordFailure(db, {
       usageId: reserved.usageId,
       ...(status === undefined ? {} : { status }),
-      receivedStart: started,
-      textBytes,
+      ...(tap === undefined
+        ? { receivedStart: started }
+        : {
+            // Sent and not refused, but no chunk: an abort, or a body that broke off after the
+            // headers; the upstream may have run it.
+            receivedStart: tap.receivedStart,
+            inputKnown: false,
+            mayHaveRun: !tap.receivedStart && (aborted || tap.responded),
+          }),
+      textBytes: outputBytes,
       reasoning,
     });
     deps.log.log("request_failed", {

@@ -26,15 +26,15 @@ import { PROVIDERS, type SecretStore } from "../../core/secrets.ts";
 import type { TarsConfig } from "../agent/config.ts";
 import { budgetStatuses } from "../agent/cost-command.ts";
 import { latestAdjustment, spent } from "../agent/ledger.ts";
-import type { Engine, TurnInput } from "../agent/engine.ts";
+import type { Engine, TurnInput } from "../agent/core/engine.ts";
 import type { Log } from "../agent/log.ts";
 import { loadSkillIndex } from "../agent/prompt.ts";
 import * as store from "../agent/store.ts";
 import { formMessage } from "../agent/ui-form.ts";
 import type { AccessVerifier, Registry } from "./access.ts";
-import { alreadyDecided, broadcast, message, RemoteFrontend, type Hub } from "./remote-frontend.ts";
+import { broadcast, decideApproval, message, RemoteFrontend, type Hub } from "./remote-frontend.ts";
 import { answerWiki, type WikiRequest } from "./wiki.ts";
-import type { ReasonData } from "../agent/types.ts";
+import type { ReasonData, UserItem } from "../agent/types.ts";
 import { convContext } from "./context.ts";
 import { catalogTable, priceWarnings } from "./prices.ts";
 import { toWire, wireApproval, wireBytes, wireConv, wireData, wireRunning } from "./wire.ts";
@@ -89,8 +89,8 @@ type Of<K extends ClientMessage["kind"]> = Extract<ClientMessage, { kind: K }>;
 /** How a turn starts besides its text; uiCall only with a conversation (a sent form). */
 interface Start {
   readonly model: { readonly provider: string; readonly id: string } | undefined;
-  readonly parent: store.Conversation | undefined;
-  readonly keepLast: number | undefined;
+  /** Contract 10: the conversation a new one forks from, at its reply `entry` or its last one. */
+  readonly fork: { readonly source: store.Conversation; readonly entry?: number } | undefined;
   readonly effort: string | undefined;
   readonly uiCall: string | undefined;
 }
@@ -125,6 +125,17 @@ export class Dispatch {
 
   get registry(): Registry {
     return this.d.hub.registry;
+  }
+
+  /**
+   * A turn runs and has no card pending: a tool's child may be running. Read from approvals, the
+   * cards' only owner, since the engine's gate waits on a card without telling this side.
+   */
+  mayRunTool(): boolean {
+    const c = this.current;
+    if (c === undefined) return false;
+    const convId = c.frontend.convId ?? c.convId;
+    return !approvals.listPending(this.d.db).some((a) => a.convId === convId);
   }
 
   /**
@@ -319,14 +330,7 @@ export class Dispatch {
       case "ui.submit":
         return this.uiSubmit(conn, m);
       case "approval.decide":
-        if (this.current === undefined) {
-          if (!this.registry.valid(conn)) return this.reply(conn, "nack", "auth_expired", m.id);
-          return this.d.hub.send(
-            conn,
-            alreadyDecided(this.d.hub, m.p.approvalId, { re: m.id }, conn, undefined),
-          );
-        }
-        return this.current.frontend.decide(conn, m, (out) => this.d.hub.send(conn, out));
+        return this.d.hub.send(conn, await decideApproval(this.d.hub, this.d.engine, conn, m));
       case "approval.mode":
         return this.approvalMode(conn, m);
       case "status.get":
@@ -427,7 +431,7 @@ export class Dispatch {
     const kept: WireItem[] = [];
     let more = page.more;
     for (const item of page.items.toReversed()) {
-      const wire = toWire(item, this.d.hub.lookup);
+      const wire = toWire(item, this.d.hub.lookup, conv.id);
       if (wire === undefined) continue;
       const bytes = wireBytes(wire) + 1;
       if (bytes > budget) {
@@ -633,51 +637,50 @@ export class Dispatch {
       }
     if (conv?.archivedAt !== undefined) return this.reply(conn, "nack", "conv_archived", m.id);
     const { requestId, text } = m.p;
-    // A conversation's model is its own (D17): another model is a new conversation, continued
-    // from it if the page says so.
-    if (conv !== undefined && (m.p.model !== undefined || m.p.from !== undefined))
+    // A conversation's model is its own (D17): another model is a new conversation, forked from
+    // it if the page says so.
+    if (conv !== undefined && (m.p.model !== undefined || m.p.fork !== undefined))
       return this.reply(conn, "nack", "bad_message", m.id);
-    let parent: store.Conversation | undefined;
-    if (m.p.from !== undefined)
+    let source: store.Conversation | undefined;
+    if (m.p.fork !== undefined)
       try {
-        parent = store.getConversation(this.d.db, m.p.from);
+        source = store.getConversation(this.d.db, m.p.fork.conv);
       } catch {
         return this.reply(conn, "nack", "not_found", m.id);
       }
-    if (parent?.archivedAt !== undefined) return this.reply(conn, "nack", "conv_archived", m.id);
-    // What a resend must match: the text, the model and the conversation it continues, the level.
+    if (source?.archivedAt !== undefined) return this.reply(conn, "nack", "conv_archived", m.id);
+    // What a resend must match: the text, the model and the fork, the level.
     const hash = sha256(
-      JSON.stringify([
-        text,
-        m.p.model ?? null,
-        m.p.from ?? null,
-        m.p.keepLast ?? null,
-        m.p.effort ?? null,
-      ]),
+      JSON.stringify([text, m.p.model ?? null, m.p.fork ?? null, m.p.effort ?? null]),
     );
-    // A resend: the table while the turn is not there yet, then the database.
+    // A resend: the table while the turn is not there yet, then the database. The engine finds
+    // the turn by requestId as well (contract 2); this only answers the page without a second run.
     const held = this.pending.get(requestId);
     if (held !== undefined)
       return held === hash ? this.ack(conn, m.id) : this.reply(conn, "nack", "bad_message", m.id);
     const turn = store.findTurnByRequest(this.d.db, requestId);
     if (turn !== undefined) {
-      const sent = store
-        .readItems(this.d.db, turn.convId)
-        .find((i) => i.turnId === turn.id && i.kind === "user" && i.body.carriedFrom === undefined);
       const made = store.getConversation(this.d.db, turn.convId);
+      const sent = sentItem(this.d.db, turn)?.body.text;
       const same =
+        (sent === undefined || sent === text) &&
         (m.p.model === undefined ||
           (made.provider === m.p.model.provider && made.model === m.p.model.id)) &&
-        (m.p.from === undefined || made.parentId === m.p.from);
-      return sent?.kind === "user" && sent.body.text === text && same
-        ? this.ack(conn, m.id, turn)
-        : this.reply(conn, "nack", "bad_message", m.id);
+        (m.p.fork === undefined ||
+          (made.fork?.of === m.p.fork.conv &&
+            (m.p.fork.entry === undefined || made.fork.entry === m.p.fork.entry)));
+      return same ? this.ack(conn, m.id, turn) : this.reply(conn, "nack", "bad_message", m.id);
     }
     if (this.current !== undefined) return this.reply(conn, "nack", "busy", m.id);
     this.start(conn, m.id, requestId, hash, conv, text, {
       model: m.p.model,
-      parent,
-      keepLast: m.p.keepLast,
+      fork:
+        source === undefined
+          ? undefined
+          : {
+              source,
+              ...(m.p.fork?.entry === undefined ? {} : { entry: m.p.fork.entry }),
+            },
       effort: m.p.effort,
       uiCall: undefined,
     });
@@ -745,10 +748,8 @@ export class Dispatch {
       return held === hash ? this.ack(conn, m.id) : this.reply(conn, "nack", "bad_message", m.id);
     const turn = store.findTurnByRequest(this.d.db, requestId);
     if (turn !== undefined) {
-      const sent = store
-        .readItems(this.d.db, turn.convId)
-        .find((i) => i.turnId === turn.id && i.kind === "user");
-      return sent?.kind === "user" && sent.body.uiCall === callId && sent.body.text === form.text
+      const sent = sentItem(this.d.db, turn);
+      return sent === undefined || (sent.body.uiCall === callId && sent.body.text === form.text)
         ? this.ack(conn, m.id, turn)
         : this.reply(conn, "nack", "bad_message", m.id);
     }
@@ -757,8 +758,7 @@ export class Dispatch {
     if (this.current !== undefined) return this.reply(conn, "nack", "busy", m.id);
     this.start(conn, m.id, requestId, hash, conv, form.text, {
       model: undefined,
-      parent: undefined,
-      keepLast: undefined,
+      fork: undefined,
       effort: undefined,
       uiCall: callId,
     });
@@ -793,15 +793,22 @@ export class Dispatch {
           this.pending.delete(requestId);
           return this.rejected(conn, requestId, "unknown_model");
         }
+        const fork = start.fork;
         input = {
           provider,
           model: start.model.id,
-          // A continuation keeps its conversation's level, as the terminal's /model does.
-          effort: start.parent?.effort ?? config.chat.effort,
+          // A fork keeps its conversation's level, as the terminal's /model does.
+          effort: fork?.source.effort ?? config.chat.effort,
           text,
           requestId,
-          ...(start.parent === undefined ? {} : { continueFrom: start.parent.id }),
-          ...(start.keepLast === undefined ? {} : { keepLast: start.keepLast }),
+          ...(fork === undefined
+            ? {}
+            : {
+                fork: {
+                  convId: fork.source.id,
+                  ...(fork.entry === undefined ? {} : { entry: fork.entry }),
+                },
+              }),
         };
       } else {
         const begin = defaultStart(config, await loadCatalog(this.d.paths));
@@ -834,9 +841,7 @@ export class Dispatch {
       const out = await this.d.engine.runTurn(input, frontend, controller.signal);
       if (out.kind === "rejected") {
         this.pending.delete(requestId);
-        // The page gets codes only: which carry failed says what to do next.
-        const reason = out.carry === undefined ? out.reason : `carry_${out.carry}`;
-        return this.rejected(conn, requestId, reason, conv?.id, out.data);
+        return this.rejected(conn, requestId, out.reason, conv?.id, out.data);
       }
       await Promise.race([
         this.d.reconcile(input.provider).catch(() => undefined),
@@ -998,6 +1003,17 @@ export class Dispatch {
     c.controller.abort();
     await Promise.race([this.running, this.d.sleep(ms)]);
   }
+}
+
+/**
+ * The owner's message of a turn, once the engine projected it (contract 3): a turn cut off
+ * before its input reached Pi has none, and a resend of it is taken as it.
+ */
+function sentItem(db: Database, turn: store.TurnRow): UserItem | undefined {
+  const sent = store
+    .readItems(db, turn.convId)
+    .find((i) => i.turnId === turn.id && i.kind === "user");
+  return sent?.kind === "user" ? sent : undefined;
 }
 
 const errorName = (err: unknown) => {

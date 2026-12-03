@@ -2,8 +2,9 @@ import { TarsError } from "../../core/exit.ts";
 import type { Io } from "../../core/io.ts";
 import type { Terminal } from "../../core/terminal.ts";
 import { usd } from "./cost-command.ts";
-import { REASON_TEXT } from "./engine.ts";
+import type { DecideInput } from "./core/engine.ts";
 import type { Frontend, FrontendEvent } from "./frontend.ts";
+import { REASON_TEXT } from "./request.ts";
 import { shortId } from "./store.ts";
 import {
   totalInputTokens,
@@ -41,6 +42,14 @@ const NOTICE_TEXT: Readonly<Record<NoticeCode, (d: Data) => string>> = {
 export const noticeText = (code: NoticeCode, data: Data = {}) => NOTICE_TEXT[code](data);
 
 const RESULT_LINES = 5;
+
+/** A card settled while its prompt was still up: by another device, the deadline, or an abort. */
+const RESOLVED_TEXT: Readonly<Record<string, string>> = {
+  approved: "這張卡已在其他裝置核准",
+  denied: "這張卡已在其他裝置拒絕",
+  expired: "這張卡已過期，沒有執行",
+  cancelled: "這張卡已取消，沒有執行",
+};
 
 // C0 and C1 controls, DEL, and the format characters that hide or reorder text: any of them in
 // a model's or a tool's string could redraw the terminal, so the owner would not see what runs.
@@ -95,6 +104,8 @@ export class TtyFrontend implements Frontend {
   /** stdout has text not yet ended by a newline. */
   private openLine = false;
   private terminal: Terminal | null | undefined;
+  /** The cards whose prompt is up, to take down when one is settled elsewhere. */
+  private readonly prompts = new Map<string, AbortController>();
 
   constructor(
     private readonly io: Io,
@@ -102,6 +113,8 @@ export class TtyFrontend implements Frontend {
     private readonly openTerminal: () => Terminal,
     /** A usage row's cost, for the compaction line. */
     private readonly costOfUsage: (usageId: number) => number,
+    /** engine.decide: every answer goes there (contract 7). */
+    private readonly decide: (d: DecideInput) => Promise<unknown>,
   ) {}
 
   emit(e: FrontendEvent): void {
@@ -118,8 +131,15 @@ export class TtyFrontend implements Frontend {
       return;
     }
     if (e.type === "item") return this.item(e.item);
-    // The owner typed the message, and answered the approval here.
-    if (e.type === "turn_start" || e.type === "approval_resolved") return;
+    if (e.type === "approval_resolved") {
+      const prompt = this.prompts.get(e.approvalId);
+      if (prompt === undefined) return;
+      this.prompts.delete(e.approvalId);
+      prompt.abort();
+      return this.err(RESOLVED_TEXT[e.state] ?? e.state);
+    }
+    // The owner typed the message.
+    if (e.type === "turn_start") return;
     if (e.type === "notice") return this.err(noticeText(e.code, e.data));
     this.endLine(true);
     const u = e.usage;
@@ -166,10 +186,8 @@ export class TtyFrontend implements Frontend {
     this.io.err(visible(line));
   }
 
-  async askApproval(
-    approval: ApprovalRecord,
-    signal: AbortSignal,
-  ): Promise<"approved" | "denied" | "cancelled" | "unanswered"> {
+  /** Shows the card and starts the prompt; the answer goes to engine.decide, not back here. */
+  async showApproval(approval: ApprovalRecord): Promise<void> {
     if (this.terminal === undefined) {
       try {
         this.terminal = this.openTerminal();
@@ -179,18 +197,37 @@ export class TtyFrontend implements Frontend {
     }
     if (this.terminal === null) {
       this.emit({ type: "notice", code: "approval_no_tty" });
-      return "unanswered";
+      await this.answer(approval, "unanswered");
+      return;
     }
     this.endLine();
     this.terminal.write(approvalCard(approval));
+    const stop = new AbortController();
+    this.prompts.set(approval.id, stop);
+    void this.ask(this.terminal, approval, stop.signal).catch((err: unknown) =>
+      this.err(`核准提示失敗：${String(err)}`),
+    );
+  }
+
+  private async ask(terminal: Terminal, approval: ApprovalRecord, signal: AbortSignal) {
+    let decision: DecideInput["decision"];
     try {
-      const answer = await this.terminal.askAbortable("核准？輸入 yes 或 no：", signal);
-      return answer?.trim() === "yes" ? "approved" : "denied";
+      const answer = await terminal.askAbortable("核准？輸入 yes 或 no：", signal);
+      decision = answer?.trim() === "yes" ? "approved" : "denied";
     } catch (err) {
       if (!(err instanceof TarsError)) throw err;
+      // Taken down because the card was settled: there is nothing to answer.
+      if (err.message === "cancelled") return;
       // A read that failed is no answer: a "denied" would end a reused key as the owner's no.
-      return err.message === "cancelled" ? "cancelled" : "unanswered";
+      decision = "unanswered";
+    } finally {
+      this.prompts.delete(approval.id);
     }
+    await this.answer(approval, decision);
+  }
+
+  private answer(approval: ApprovalRecord, decision: DecideInput["decision"]) {
+    return this.decide({ approvalId: approval.id, decision, hash: approval.hash, via: "tty" });
   }
 
   close(): void {

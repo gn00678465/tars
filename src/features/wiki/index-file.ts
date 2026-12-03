@@ -2,8 +2,7 @@ import { lstat, readFile } from "node:fs/promises";
 import { sha256 } from "../../core/hash.ts";
 import type { TarsPaths } from "../../core/paths.ts";
 import { utf8Bytes } from "../agent/bytes.ts";
-import { buildActiveHistory, latestCompaction } from "../agent/compaction.ts";
-import type { ContextItem, Item, UserItem, WikiIndexBody, WikiIndexItem } from "../agent/types.ts";
+import type { WikiIndexBody } from "../agent/types.ts";
 import { CATEGORIES, categoryOf, parsePagePath, type Category } from "./page.ts";
 
 export interface IndexedPage {
@@ -107,59 +106,4 @@ export async function loadWikiIndexBlock(
   let n = 0;
   while (n < recent.length && utf8Bytes(assemble(n + 1)) <= MAX_INDEX_BYTES) n++;
   return { text: assemble(n), indexSha256: sha, pages: pages.length, listed: n };
-}
-
-/** The wiki_index item of the current context generation: after the latest compaction. */
-export function activeWikiIndex(items: readonly Item[]): WikiIndexItem | undefined {
-  const after = latestCompaction(items)?.seq ?? 0;
-  return items.findLast((i): i is WikiIndexItem => i.kind === "wiki_index" && i.seq > after);
-}
-
-/** The new message's place before it has a seq: after everything stored. */
-export const PENDING_SEQ = Number.MAX_SAFE_INTEGER;
-
-const asUser = (seq: number, turnId: string, text: string): UserItem => ({
-  seq,
-  turnId,
-  step: 0,
-  kind: "user",
-  body: { text },
-});
-
-/**
- * One request's history: buildActiveHistory(items), the message not stored yet, and the
- * generation's index just before its turn's user message. The adapter merges neighbouring user
- * items into one message, so the index and the message are two text blocks of it. `fresh` is
- * an index read this turn and not stored yet; it must not be given when items already hold one.
- * `carry` is a continuation's carried text, first of a new conversation: [carry, index,
- * message], the order the creating transaction stores them in, so later requests rebuild the
- * same bytes.
- */
-export function requestHistory(
-  items: readonly Item[],
-  extra: {
-    readonly pending?: UserItem;
-    readonly fresh?: WikiIndexBody;
-    readonly carry?: UserItem;
-  } = {},
-): ContextItem[] {
-  if (extra.carry !== undefined && items.length > 0)
-    throw new Error("carried text only opens a new conversation");
-  const history: ContextItem[] = [
-    ...buildActiveHistory(items),
-    ...(extra.carry === undefined ? [] : [{ ...extra.carry, seq: PENDING_SEQ - 2 }]),
-    ...(extra.pending === undefined ? [] : [extra.pending]),
-  ];
-  const stored = activeWikiIndex(items);
-  if (stored !== undefined && extra.fresh !== undefined)
-    throw new Error("this generation already has a wiki index");
-  const index =
-    stored !== undefined
-      ? asUser(stored.seq, stored.turnId, stored.body.text)
-      : extra.fresh !== undefined
-        ? asUser(PENDING_SEQ - 1, extra.pending?.turnId ?? "", extra.fresh.text)
-        : undefined;
-  if (index === undefined) return history;
-  const at = history.findIndex((i) => i.seq > index.seq);
-  return at < 0 ? [...history, index] : history.toSpliced(at, 0, index);
 }

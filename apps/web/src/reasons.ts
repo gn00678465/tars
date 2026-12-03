@@ -49,17 +49,8 @@ export const REASONS: Record<string, Reason> = {
     fix: (p) => `tars models confirm-prices --provider ${p}`,
   },
   conv_too_long: { text: "對話太長，超過硬停線。請開新對話", tone: "warn" },
-  // Continuing in another model: the local end's CARRY_TEXT, with the page's controls for it.
-  carry_summary_too_long: {
-    text: "前一個對話的摘要太長，帶不進這個模型。把帶入範圍改成「最後幾個回合」，或選視窗較大的模型",
-    tone: "warn",
-  },
-  carry_turn_too_long: {
-    text: "最近一個回合就超過這個模型能帶入的長度，縮小帶入範圍也帶不進去。選視窗較大的模型，或開新對話",
-    tone: "warn",
-  },
-  carry_over_stop: {
-    text: "這則訊息加上帶入的內容太長。縮短訊息，或把帶入範圍改成更少的回合",
+  fork_point_invalid: {
+    text: "這個對話還沒有可以分叉的完整回覆，例如最後的回合都失敗或中斷。回原對話再送一次，有完整的回覆後再換模型",
     tone: "warn",
   },
   budget_stopped: {

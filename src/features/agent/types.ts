@@ -29,7 +29,7 @@ export interface ModelRequest {
   readonly maxOutputTokens: number;
   readonly system: readonly SystemBlock[];
   readonly tools: readonly ToolSpec[];
-  /** buildActiveHistory's result, in order. */
+  /** The items sent as history, in order. */
   readonly history: readonly Item[];
   readonly cacheTtl: CacheTtl;
   /** false: no cache breakpoint on the last message (a summary request is sent once). */
@@ -157,8 +157,6 @@ export type ToolCallEndState = Exclude<
 
 export interface UserBody {
   readonly text: string;
-  /** Set: this item is the text carried over from that earlier conversation (its id). */
-  readonly carriedFrom?: string;
   /** Set: the ui_show call (its callId) whose form the owner sent as this message. */
   readonly uiCall?: string;
 }
@@ -258,15 +256,6 @@ export type NewItem = Item extends infer I
     ? Omit<I, "seq" | "turnId">
     : never
   : never;
-
-/** The kinds a model request sees; usage, error and compaction stay out of it. */
-export type ContextItem = UserItem | AssistantItem | ToolCallItem | ToolResultItem;
-
-export const isContextItem = (item: Item): item is ContextItem =>
-  item.kind === "user" ||
-  item.kind === "assistant" ||
-  item.kind === "tool_call" ||
-  item.kind === "tool_result";
 
 // --- Turns, notices, approvals.
 

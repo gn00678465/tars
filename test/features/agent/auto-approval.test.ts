@@ -5,7 +5,7 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { mkdirSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import * as approvals from "../../../src/features/agent/approvals.ts";
-import type { TurnOutcome } from "../../../src/features/agent/engine.ts";
+import type { TurnOutcome } from "../../../src/features/agent/core/engine.ts";
 import { readItems } from "../../../src/features/agent/store.ts";
 import { wireLookup } from "../../../src/features/serve/wire.ts";
 import { tarsCall, text } from "../../fakes/anthropic.ts";
@@ -60,9 +60,9 @@ async function harness(via: "remote" | "tty" = "remote"): Promise<EngineHarness>
 
 let calls = 0;
 /** One turn whose model calls tars with this argv once. */
-async function call(h: EngineHarness, argv: string[], convId?: string, engine = h.engine) {
+async function call(h: EngineHarness, argv: string[], convId?: string) {
   h.fake.reply(tarsCall(`tu${++calls}`, argv), text("好"));
-  const out: TurnOutcome = await engine.runTurn(
+  const out: TurnOutcome = await h.engine.runTurn(
     {
       provider: "anthropic",
       model: MODEL_ID,
@@ -227,8 +227,9 @@ describe("Auto mode (M5 story 3)", () => {
   test("Auto: an approval that expired after one approved takes it back", async () => {
     const h = await harness();
     const { convId } = await call(h, run("note"));
+    // The owner answers only after the gate woke at expires_at and expired the card.
     h.frontend.answer = async () => {
-      h.clock.advance(601_000);
+      await h.timers.advance(601_000);
       return "approved";
     };
     await call(h, run("note"), convId);
@@ -281,9 +282,9 @@ describe("Auto mode (M5 story 3)", () => {
     const h = await harness();
     auto(h);
     const { convId } = await call(h, run("note"));
-    const engine = h.restart();
+    await h.restart();
     expect(approvals.mode(h.db)).toBe("auto");
-    await call(h, run("note"), convId, engine);
+    await call(h, run("note"), convId);
     expect(h.frontend.approvals).toHaveLength(1);
     expect(rows(h.db).map((r) => r.decided_via)).toEqual(["remote", "auto"]);
   });

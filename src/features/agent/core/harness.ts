@@ -42,7 +42,46 @@ export async function openPiStorage(
     await raw.close();
     throw err;
   }
-  return io.openStorage(raw, { prefix: "pi_" });
+  const storage = await io.openStorage(raw, { prefix: "pi_" });
+  transactionsOf.set(storage, trackTransactions(raw));
+  return storage;
+}
+
+interface PiTransactions {
+  open(): number;
+  idle(): Promise<void>;
+}
+
+const transactionsOf = new WeakMap<SqliteStorage, PiTransactions>();
+
+/**
+ * Pi's write transactions span awaits on this same thread. A synchronous IMMEDIATE transaction on
+ * tars's connection while one is open waits out busy_timeout inside SQLite, and Pi cannot reach
+ * its COMMIT until it gives up. Count them so tars can start its own between them.
+ */
+function trackTransactions(raw: PiRawDatabase): PiTransactions {
+  let open = 0;
+  let idle = Promise.withResolvers<void>();
+  idle.resolve();
+  const inner = raw.transaction.bind(raw);
+  raw.transaction = <T>(callback: Parameters<typeof inner<T>>[0]): Promise<T> => {
+    if (open++ === 0) idle = Promise.withResolvers<void>();
+    return inner(callback).finally(() => {
+      if (--open === 0) idle.resolve();
+    });
+  };
+  return { open: () => open, idle: () => idle.promise };
+}
+
+/**
+ * Runs `write` (tars's synchronous transaction) when no Pi transaction is open, in the same
+ * microtask as the check. For writes that may run between a Pi transaction's awaits: those that
+ * come from outside Pi's own flow, such as a decision or an abort.
+ */
+export async function whenPiQuiet<T>(storage: SqliteStorage, write: () => T): Promise<T> {
+  const t = transactionsOf.get(storage);
+  while (t !== undefined && t.open() > 0) await t.idle();
+  return write();
 }
 
 /** What tars's [limits] set in Pi: the latest turn's, since Pi reads settings per call. */

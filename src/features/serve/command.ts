@@ -7,16 +7,14 @@ import { refuseInSession } from "../agent/cli.ts";
 import type { ChatContext } from "../agent/chat.ts";
 import { LINK_KEYS, loadConfig, type NotifyConfig, type TarsConfig } from "../agent/config.ts";
 import { acquireLock, openDb } from "../agent/db.ts";
-import { createEngine, sleepAbortable } from "../agent/engine.ts";
+import { openEngine, startSummary, type EngineHost } from "../agent/host.ts";
 import { createLog } from "../agent/log.ts";
 import { reconcileAfterTurn } from "../agent/openrouter-key.ts";
 import { loopbackUrl } from "../agent/provider.ts";
-import { reconcileAtStart, reconcileSummary } from "../agent/reconcile.ts";
 import * as approvals from "../agent/approvals.ts";
 import { runSelf } from "../agent/tars-tool.ts";
 import { loadScript, scriptsLayout } from "../script/library.ts";
 import { secretName } from "../script/secret.ts";
-import { wikiSpend } from "../wiki/db.ts";
 import { AccessVerifier, realTimers, Registry, type Timers } from "./access.ts";
 import { Dispatch, DROP } from "./dispatch.ts";
 import { bunSocket, Link, type LinkInit, type LinkSocket } from "./link.ts";
@@ -123,26 +121,14 @@ export async function serve(ctx: ServeContext): Promise<number> {
   const db = await openDb(paths, { notice: (l) => ctx.io.err(l) });
   const timers = ctx.timers ?? realTimers;
   const stops: (() => void)[] = [];
+  let host: EngineHost | undefined;
   try {
-    const summary = reconcileSummary(await reconcileAtStart(db, paths.data, ctx.now()));
-    if (summary !== undefined) ctx.io.err(summary);
     const log = createLog(paths.agentLog, () => ctx.now());
+    host = await openEngine(db, paths, ctx, log, warn);
+    for (const line of startSummary(host.report)) ctx.io.err(line);
+    const { engine } = host;
     const now = () => ctx.now().getTime();
     const startedAt = now();
-    const engine = createEngine({
-      db,
-      paths,
-      env: ctx.env,
-      secrets: ctx.secrets,
-      adapterFor: ctx.adapterFor,
-      selfCommand: ctx.selfCommand,
-      approveCommand: (name) => ctx.approveCommand(name),
-      now: () => ctx.now(),
-      sleep: sleepAbortable,
-      log,
-      warn,
-      otherSpend: (provider, cfg, at) => wikiSpend(paths, db, provider, cfg, at),
-    });
     // Undefined while the keyring has no certificate: there is nothing to connect with.
     let link: Link | undefined;
     const keyringSince = now();
@@ -166,8 +152,7 @@ export async function serve(ctx: ServeContext): Promise<number> {
       timers,
       log,
       turnRunning: () => dispatch?.current !== undefined,
-      turnMayRunTool: () =>
-        dispatch?.current !== undefined && !dispatch.current.frontend.awaitingApproval,
+      turnMayRunTool: () => dispatch?.mayRunTool() ?? false,
     });
     stops.push(
       () => notifier.dispose(),
@@ -329,6 +314,7 @@ export async function serve(ctx: ServeContext): Promise<number> {
     return 0;
   } finally {
     for (const stop of stops.toReversed()) stop();
+    await host?.close();
     db.close();
     lock.release();
   }

@@ -6,7 +6,7 @@ import { PullIndicator } from "./components/PullIndicator.tsx";
 import { ContextHint, ContinueHints } from "./components/ContinueHints.tsx";
 import { ContextSheet } from "./components/ContextSheet.tsx";
 import { COMPACT_FOCUS_CHARS } from "@tars/protocol";
-import { ContinueBanner, ModelSheet, type ModelRef } from "./components/ModelSheet.tsx";
+import { ForkBanner, ModelSheet, type ModelRef } from "./components/ModelSheet.tsx";
 import { ConversationList } from "./components/ConversationList.tsx";
 import { Icon } from "./components/Icon.tsx";
 import {
@@ -240,12 +240,12 @@ export function App({ socket, now }: { socket: Socket; now: () => number }) {
   // 今天 and 昨天 for the list and the knowledge base: a wall clock, not `now`, which is monotonic.
   const today = localNow(state, tick) ?? Date.now();
   /**
-   * The next message's model, and the conversation it continues: for the new conversation the
-   * page is on. Opening any conversation forgets it.
+   * The next message's model, and the conversation it forks: for the new conversation the page is
+   * on. Opening any conversation forgets it.
    */
-  const [next, setNext] = useState<
-    { model: ModelRef; from?: string; keepLast?: number } | undefined
-  >(undefined);
+  const [next, setNext] = useState<{ model: ModelRef; fork?: { conv: string } } | undefined>(
+    undefined,
+  );
   const [picking, setPicking] = useState<"new" | "continue" | undefined>(undefined);
   // The level picked for the next message here, kept until another conversation opens; the
   // menu; and the note that it applies from the next message, a new one each pick.
@@ -541,8 +541,8 @@ export function App({ socket, now }: { socket: Socket; now: () => number }) {
   const chosen: typeof next = state.conv === undefined ? (next ?? preset) : undefined;
   const currentRef =
     current === undefined ? undefined : { provider: current.provider, id: current.model };
-  // The conversation a continuation comes from: this one, or the one the next message continues.
-  const source = state.conv ?? chosen?.from;
+  // The conversation a fork comes from: this one, or the one the next message forks.
+  const source = state.conv ?? chosen?.fork?.conv;
   const sourceConv = state.convs.find((c) => c.id === source);
   const nextLabel =
     current !== undefined
@@ -565,7 +565,7 @@ export function App({ socket, now }: { socket: Socket; now: () => number }) {
   // The prototype's shortModelLabel, where room is short: the list and the composer's button.
   const shortName = (label: string) => label.replace(/^(Claude|OpenAI|Gemini) /, "");
   const cert = certTag(state.status);
-  // With messages, another model is a continuation (D17).
+  // With messages, another model is a fork (D17).
   const pickModel = () => setPicking(source === undefined ? "new" : "continue");
   const modelSheet =
     picking !== undefined &&
@@ -582,7 +582,7 @@ export function App({ socket, now }: { socket: Socket; now: () => number }) {
     effortPick ??
     (current !== undefined
       ? current.effort
-      : chosen?.from !== undefined
+      : chosen?.fork !== undefined
         ? sourceConv?.effort
         : target?.defaultEffort);
   const effortNow = clampEffort(levels, wanted);
@@ -750,7 +750,7 @@ export function App({ socket, now }: { socket: Socket; now: () => number }) {
                     type="button"
                     aria-haspopup="dialog"
                     aria-expanded={modelSheet && picking === "continue"}
-                    // As the prototype (9-06): there is nothing to carry yet; the composer's model
+                    // As the prototype (9-06): there is nothing to fork yet; the composer's model
                     // control switches in place.
                     disabled={state.conv === undefined}
                     {...(state.conv === undefined
@@ -855,12 +855,6 @@ export function App({ socket, now }: { socket: Socket; now: () => number }) {
                     <>
                       <Thread
                         state={state}
-                        origin={(id) => {
-                          const c = state.convs.find((x) => x.id === id);
-                          return c === undefined
-                            ? undefined
-                            : { title: titleOf(id), model: modelName(c.provider, c.model) };
-                        }}
                         {...(models === undefined
                           ? {}
                           : { model: models.length === 0 ? "" : nextLabel })}
@@ -960,20 +954,11 @@ export function App({ socket, now }: { socket: Socket; now: () => number }) {
                   }))}
                 />
               )}
-              {chosen?.from === undefined ? null : (
-                <ContinueBanner
-                  title={titleOf(chosen.from)}
+              {chosen?.fork === undefined ? null : (
+                <ForkBanner
+                  title={titleOf(chosen.fork.conv)}
                   label={modelOf(chosen.model)?.label ?? chosen.model.id}
-                  window={modelOf(chosen.model)?.window}
-                  keepLast={chosen.keepLast}
-                  onKeepLast={(n) =>
-                    setNext({
-                      model: chosen.model,
-                      from: chosen.from as string,
-                      ...(n === undefined ? {} : { keepLast: n }),
-                    })
-                  }
-                  onCancel={() => open(chosen.from)}
+                  onCancel={() => open(chosen.fork?.conv)}
                 />
               )}
               <Composer
@@ -1037,7 +1022,7 @@ export function App({ socket, now }: { socket: Socket; now: () => number }) {
                   else if (name === "effort") return effortCommand(arg);
                   // As the model control: not while a turn runs or the local end is away.
                   else if (locked !== undefined) return undefined;
-                  // Nothing to carry yet: the composer's model menu switches in place.
+                  // Nothing to fork yet: the composer's model menu switches in place.
                   else if (source !== undefined) setPicking("continue");
                   else if (phone) pickModel();
                   else setModelOpen(true);
@@ -1165,7 +1150,8 @@ export function App({ socket, now }: { socket: Socket; now: () => number }) {
               if (picking === "new") return setNext({ model });
               // The page goes to the new conversation; the first message there makes it.
               if (state.conv !== undefined) open(undefined);
-              setNext({ model, from: source as string });
+              // No entry: the local end forks from the last complete reply.
+              setNext({ model, fork: { conv: source as string } });
             }}
           />
         )}

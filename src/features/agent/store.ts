@@ -3,16 +3,12 @@ import { shownUserText } from "@tars/protocol";
 import { TarsError } from "../../core/exit.ts";
 import type { Provider } from "../../core/secrets.ts";
 import type {
-  CompactionBody,
   Effort,
   ErrorBody,
   Item,
-  NewItem,
   ReasonCode,
   ToolCallEndState,
   ToolCallState,
-  ToolResultBody,
-  ToolResultItem,
   TurnKind,
   TurnState,
 } from "./types.ts";
@@ -26,8 +22,6 @@ export interface Conversation {
   readonly createdAt: number;
   readonly updatedAt: number;
   readonly lastTotalInputTokens: number;
-  readonly lastRequestAt: number | null;
-  readonly lastPrefixKey: string | null;
   /** The conversation this one continues; absent for one started fresh. */
   readonly parentId?: string;
   /** When the owner archived it; absent while it is in use. */
@@ -72,8 +66,6 @@ interface ConversationRow {
   created_at: number;
   updated_at: number;
   last_total_input_tokens: number;
-  last_request_at: number | null;
-  last_prefix_key: string | null;
   parent_id: string | null;
   /** Absent from a database not yet migrated to version 6 (a read-only reader of an older one). */
   archived_at?: number | null;
@@ -95,8 +87,6 @@ const toConversation = (r: ConversationRow): Conversation => ({
   createdAt: r.created_at,
   updatedAt: r.updated_at,
   lastTotalInputTokens: r.last_total_input_tokens,
-  lastRequestAt: r.last_request_at,
-  lastPrefixKey: r.last_prefix_key,
   ...(r.parent_id === null ? {} : { parentId: r.parent_id }),
   ...(r.archived_at == null ? {} : { archivedAt: r.archived_at }),
   piConvId: r.pi_conv_id ?? null,
@@ -734,17 +724,9 @@ export function setConversationEffort(db: Database, id: string, effort: Effort):
   db.run("UPDATE conversations SET effort = ? WHERE id = ?", [effort, id]);
 }
 
-/** What the last finalized chat request saw, for the next estimate and cache check. */
-export function setRequestState(
-  db: Database,
-  id: string,
-  s: { totalInput: number; at: number | null; prefixKey: string | null },
-): void {
-  db.run(
-    `UPDATE conversations SET last_total_input_tokens = ?, last_request_at = ?, last_prefix_key = ?
-     WHERE id = ?`,
-    [s.totalInput, s.at, s.prefixKey, id],
-  );
+/** What the last finalized chat request read: the context gauge. */
+export function setRequestState(db: Database, id: string, s: { totalInput: number }): void {
+  db.run("UPDATE conversations SET last_total_input_tokens = ? WHERE id = ?", [s.totalInput, id]);
 }
 
 export function beginTurn(
@@ -774,56 +756,6 @@ export function addTurnRequest(db: Database, turnId: string): void {
 export function turnRequests(db: Database, turnId: string): number {
   return (db.query("SELECT requests FROM turns WHERE id = ?").get(turnId) as { requests: number })
     .requests;
-}
-
-export function endTurn(
-  db: Database,
-  t: {
-    id: string;
-    convId: string;
-    state: Exclude<TurnState, "running">;
-    reason?: ReasonCode;
-    now: number;
-  },
-): void {
-  db.run("UPDATE turns SET state = ?, reason = ?, ended_at = ? WHERE id = ?", [
-    t.state,
-    t.reason ?? null,
-    t.now,
-    t.id,
-  ]);
-  db.run("UPDATE conversations SET updated_at = ? WHERE id = ?", [t.now, t.convId]);
-}
-
-/** Appends items with the next seqs. Rows in items are never updated or deleted. */
-export function appendItems(
-  db: Database,
-  convId: string,
-  turnId: string,
-  items: readonly NewItem[],
-  now: number,
-): number[] {
-  const insert = db.prepare(
-    `INSERT INTO items (conv_id, seq, turn_id, step, kind, body, created_at)
-     VALUES (?, (SELECT COALESCE(MAX(seq), 0) + 1 FROM items WHERE conv_id = ?), ?, ?, ?, ?, ?)
-     RETURNING seq`,
-  );
-  return items.map(
-    (item) =>
-      (
-        insert.get(
-          convId,
-          convId,
-          turnId,
-          item.step,
-          item.kind,
-          JSON.stringify(item.body),
-          now,
-        ) as {
-          seq: number;
-        }
-      ).seq,
-  );
 }
 
 interface ItemRow {
@@ -874,57 +806,6 @@ export function uiCallSent(db: Database, convId: string, callId: string): boolea
   );
 }
 
-/** The items a request can need: from the latest compaction's first kept item on. */
-export function readActiveItems(db: Database, convId: string): Item[] {
-  return (
-    db
-      .query(
-        `SELECT seq, turn_id, step, kind, body FROM items WHERE conv_id = ?1 AND seq >= COALESCE(
-           (SELECT json_extract(body, '$.firstKeptSeq') FROM items
-            WHERE conv_id = ?1 AND kind = 'compaction' ORDER BY seq DESC LIMIT 1), 0)
-         ORDER BY seq`,
-      )
-      .all(convId) as ItemRow[]
-  ).map(toItem);
-}
-
-/**
- * The seq of the usage item of the last chat request that finalized: the items after it (its
- * own answer included) are what the next request adds to that request's measured input.
- */
-export function lastFinalUsageSeq(db: Database, convId: string): number {
-  const row = db
-    .query(
-      `SELECT i.seq FROM items i
-       JOIN usage u ON u.id = json_extract(i.body, '$.usageId')
-       JOIN turns t ON t.id = u.turn_id
-       WHERE i.conv_id = ? AND i.kind = 'usage' AND u.state = 'final' AND t.kind = 'chat'
-       ORDER BY i.seq DESC LIMIT 1`,
-    )
-    .get(convId) as { seq: number } | null;
-  return row?.seq ?? 0;
-}
-
-export function recordToolCalls(
-  db: Database,
-  calls: readonly {
-    id: string;
-    turnId: string;
-    convId: string;
-    step: number;
-    providerCallId: string;
-    name: string;
-    input: unknown;
-  }[],
-): void {
-  const insert = db.prepare(
-    `INSERT INTO tool_calls (id, turn_id, conv_id, step, provider_call_id, name, input, state)
-     VALUES (?, ?, ?, ?, ?, ?, ?, 'received')`,
-  );
-  for (const c of calls)
-    insert.run(c.id, c.turnId, c.convId, c.step, c.providerCallId, c.name, JSON.stringify(c.input));
-}
-
 export function setToolCallState(
   db: Database,
   id: string,
@@ -937,51 +818,6 @@ export function setToolCallState(
        started_at = COALESCE(?, started_at)
      WHERE id = ?`,
     [state, extra.childPid ?? null, extra.childStart ?? null, extra.now ?? null, id],
-  );
-}
-
-/**
- * The tool result item and the call's end state in one transaction, so a crash leaves either
- * both or neither; reconcile relies on that. A call that already has its result is left alone.
- */
-export function finishToolCall(
-  db: Database,
-  call: { id: string; turnId: string; convId: string; step: number },
-  result: Omit<ToolResultBody, "callId" | "status"> & { status: ToolCallEndState },
-  now: number,
-): ToolResultItem | undefined {
-  return db.transaction(() => {
-    if (hasToolResult(db, call.convId, call.id)) return undefined;
-    const body: ToolResultBody = { callId: call.id, ...result };
-    const [seq] = appendItems(
-      db,
-      call.convId,
-      call.turnId,
-      [{ kind: "tool_result", step: call.step, body }],
-      now,
-    );
-    db.run("UPDATE tool_calls SET state = ?, ended_at = ?, child_pid = NULL WHERE id = ?", [
-      result.status,
-      now,
-      call.id,
-    ]);
-    return {
-      seq: seq as number,
-      turnId: call.turnId,
-      step: call.step,
-      kind: "tool_result" as const,
-      body,
-    };
-  })();
-}
-
-export function hasToolResult(db: Database, convId: string, callId: string): boolean {
-  return (
-    db
-      .query(
-        "SELECT 1 FROM items WHERE conv_id = ? AND kind = 'tool_result' AND json_extract(body, '$.callId') = ?",
-      )
-      .get(convId, callId) !== null
   );
 }
 
@@ -1017,27 +853,6 @@ export function unfinishedToolCalls(db: Database): ToolCallRow[] {
     childPid: r.child_pid,
     childStart: r.child_start,
   }));
-}
-
-/**
- * Step 8 of a compaction, in one transaction: the summary item, the conversation's request
- * state reset (the old cache cannot serve a shorter prompt that starts with a summary), and the
- * turn completed. The caller finalizes the usage row inside the same transaction.
- */
-export function finishCompaction(
-  db: Database,
-  c: { convId: string; turnId: string; body: CompactionBody; now: number },
-): number {
-  const [seq] = appendItems(
-    db,
-    c.convId,
-    c.turnId,
-    [{ kind: "compaction", step: 1, body: c.body }],
-    c.now,
-  );
-  setRequestState(db, c.convId, { totalInput: 0, at: null, prefixKey: null });
-  endTurn(db, { id: c.turnId, convId: c.convId, state: "completed", now: c.now });
-  return seq as number;
 }
 
 // --- The Pi engine's rows (contracts 2, 3, 6, 12).
@@ -1312,7 +1127,7 @@ export function finishTurn(
       const kind = (db.query("SELECT kind FROM turns WHERE id = ?").get(t.id) as { kind: string })
         .kind;
       if (kind === "compaction" && t.state === "completed")
-        setRequestState(db, t.convId, { totalInput: 0, at: null, prefixKey: null });
+        setRequestState(db, t.convId, { totalInput: 0 });
       return true;
     })
     .immediate();

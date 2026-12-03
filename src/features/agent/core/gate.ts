@@ -16,7 +16,8 @@ import { REASON_TEXT } from "../request.ts";
 import * as store from "../store.ts";
 import { classify, REFUSAL_TEXT, type Classified, type ClassifyContext } from "../tars-tool.ts";
 import type { ApprovalState, BudgetReason, Refusal } from "../types.ts";
-import type { CancelTimer, CoreDeps, CoreFrontend } from "./deps.ts";
+import type { Frontend } from "../frontend.ts";
+import type { CancelTimer, CoreDeps } from "./deps.ts";
 import type { GuardTurn } from "./guard.ts";
 import { callKey } from "./project.ts";
 
@@ -170,7 +171,7 @@ export function resolvedEvent(r: approvals.DecidedApproval) {
     type: "approval_resolved" as const,
     approvalId: r.id,
     state: r.state as Exclude<ApprovalState, "pending">,
-    via: via(r.decidedVia) as "tty" | "remote" | "timeout" | "abort",
+    via: via(r.decidedVia) as "tty" | "remote" | "timeout" | "abort" | "restart",
     at: r.decidedAt ?? 0,
   };
 }
@@ -179,6 +180,9 @@ export function resolvedEvent(r: approvals.DecidedApproval) {
 export function approvalGate(host: GateHost) {
   const { deps } = host;
   const { db } = deps;
+  /** Steps a budget refusal ended: the calls after it are skipped (engine.ts did so). */
+  const budgetHalted = new Set<string>();
+  const stepOf = (id: string) => id.slice(0, id.indexOf(":") + 1);
   return async (
     call: ToolHookCall,
     api: HookApi,
@@ -230,7 +234,8 @@ export function approvalGate(host: GateHost) {
       return block(text, refusal);
     };
     // Sequential calls: a call after one the owner did not let run is skipped (engine.ts did so).
-    if (store.haltedBefore(db, id)) return blocked(TEXT.skipped, "skipped");
+    if (store.haltedBefore(db, id) || budgetHalted.has(stepOf(id)))
+      return blocked(TEXT.skipped, "skipped");
 
     const argv = (call.arguments as { argv?: unknown }).argv;
     const cctx = classifyContext(deps, t);
@@ -240,8 +245,15 @@ export function approvalGate(host: GateHost) {
       return blocked(`${REFUSAL_TEXT}\n原因：${first.reason}`, "refused", "not_offered");
     }
     const budget = budgetReason(deps, t);
-    if (budget !== null) return blocked(`${REASON_TEXT[budget]}，沒有執行`, "refused", "budget");
-    if (first.kind === "allow") return undefined;
+    if (budget !== null) {
+      budgetHalted.add(stepOf(id));
+      return blocked(`${REASON_TEXT[budget]}，沒有執行`, "refused", "budget");
+    }
+    // A run with no card still gets its own TARS_IDEMPOTENCY_KEY (M5 G1).
+    if (first.kind === "allow") {
+      keyOnce(deps, { id, convId: conv }, first, false);
+      return undefined;
+    }
 
     const listed = approvals.listedBasis(first.fields, t.setup.autoSubcommands) !== undefined;
     const run = keyOnce(deps, { id, convId: conv }, first, listed);
@@ -309,7 +321,7 @@ export interface ApprovalBus {
 export function createApprovalBus(b: {
   readonly deps: Pick<CoreDeps, "db" | "log" | "setTimer">;
   /** The frontend of the turn the card belongs to, while it runs. */
-  frontendOf(convId: string): CoreFrontend | undefined;
+  frontendOf(convId: string): Frontend | undefined;
 }): ApprovalBus {
   const { db, log } = b.deps;
   const channels = new Map<string, { state: ChannelState; attempts: number }>();

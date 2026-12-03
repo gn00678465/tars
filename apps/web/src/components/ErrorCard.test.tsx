@@ -58,7 +58,7 @@ test.each<[string, string, string, string | undefined]>([
     "這個回合已停止。Gemini 在下次重算或調高上限前無法使用，其他 provider 不受影響。",
     undefined,
   ],
-  ["carry_over_stop", "task-notice warn", undefined, undefined],
+  ["fork_point_invalid", "task-notice warn", undefined, undefined],
 ] as [string, string, string, string | undefined][])(
   "%s: its severity, what it means, and a command when there is one",
   async (code, tone, desc, command) => {

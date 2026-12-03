@@ -426,7 +426,7 @@ describe("T39 the writers of items", () => {
     expect(sites.toSorted()).toEqual([
       "src/features/agent/core/project.ts#applyEntries",
       "src/features/agent/core/project.ts#copyForkHistory",
-      "src/features/agent/store.ts#appendItems",
+
       "src/features/agent/store.ts#insertErrorItem",
     ]);
   });

@@ -61,7 +61,8 @@ import {
   type UserItem,
   type WikiIndexBody,
 } from "../types.ts";
-import type { CancelTimer, CoreDeps, CoreFrontend } from "./deps.ts";
+import type { Frontend } from "../frontend.ts";
+import type { CancelTimer, CoreDeps } from "./deps.ts";
 import { createTarsExtension, type ExtensionHost, type Summarizer } from "./extension.ts";
 import {
   ApprovalWake,
@@ -72,7 +73,7 @@ import {
   type HookFault,
 } from "./gate.ts";
 import { guardApi, tarsDetail, tarsReason, type GuardHost } from "./guard.ts";
-import { openTarsHarness, type PiLimits } from "./harness.ts";
+import { openTarsHarness, whenPiQuiet, type PiLimits } from "./harness.ts";
 import { createTarsModels } from "./models.ts";
 import { copyForkHistory, createProjector, type ProjectionHooks } from "./project.ts";
 
@@ -80,7 +81,7 @@ export const START_ABORT_WAIT_MS = 10_000;
 export const QUARANTINE_POLL_MS = 5000;
 const SLOW_LOG_MS = 60_000;
 
-export interface PiTurnInput {
+export interface TurnInput {
   /** Absent: the turn starts a conversation. */
   readonly convId?: string;
   readonly provider: Provider;
@@ -98,7 +99,7 @@ export interface PiTurnInput {
 
 type EndState = Exclude<TurnState, "running" | "interrupted">;
 
-export type PiTurnOutcome =
+export type TurnOutcome =
   | Rejected
   | {
       readonly kind: "ended";
@@ -108,7 +109,7 @@ export type PiTurnOutcome =
       readonly reason?: FailReason;
     };
 
-export type PiCompactOutcome =
+export type CompactOutcome =
   | { readonly kind: "compacted"; readonly item: CompactionItem; readonly costUsd: number }
   | { readonly kind: "skipped" }
   | {
@@ -145,7 +146,7 @@ export type FaultPoint =
   | "inspect"
   | HookFault;
 
-export interface PiEngineOptions {
+export interface EngineOptions {
   /** Contract 12: Pi's own model summary, or tars's. */
   readonly summary?: "pi" | "tars";
   readonly summarize?: Summarizer;
@@ -168,7 +169,7 @@ interface Live extends LiveTurn {
   readonly effort: Effort | undefined;
 }
 
-export function createPiEngine(deps: CoreDeps, opts: PiEngineOptions = {}) {
+export function createEngine(deps: CoreDeps, opts: EngineOptions = {}) {
   const { db, log } = deps;
   const now = () => deps.now().getTime();
   let harness: Harness | undefined;
@@ -176,13 +177,14 @@ export function createPiEngine(deps: CoreDeps, opts: PiEngineOptions = {}) {
   const live = new Map<string, Live>();
   const sessions = new Map<string, number>();
   const quarantine = new Set<string>();
-  const inflight = new Map<string, Promise<PiTurnOutcome>>();
+  const inflight = new Map<string, Promise<TurnOutcome>>();
   const watches = new Map<string, Observation<unknown>>();
   const timers = new Set<CancelTimer>();
   /** The guard's own failures, for a compaction whose task keeps no reason. */
-  const lastFailure = new Map<string, FailReason>();
-  /** compact_skipped: once per conversation per process, as engine.ts did. */
+  const lastFailure = new Map<string, { reason: FailReason; detail: string | undefined }>();
+  /** compact_skipped and effort_unsupported: once per conversation per process, as engine.ts did. */
   const skipNoticed = new Set<string>();
+  const effortNoticed = new Set<string>();
   let system: readonly SystemBlock[] = [];
   let limits: PiLimits = { cacheTtl: "5m", keepRecentTokens: 20_000 };
   const useLimits = (s: ModelSetup) =>
@@ -217,7 +219,7 @@ export function createPiEngine(deps: CoreDeps, opts: PiEngineOptions = {}) {
 
   const guardHost: GuardHost = {
     deps,
-    onFailure: (turnId, reason) => void lastFailure.set(turnId, reason),
+    onFailure: (turnId, reason, detail) => void lastFailure.set(turnId, { reason, detail }),
     async attribute(sessionId) {
       if (sessionId === undefined) return undefined;
       if (!sessions.has(sessionId)) await readSessions();
@@ -381,7 +383,7 @@ export function createPiEngine(deps: CoreDeps, opts: PiEngineOptions = {}) {
   }
 
   /** Contract 10: where a fork of this conversation starts, or why it cannot. */
-  async function forkPoint(f: NonNullable<PiTurnInput["fork"]>): Promise<ForkPoint | Rejected> {
+  async function forkPoint(f: NonNullable<TurnInput["fork"]>): Promise<ForkPoint | Rejected> {
     let source: store.Conversation;
     try {
       source = store.getConversation(db, f.convId);
@@ -407,10 +409,10 @@ export function createPiEngine(deps: CoreDeps, opts: PiEngineOptions = {}) {
   }
 
   async function runTurn(
-    input: PiTurnInput,
-    frontend: CoreFrontend,
+    input: TurnInput,
+    frontend: Frontend,
     signal: AbortSignal,
-  ): Promise<PiTurnOutcome> {
+  ): Promise<TurnOutcome> {
     if (input.requestId !== undefined) {
       const prior = store.turnByRequest(db, input.requestId);
       if (prior !== undefined) return resend(prior);
@@ -484,8 +486,6 @@ export function createPiEngine(deps: CoreDeps, opts: PiEngineOptions = {}) {
       provider: s.cfg,
       limits: s.limits,
       model: s.model,
-      conv: undefined,
-      prefixKey: "",
       estInput: est,
       turnId: undefined,
       turnKind: "chat",
@@ -549,8 +549,8 @@ export function createPiEngine(deps: CoreDeps, opts: PiEngineOptions = {}) {
 
   async function startTurn(a: {
     s: ModelSetup;
-    input: PiTurnInput;
-    frontend: CoreFrontend;
+    input: TurnInput;
+    frontend: Frontend;
     signal: AbortSignal;
     convId: string;
     turnId: string;
@@ -558,7 +558,7 @@ export function createPiEngine(deps: CoreDeps, opts: PiEngineOptions = {}) {
     skills: SkillEntry[];
     choice: ReturnType<typeof effectiveEffort>;
     fresh: WikiIndexBody | undefined;
-  }): Promise<PiTurnOutcome> {
+  }): Promise<TurnOutcome> {
     const { s, input, frontend, convId, turnId } = a;
     const model = { provider: input.provider, modelId: s.model.id };
     const thinkingLevel = a.choice.effort ?? "off";
@@ -599,6 +599,12 @@ export function createPiEngine(deps: CoreDeps, opts: PiEngineOptions = {}) {
     const pi = Number(piConv.id);
     await readSession(convId, pi);
     const view = await piConv.context(BG);
+    const key = thinkingKey({
+      system: a.sys,
+      tools: TOOL_SPECS,
+      toolResultBytes: s.limits.tool_result_bytes,
+      compactionId: view.head === undefined ? "" : String(view.head),
+    });
     const t: Live = {
       turnId,
       convId,
@@ -609,12 +615,8 @@ export function createPiEngine(deps: CoreDeps, opts: PiEngineOptions = {}) {
       piConv: pi,
       effort: a.choice.effort,
       // Fixed for the turn: a compaction or a new system only happens before a turn starts.
-      thinkingKey: thinkingKey({
-        system: a.sys,
-        tools: TOOL_SPECS,
-        toolResultBytes: s.limits.tool_result_bytes,
-        compactionId: view.head === undefined ? "" : String(view.head),
-      }),
+      thinkingKey: key,
+      keyChanged: store.getConversation(db, convId).thinkingKey !== key,
     };
     live.set(convId, t);
     const onAbort = () => void abort(convId);
@@ -682,8 +684,10 @@ export function createPiEngine(deps: CoreDeps, opts: PiEngineOptions = {}) {
           code: "effort_clamped",
           data: { effort: a.choice.effort ?? "" },
         });
-      if (a.choice.notice === "effort_unsupported")
+      if (a.choice.notice === "effort_unsupported" && !effortNoticed.has(convId)) {
+        effortNoticed.add(convId);
         frontend.emit({ type: "notice", code: "effort_unsupported" });
+      }
 
       const settled = await submission.wait(BG);
       return await settle(convId, turnId, s, frontend, settled);
@@ -696,9 +700,9 @@ export function createPiEngine(deps: CoreDeps, opts: PiEngineOptions = {}) {
     convId: string,
     turnId: string,
     s: ModelSetup,
-    frontend: CoreFrontend,
+    frontend: Frontend,
     settled: { status: string; reason?: string; detail?: unknown },
-  ): Promise<PiTurnOutcome> {
+  ): Promise<TurnOutcome> {
     if (settled.status === "done")
       return finish(convId, turnId, s, frontend, "completed", undefined);
     const detail = typeof settled.detail === "string" ? settled.detail : undefined;
@@ -721,11 +725,11 @@ export function createPiEngine(deps: CoreDeps, opts: PiEngineOptions = {}) {
     convId: string,
     turnId: string,
     s: ModelSetup,
-    frontend: CoreFrontend,
+    frontend: Frontend,
     wanted: EndState | "interrupted",
     reason: FailReason | undefined,
     detail?: string,
-  ): Promise<PiTurnOutcome> {
+  ): Promise<TurnOutcome> {
     await project(convId);
     const data = wanted === "failed" ? reasonData(s, reason, turnId) : undefined;
     const changed = store.finishTurn(db, {
@@ -772,7 +776,7 @@ export function createPiEngine(deps: CoreDeps, opts: PiEngineOptions = {}) {
     };
   }
 
-  function endNotices(s: ModelSetup, convId: string, frontend: CoreFrontend): void {
+  function endNotices(s: ModelSetup, convId: string, frontend: Frontend): void {
     const conv = store.getConversation(db, convId);
     const window = effectiveWindow(s.model, s.limits);
     if (conv.lastTotalInputTokens >= window * s.limits.context_warn_ratio)
@@ -796,7 +800,7 @@ export function createPiEngine(deps: CoreDeps, opts: PiEngineOptions = {}) {
   }
 
   /** A requestId seen before: its turn, never a second one (invariant 12). */
-  async function resend(prior: { id: string; convId: string }): Promise<PiTurnOutcome> {
+  async function resend(prior: { id: string; convId: string }): Promise<TurnOutcome> {
     const running = inflight.get(prior.id);
     if (running !== undefined) return running;
     const turn = store.turnRow(db, prior.id);
@@ -812,9 +816,9 @@ export function createPiEngine(deps: CoreDeps, opts: PiEngineOptions = {}) {
   }
 
   /** A running turn this process does not hold: back through Pi's record of its input. */
-  async function reattach(prior: { id: string; convId: string }): Promise<PiTurnOutcome> {
+  async function reattach(prior: { id: string; convId: string }): Promise<TurnOutcome> {
     const conv = store.getConversation(db, prior.convId);
-    const interrupted = (): PiTurnOutcome => {
+    const interrupted = (): TurnOutcome => {
       store.finishTurn(db, {
         id: prior.id,
         convId: prior.convId,
@@ -834,7 +838,7 @@ export function createPiEngine(deps: CoreDeps, opts: PiEngineOptions = {}) {
     const settled = await sub.wait(BG);
     const s = await prepareSetup(deps, conv.provider, conv.model);
     if ("kind" in s) return interrupted();
-    const silent: CoreFrontend = {
+    const silent: Frontend = {
       via: "remote",
       emit: () => {},
       showApproval: async () => {},
@@ -847,9 +851,9 @@ export function createPiEngine(deps: CoreDeps, opts: PiEngineOptions = {}) {
   async function compact(
     convId: string,
     o: { trigger: "manual" | "auto"; focus?: string },
-    frontend: CoreFrontend,
+    frontend: Frontend,
     signal: AbortSignal,
-  ): Promise<PiCompactOutcome> {
+  ): Promise<CompactOutcome> {
     if (quarantine.has(convId))
       return { kind: "failed", reason: "busy", message: REASON_TEXT.busy };
     const conv = store.getConversation(db, convId);
@@ -864,7 +868,7 @@ export function createPiEngine(deps: CoreDeps, opts: PiEngineOptions = {}) {
     return compactWith(s, conv, o, frontend, signal);
   }
 
-  const compactFailed = (s: ModelSetup, reason: ReasonCode, detail?: string): PiCompactOutcome => {
+  const compactFailed = (s: ModelSetup, reason: ReasonCode, detail?: string): CompactOutcome => {
     const data = reasonData(s, reason);
     return {
       kind: "failed",
@@ -879,9 +883,9 @@ export function createPiEngine(deps: CoreDeps, opts: PiEngineOptions = {}) {
     s: ModelSetup,
     conv: store.Conversation,
     o: { trigger: "manual" | "auto"; focus?: string },
-    frontend: CoreFrontend,
+    frontend: Frontend,
     signal: AbortSignal,
-  ): Promise<PiCompactOutcome> {
+  ): Promise<CompactOutcome> {
     const current = await context(conv.piConvId);
     if (current === undefined) return { kind: "skipped" };
     useLimits(s);
@@ -897,8 +901,6 @@ export function createPiEngine(deps: CoreDeps, opts: PiEngineOptions = {}) {
       provider: s.cfg,
       limits: s.limits,
       model: s.model,
-      conv: undefined,
-      prefixKey: "",
       estInput: estimateContext(current.view.messages, []),
       turnId: undefined,
       turnKind: "compaction",
@@ -934,6 +936,7 @@ export function createPiEngine(deps: CoreDeps, opts: PiEngineOptions = {}) {
       piConv: pi,
       effort: undefined,
       thinkingKey: "",
+      keyChanged: false,
     });
     log.log("turn_start", { turn: turnId, conv: conv.id, turnKind: "compaction" });
     frontend.emit({ type: "notice", code: "compact_start", data: { trigger: o.trigger } });
@@ -983,9 +986,11 @@ export function createPiEngine(deps: CoreDeps, opts: PiEngineOptions = {}) {
         frontend.emit({ type: "item", item });
         return { kind: "compacted", item, costUsd: turnSpent(db, turnId) };
       }
-      const reason = lastFailure.get(turnId) ?? "provider_error";
+      const failure = lastFailure.get(turnId);
+      lastFailure.delete(turnId);
+      const reason = failure?.reason ?? "provider_error";
       close("failed", reason);
-      return compactFailed(s, reason);
+      return compactFailed(s, reason, failure?.detail);
     } finally {
       signal.removeEventListener("abort", onAbort);
     }
@@ -994,9 +999,11 @@ export function createPiEngine(deps: CoreDeps, opts: PiEngineOptions = {}) {
   // --- Approvals (contract 7).
 
   async function decide(d: DecideInput): Promise<approvals.DecideOutcome> {
-    const out = approvals.decideOnce(db, { ...d, id: d.approvalId, now: now() }, (toolCallId) => {
-      if (store.toolCallKey(db, toolCallId)?.reused === true) refuseReuse(db, toolCallId);
-    });
+    const out = await whenPiQuiet(deps.storage, () =>
+      approvals.decideOnce(db, { ...d, id: d.approvalId, now: now() }, (toolCallId) => {
+        if (store.toolCallKey(db, toolCallId)?.reused === true) refuseReuse(db, toolCallId);
+      }),
+    );
     if (out.kind !== "ok") return out;
     const r = approvals.get(db, d.approvalId);
     if (r !== undefined) live.get(r.convId)?.frontend.emit(resolvedEvent(r));
@@ -1009,13 +1016,15 @@ export function createPiEngine(deps: CoreDeps, opts: PiEngineOptions = {}) {
 
   async function abort(convId: string): Promise<void> {
     const at = now();
-    const cancelled = db
-      .transaction(() => {
-        const rows = approvals.cancelConversation(db, convId, at);
-        store.abortRunning(db, convId, at);
-        return rows;
-      })
-      .immediate();
+    const cancelled = await whenPiQuiet(deps.storage, () =>
+      db
+        .transaction(() => {
+          const rows = approvals.cancelConversation(db, convId, at);
+          store.abortRunning(db, convId, at);
+          return rows;
+        })
+        .immediate(),
+    );
     const conv = store.getConversation(db, convId);
     if (conv.piConvId !== null && harness !== undefined) {
       const c = await H().conversation(piId(conv.piConvId), BG);
@@ -1144,4 +1153,4 @@ export function createPiEngine(deps: CoreDeps, opts: PiEngineOptions = {}) {
   };
 }
 
-export type PiEngine = ReturnType<typeof createPiEngine>;
+export type Engine = ReturnType<typeof createEngine>;

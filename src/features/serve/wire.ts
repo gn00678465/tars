@@ -13,7 +13,7 @@ import {
 } from "@tars/protocol";
 import { utf8Bytes } from "../agent/bytes.ts";
 import type { Conversation } from "../agent/store.ts";
-import type { ApprovalRecord, ApprovalState, Item } from "../agent/types.ts";
+import type { ApprovalRecord, Item } from "../agent/types.ts";
 
 export interface UsageFigures {
   readonly inputTokens: number;
@@ -32,10 +32,12 @@ export interface WireLookup {
   duration(callId: string): number | undefined;
   /** A compaction's request: what it cost and when it was sent. */
   compaction(usageId: number): { costUsd: number; at: number } | undefined;
-  /** An approval's settled state; undefined while pending or when there is no such approval. */
-  decided(approvalId: string): Exclude<ApprovalState, "pending"> | undefined;
   /** The approval Auto relied on to let this call run; undefined when no Auto approval did. */
   autoBasis(callId: string): string | undefined;
+  /** The page connection that decided an approval; undefined for any other decider. */
+  decidedConn(approvalId: string): string | undefined;
+  /** The Pi entry an assistant item of the conversation was projected from. */
+  entry(convId: string, seq: number): number | undefined;
 }
 
 export function wireLookup(db: Database): WireLookup {
@@ -47,10 +49,13 @@ export function wireLookup(db: Database): WireLookup {
      FROM usage u LEFT JOIN turns t ON t.id = u.turn_id WHERE u.id = ?`,
   );
   const times = db.query("SELECT started_at AS s, ended_at AS e FROM tool_calls WHERE id = ?");
-  const approval = db.query("SELECT state FROM approvals WHERE id = ?");
   const request = db.query("SELECT cost_usd AS costUsd, at FROM usage WHERE id = ?");
   const auto = db.query(
     "SELECT auto_basis AS basis FROM approvals WHERE tool_call_id = ? AND decided_via = 'auto'",
+  );
+  const conn = db.query("SELECT decided_conn AS conn FROM approvals WHERE id = ?");
+  const entry = db.query(
+    "SELECT pi_entry AS e FROM items WHERE conv_id = ? AND seq = ? AND sub = 0 AND kind = 'assistant'",
   );
   return {
     usage: (usageId) => {
@@ -65,11 +70,10 @@ export function wireLookup(db: Database): WireLookup {
     },
     compaction: (usageId) =>
       (request.get(usageId) as { costUsd: number; at: number } | null) ?? undefined,
-    decided: (approvalId) => {
-      const state = (approval.get(approvalId) as { state: ApprovalState } | null)?.state;
-      return state === undefined || state === "pending" ? undefined : state;
-    },
     autoBasis: (callId) => (auto.get(callId) as { basis: string } | null)?.basis ?? undefined,
+    decidedConn: (approvalId) =>
+      (conn.get(approvalId) as { conn: string | null } | null)?.conn ?? undefined,
+    entry: (convId, seq) => (entry.get(convId, seq) as { e: number | null } | null)?.e ?? undefined,
   };
 }
 
@@ -137,26 +141,26 @@ const cut = (text: string, max: number) => {
  * the wiki index included, is not sent, and neither is anything the switch does not copy (the
  * provider's native blocks, thinking keys, call ids, an error's message and detail).
  */
-export function toWire(item: Item, lookup: WireLookup): WireItem | undefined {
+export function toWire(item: Item, lookup: WireLookup, convId: string): WireItem | undefined {
   const base = { seq: item.seq, turn: item.turnId };
   switch (item.kind) {
     case "user":
-      // The carried text can be 40% of a model's window: only where it came from goes out.
-      return item.body.carriedFrom === undefined
-        ? {
-            ...base,
-            kind: "user",
-            ...cut(item.body.text, ITEM_TEXT_BYTES),
-            ...(item.body.uiCall === undefined ? {} : { uiCall: item.body.uiCall }),
-          }
-        : { ...base, kind: "carried", from: item.body.carriedFrom };
-    case "assistant":
+      return {
+        ...base,
+        kind: "user",
+        ...cut(item.body.text, ITEM_TEXT_BYTES),
+        ...(item.body.uiCall === undefined ? {} : { uiCall: item.body.uiCall }),
+      };
+    case "assistant": {
+      const entry = lookup.entry(convId, item.seq);
       return {
         ...base,
         kind: "assistant",
         ...cut(item.body.text, ITEM_TEXT_BYTES),
         state: item.body.state,
+        ...(entry === undefined ? {} : { entry }),
       };
+    }
     case "tool_call":
       return {
         ...base,
@@ -230,7 +234,7 @@ export const wireConv = (c: Conversation): WireConv => ({
   provider: c.provider,
   model: c.model.slice(0, 128),
   updatedAt: c.updatedAt,
-  ...(c.parentId === undefined ? {} : { parentId: c.parentId }),
+  ...(c.fork === undefined ? {} : { forkOf: c.fork.of, forkEntry: c.fork.entry }),
   effort: c.effort,
 });
 

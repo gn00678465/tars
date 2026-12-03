@@ -46,6 +46,7 @@ describe("T33 Pi's connection", () => {
         );
       },
       get: async () => ({ secure_delete: secure }),
+      transaction: async () => undefined,
       close: async () => void calls.push("close"),
     };
     const io = {

@@ -1,9 +1,8 @@
 import type { Database } from "bun:sqlite";
 import { processStartTime } from "../../core/spawn.ts";
-import { removeStaleRuns } from "../script/sandbox.ts";
 import { reconcileLedger } from "./ledger.ts";
-import { appendItems, finishToolCall, insertErrorItem, unfinishedToolCalls } from "./store.ts";
-import type { ApprovalFields, ToolCallEndState, ToolCallState } from "./types.ts";
+import { insertErrorItem, unfinishedToolCalls } from "./store.ts";
+import type { ToolCallEndState, ToolCallState } from "./types.ts";
 
 export interface ReconcileReport {
   readonly killed: number;
@@ -25,115 +24,6 @@ const SETTLE: Record<Exclude<ToolCallState, ToolCallEndState>, [ToolCallEndState
   approved: ["skipped", "核准後程式中斷，沒有執行"],
   running: ["interrupted", INTERRUPTED],
 };
-
-/**
- * Runs after the lock is taken and migrations applied, before anything else touches agent.db.
- * Nothing is re-run: an action that may have happened is reported as unknown.
- */
-export function reconcile(
-  db: Database,
-  now: Date,
-  kill: (pid: number, signal: NodeJS.Signals) => void = process.kill,
-): ReconcileReport {
-  const calls = unfinishedToolCalls(db);
-  let killed = 0;
-  // A child group left running by a killed tars; only when /proc still shows the same process.
-  for (const c of calls) {
-    if (c.state !== "running" || c.childPid === null) continue;
-    const start = processStartTime(c.childPid);
-    if (start === undefined || start !== c.childStart) continue;
-    try {
-      kill(-c.childPid, "SIGKILL");
-      killed++;
-    } catch {}
-  }
-  return db.transaction(() => {
-    const at = now.getTime();
-    // Read before the ledger marks them: these are the turns this run interrupts, so a second
-    // run finds none and adds nothing.
-    const running = db
-      .query("SELECT id, conv_id AS convId, kind FROM turns WHERE state = 'running'")
-      .all() as { id: string; convId: string; kind: string }[];
-    const approvals = db.run(
-      "UPDATE approvals SET state = 'expired' WHERE state = 'pending'",
-    ).changes;
-    for (const c of calls) {
-      const [status, text] = SETTLE[c.state as keyof typeof SETTLE];
-      finishToolCall(db, c, { status, text, truncated: false }, at);
-      db.run(
-        "UPDATE tool_calls SET state = ?, ended_at = COALESCE(ended_at, ?), child_pid = NULL WHERE id = ?",
-        [status, at, c.id],
-      );
-    }
-    const { usage, turns } = reconcileLedger(db, now);
-    for (const t of running) {
-      const data: Record<string, string> = {};
-      if (t.kind === "compaction") data.turnKind = "compaction";
-      const script = uncertainScript(db, calls, t.id);
-      if (script !== undefined) data.script = script.slice(0, 256);
-      const step = (
-        db
-          .query("SELECT COALESCE(MAX(step), 0) AS step FROM items WHERE turn_id = ?")
-          .get(t.id) as { step: number }
-      ).step;
-      appendItems(
-        db,
-        t.convId,
-        t.id,
-        [
-          {
-            kind: "error",
-            step,
-            body: {
-              code: "interrupted",
-              message: TURN_INTERRUPTED,
-              ...(Object.keys(data).length === 0 ? {} : { data }),
-            },
-          },
-        ],
-        at,
-      );
-    }
-    return { killed, approvals, toolCalls: calls.length, usage, turns };
-  })();
-}
-
-/**
- * reconcile, then the sandbox files a killed tars left (its socket and run record), which
- * otherwise stay until the next script run. A left child group's leader is the pid its run
- * record names.
- */
-export async function reconcileAtStart(
-  db: Database,
-  data: string,
-  now: Date,
-  kill: (pid: number, signal: NodeJS.Signals) => void = process.kill,
-): Promise<ReconcileReport> {
-  const dying = new Set<number>();
-  const report = reconcile(db, now, (pid, signal) => {
-    kill(pid, signal);
-    dying.add(-pid);
-  });
-  await removeStaleRuns(data, dying);
-  return report;
-}
-
-/** The script whose outcome is unknown: an approved call that may have run, by its approval. */
-function uncertainScript(
-  db: Database,
-  calls: ReturnType<typeof unfinishedToolCalls>,
-  turnId: string,
-): string | undefined {
-  for (const c of calls) {
-    if (c.turnId !== turnId || SETTLE[c.state as keyof typeof SETTLE][0] !== "interrupted")
-      continue;
-    const row = db.query("SELECT fields FROM approvals WHERE tool_call_id = ?").get(c.id) as {
-      fields: string;
-    } | null;
-    if (row !== null) return (JSON.parse(row.fields) as ApprovalFields).script;
-  }
-  return undefined;
-}
 
 export function reconcileSummary(r: ReconcileReport): string | undefined {
   if (r.killed + r.approvals + r.toolCalls + r.usage + r.turns === 0) return undefined;

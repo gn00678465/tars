@@ -2,17 +2,18 @@
 import type { Database } from "bun:sqlite";
 import { BACKGROUND_CONTEXT as BG } from "@earendil-works/chord/context";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { join, resolve as resolvePath } from "node:path";
 import { resolvePaths, type Env, type TarsPaths } from "../../../src/core/paths.ts";
 import type { SecretName } from "../../../src/core/secrets.ts";
 import type { ModelEntry } from "../../../src/features/agent/catalog.ts";
 import { CONFIG_TEMPLATE } from "../../../src/features/agent/config.ts";
-import type { CoreDeps, CoreFrontend } from "../../../src/features/agent/core/deps.ts";
+import type { CoreDeps, RunTarsOptions } from "../../../src/features/agent/core/deps.ts";
+import type { Frontend } from "../../../src/features/agent/frontend.ts";
 import {
-  createPiEngine,
-  type PiEngine,
-  type PiEngineOptions,
-  type PiTurnInput,
+  createEngine,
+  type Engine,
+  type EngineOptions,
+  type TurnInput,
 } from "../../../src/features/agent/core/engine.ts";
 import { openPiStorage } from "../../../src/features/agent/core/harness.ts";
 import { openDb } from "../../../src/features/agent/db.ts";
@@ -27,10 +28,45 @@ import { startFakeAnthropic, type FakeAnthropic } from "../../fakes/anthropic.ts
 import type { ChildPlan } from "./pi-child.ts";
 import { fakeSecrets, tempHome, TEST_NOW, type FakeSecrets } from "../../helpers.ts";
 import { installSample, sampleScript } from "../script/sample.ts";
-import { configWith, MODEL_ENTRY, MODEL_ID, writeCatalog } from "./engine-fixture.ts";
 import { readItems } from "../../../src/features/agent/store.ts";
 
-export { configWith, MODEL_ENTRY, MODEL_ID };
+export const MODEL_ID = "model-a";
+export const REPO = resolvePath(import.meta.dir, "../../..");
+
+export const MODEL_ENTRY: ModelEntry = {
+  provider: "anthropic",
+  id: MODEL_ID,
+  label: "Model A",
+  status: "active",
+  default: true,
+  contextWindow: 200000,
+  maxOutput: 32000,
+  effortLevels: ["low", "medium", "high"],
+  thinkingTypes: ["adaptive", "disabled"],
+  price: { input: 3, output: 15, cacheRead: 0.3, cacheWrite: 3.75 },
+  pricedAt: "2026-11-19",
+  firstSeen: "2026-11-19",
+  lastSeen: "2026-11-19",
+};
+
+/** config.toml text with some `key = value` lines of the template replaced. */
+export function configWith(values: Readonly<Record<string, string | number | boolean>>): string {
+  let text = CONFIG_TEMPLATE;
+  for (const [key, value] of Object.entries(values)) {
+    const line = new RegExp(`^${key} = .*$`, "m");
+    if (!line.test(text)) throw new Error(`no ${key} in CONFIG_TEMPLATE`);
+    text = text.replace(
+      line,
+      `${key} = ${typeof value === "string" ? JSON.stringify(value) : value}`,
+    );
+  }
+  return text;
+}
+
+export function writeCatalog(paths: TarsPaths, models: readonly ModelEntry[]): void {
+  mkdirSync(paths.config, { recursive: true });
+  writeFileSync(paths.modelsFile, `${JSON.stringify({ version: 1, models }, null, 2)}\n`);
+}
 
 /** Timers below this run on real time: Pi paces its own progress commits with short ones. */
 const REAL_BELOW_MS = 1000;
@@ -47,7 +83,7 @@ export interface TestClock {
   set(ms: number): void;
 }
 
-export interface PiFrontend extends CoreFrontend {
+export interface PiFrontend extends Frontend {
   readonly events: FrontendEvent[];
   readonly shown: ApprovalRecord[];
   readonly pushed: ApprovalRecord[];
@@ -91,7 +127,7 @@ export interface PiHarness {
   readonly env: Env;
   readonly db: Database;
   readonly fake: FakeAnthropic;
-  engine: PiEngine;
+  engine: Engine;
   readonly frontend: PiFrontend;
   readonly clock: TestClock;
   readonly timers: TestTimers;
@@ -100,21 +136,25 @@ export interface PiHarness {
   readonly warnings: string[];
   /** Every tars child run the tool asked for; answered by `runTars`. */
   readonly runs: { argv: readonly string[]; key?: string }[];
-  runTars: (argv: readonly string[]) => Promise<SandboxResult>;
+  runTars: (
+    argv: readonly string[],
+    timeoutMs: number,
+    opts: RunTarsOptions,
+  ) => Promise<SandboxResult>;
   otherSpend: WikiSpend | undefined;
   /** The engine's log lines, parsed. */
   log(): { event: string; [k: string]: unknown }[];
   /** A turn with the default model; the text is the message. */
   turn(
     text: string,
-    more?: Partial<PiTurnInput>,
+    more?: Partial<TurnInput>,
     signal?: AbortSignal,
-  ): ReturnType<PiEngine["runTurn"]>;
+  ): ReturnType<Engine["runTurn"]>;
   /** Closes the engine and Pi's storage, and opens both again, as a restart of tars would. */
-  restart(opts?: PiEngineOptions): Promise<Awaited<ReturnType<PiEngine["start"]>>>;
+  restart(opts?: EngineOptions): Promise<Awaited<ReturnType<Engine["start"]>>>;
   stop(): Promise<void>;
   /** What start() said, when the harness started it. */
-  startReport?: Awaited<ReturnType<PiEngine["start"]>>;
+  startReport?: Awaited<ReturnType<Engine["start"]>>;
 }
 
 export interface PiHarnessOptions {
@@ -123,7 +163,7 @@ export interface PiHarnessOptions {
   readonly config?: string;
   readonly extraEnv?: Env;
   readonly extraSecrets?: Partial<Record<SecretName, string>>;
-  readonly engine?: PiEngineOptions;
+  readonly engine?: EngineOptions;
   /** false: start() is left to the test. */
   readonly start?: boolean;
   /** A HOME piHome made, as a second process sees it: no files are written. */
@@ -224,7 +264,7 @@ export async function piHarness(opts: PiHarnessOptions = {}): Promise<PiHarness>
     env,
     db,
     fake,
-    engine: undefined as unknown as PiEngine,
+    engine: undefined as unknown as Engine,
     frontend,
     clock,
     timers,
@@ -281,15 +321,15 @@ export async function piHarness(opts: PiHarnessOptions = {}): Promise<PiHarness>
     warn: (w) => void warnings.push(w),
     otherSpend: () => spend.value,
     sleep: async (ms) => void sleeps.push(ms),
-    runTars: async (argv, _timeout, o) => {
+    runTars: async (argv, timeoutMs, o) => {
       runs.push({ argv, ...(o.key === undefined ? {} : { key: o.key }) });
-      return h.runTars(argv);
+      return h.runTars(argv, timeoutMs, o);
     },
     readLocal: (name, input, ctx) => runTool(name, input, ctx),
     now: () => clock.now(),
     setTimer,
   });
-  const build = (o: PiEngineOptions) => createPiEngine(deps(), o);
+  const build = (o: EngineOptions) => createEngine(deps(), o);
   h.engine = build(opts.engine ?? {});
   if (opts.start !== false) h.startReport = await h.engine.start();
   return h;
@@ -305,7 +345,7 @@ export const counts = (db: Database) =>
     TABLES.map((t) => [t, (db.query(`SELECT COUNT(*) AS n FROM ${t}`).get() as { n: number }).n]),
   );
 
-export function ended(out: Awaited<ReturnType<PiEngine["runTurn"]>>) {
+export function ended(out: Awaited<ReturnType<Engine["runTurn"]>>) {
   if (out.kind !== "ended") throw new Error(`expected an ended turn, got ${JSON.stringify(out)}`);
   return out;
 }

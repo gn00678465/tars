@@ -53,14 +53,14 @@ export const wireItem = z.discriminatedUnion("kind", [
      */
     uiCall: id.optional(),
   }),
-  /** The text carried over from an earlier conversation, as a marker: `from` is that one's id. */
-  z.strictObject({ ...base, kind: z.literal("carried"), from: id }),
   z.strictObject({
     ...base,
     kind: z.literal("assistant"),
     text: z.string().max(ITEM_TEXT_BYTES),
     truncated: z.boolean(),
     state: z.enum(["complete", "truncated", "aborted", "incomplete"]),
+    /** The Pi entry it was projected from: what turn.submit's fork.entry names. */
+    entry: z.number().int().nonnegative().optional(),
   }),
   z.strictObject({
     ...base,
@@ -148,10 +148,7 @@ export const wireModelRef = z.strictObject({
 export const wireModel = z.strictObject({
   ...wireModelRef.shape,
   label: z.string().max(128),
-  /**
-   * The effective window in tokens, for a usable one: what a continuation's carried text is at
-   * most 40% of.
-   */
+  /** The effective window in tokens, for a usable one. */
   window: z.number().int().positive().optional(),
   /** The model a new conversation gets when none is named. */
   isDefault: z.boolean(),
@@ -172,7 +169,9 @@ export const wireConv = z.strictObject({
   provider: z.string().max(32),
   model: z.string().max(128),
   updatedAt: z.number(),
-  parentId: id.optional(),
+  /** The conversation it was forked from, and at which of its Pi entries. */
+  forkOf: id.optional(),
+  forkEntry: z.number().int().nonnegative().optional(),
   /** Its effort level, which its next turn is sent with unless the model takes another. */
   effort: wireEffort.optional(),
 });
