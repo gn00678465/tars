@@ -13,12 +13,17 @@ import {
   type WireApproval,
   type WireStatus,
 } from "@tars/protocol";
+import { utcDay } from "../../../src/features/agent/catalog.ts";
+import type { ProviderConfig } from "../../../src/features/agent/config.ts";
+import { VOICE_RESERVE_USD_PER_MINUTE } from "../../../src/features/serve/voice.ts";
 /** A summary as the fake model writes it; Pi stores the text as given. */
 const SUMMARY_HEADINGS = ["Goal", "Progress", "Next Steps"];
 import { estimateTokens, utf8Bytes } from "../../../src/features/agent/bytes.ts";
-import { loadConfig } from "../../../src/features/agent/config.ts";
+import { CONFIG_TEMPLATE, loadConfig } from "../../../src/features/agent/config.ts";
+import { startFakeStt, sttText, type FakeStt } from "../../fakes/openrouter-stt.ts";
 import { adjust } from "../../../src/features/agent/ledger.ts";
 import * as approvals from "../../../src/features/agent/approvals.ts";
+import * as questions from "../../../src/features/agent/questions.ts";
 import * as store from "../../../src/features/agent/store.ts";
 import { Dispatch, DROP } from "../../../src/features/serve/dispatch.ts";
 import { wireLookup } from "../../../src/features/serve/wire.ts";
@@ -36,6 +41,7 @@ import {
   type HarnessOptions,
 } from "../agent/engine-fixture.ts";
 import { installSample, sampleScript } from "../script/sample.ts";
+import { ruleFor } from "../../../src/features/agent/core/grants.ts";
 import { adapterFor } from "../../../src/features/agent/provider.ts";
 import { run } from "../../../src/main.ts";
 import { openWikiDb } from "../../../src/features/wiki/db.ts";
@@ -84,6 +90,8 @@ interface Setup {
   log: RecordedLog;
   db: Database;
   reconciled: string[];
+  /** The local end's environment: a test points OpenRouter at its fake here. */
+  env: Record<string, string>;
   /** Sends a client message from `conn`. */
   msg(conn: string, kind: string, p: unknown, extra?: Record<string, unknown>): Promise<string>;
   open(conn: string, jwt?: string): Promise<void>;
@@ -117,6 +125,7 @@ async function setup(
   const hub = testHub({ timers, log, lookup: wireLookup(h.db) });
   const frames: FrameToRelay[] = [];
   const reconciled: string[] = [];
+  const env: Record<string, string> = {};
   const held: (() => void)[] = [];
   const verdicts: Record<string, Verdict> = {
     good: { ok: true, exp: Number.MAX_SAFE_INTEGER },
@@ -151,6 +160,8 @@ async function setup(
     certExpiresAt: () => CERT_EXPIRES,
     secrets: h.secrets,
     mcp: h.mcp,
+    env,
+    warn: () => undefined,
   });
   const s: Setup = {
     h,
@@ -165,6 +176,7 @@ async function setup(
     checking: () => held.length,
     db: h.db,
     reconciled,
+    env,
     async msg(conn, kind, p, extra = {}) {
       const id = `c-${++ids}`;
       await d.onFrame({ t: "msg", conn, m: { v: PROTOCOL_VERSION, id, kind, p, ...extra } });
@@ -2187,6 +2199,7 @@ describe("/beancount-ledger from the web page: the fava-ledger version, no shell
     for (const r of s.h.fake.messages()) {
       const tools = (r.body.tools as { name: string }[]).map((t) => t.name).toSorted();
       expect(tools).toEqual([
+        "ask_owner",
         "file_read",
         "mcp_call",
         "mcp_describe",
@@ -2448,5 +2461,624 @@ describe("T28(d) what the projection gives the page, the wiki and its evidence",
       assistant: "送出了",
     });
     allValid(s);
+  });
+});
+
+describe("T105 conv.access：全面放行與此對話皆允許的訊息", () => {
+  const PUSH = sampleScript({
+    name: "push",
+    tarsLines: [
+      'name = "push"',
+      'summary = "推播"',
+      'domains = ["api.example.com"]',
+      'effects = "external-write"',
+      'args = "--city <名稱>"',
+      'outputs = "一行"',
+      'exit = { 0 = "成功" }',
+    ],
+  });
+  async function two() {
+    const s = await setup();
+    installSample(s.h.paths.scripts, "push", PUSH, VERSION);
+    await s.ready(CONN_A);
+    await s.ready(CONN_B);
+    return s;
+  }
+  /** A conversation started from CONN_A; its first turn says 好. */
+  async function first(s: Setup, p: Record<string, unknown> = {}, requestId = "r-1") {
+    s.h.fake.reply(text("好"));
+    await s.msg(CONN_A, "turn.submit", { requestId, text: "嗨", ...p });
+    await until(() =>
+      s.hub
+        .to(CONN_A, "turn")
+        .some(
+          (m) =>
+            (m.p as { requestId?: string; state: string }).requestId === requestId &&
+            (m.p as { state: string }).state !== "started",
+        ),
+    );
+    await s.d.running;
+    return store.findTurnByRequest(s.db, requestId)?.convId as string;
+  }
+  const access = (s: Setup, conn: string, conv: string) =>
+    s.hub
+      .to(conn, "conv.access")
+      .filter((m) => (m.p as { conv: string }).conv === conv)
+      .map((m) => m.p);
+  const rule = (s: Setup, convId: string, n = 0) =>
+    s.h.engine.grants.addRule(
+      convId,
+      ruleFor(
+        {
+          action: "run_script",
+          script: "push",
+          version: VERSION,
+          summary: "推播",
+          effects: "external-write",
+          domains: [],
+          secret: null,
+          argv: ["script", "run", "push", "--", `city-${n}`],
+        },
+        `source-${n}`,
+      ),
+    );
+
+  test("T105(a) A 打開全面放行 → ack，A、B 都收到 conv.access", async () => {
+    const s = await two();
+    const conv = await first(s);
+    const id = await s.msg(CONN_A, "conv.access.set", { full: true }, { conv });
+    expect(reply(s, CONN_A, id)?.kind).toBe("ack");
+    for (const c of [CONN_A, CONN_B])
+      expect(access(s, c, conv).at(-1)).toEqual({ conv, full: true, allows: [] });
+    allValid(s);
+  });
+
+  test("T105(b)(c) 不存在的對話 not_found，封存的 not_allowed", async () => {
+    const s = await two();
+    const conv = await first(s);
+    const none = await s.msg(
+      CONN_A,
+      "conv.access.set",
+      { full: true },
+      { conv: "01a1fd71-be41-71e7-809a-4bb1e56800ff" },
+    );
+    expect(reason(reply(s, CONN_A, none))).toBe("not_found");
+    await s.msg(CONN_A, "conv.archive", { archived: true }, { conv });
+    const archived = await s.msg(CONN_A, "conv.access.set", { full: true }, { conv });
+    expect(reason(reply(s, CONN_A, archived))).toBe("not_allowed");
+    expect(s.h.engine.access(conv).full).toBe(false);
+  });
+
+  test("T105(d) 已有對話的 turn.submit 帶 fullAccess → bad_message", async () => {
+    const s = await two();
+    const conv = await first(s);
+    const id = await s.msg(
+      CONN_A,
+      "turn.submit",
+      { requestId: "r-2", text: "再", fullAccess: true },
+      { conv },
+    );
+    expect(reason(reply(s, CONN_A, id))).toBe("bad_message");
+    expect(s.h.engine.access(conv).full).toBe(false);
+  });
+
+  test("T105(e) 新對話帶 fullAccess → 第一個回合的 external-write 呼叫不出卡，並收到 conv.access", async () => {
+    const s = await two();
+    s.h.fake.reply(
+      tarsCall("tu1", ["script", "run", "push", "--", "--city", "Taipei"]),
+      text("好"),
+    );
+    await s.msg(CONN_A, "turn.submit", { requestId: "r-1", text: "推播", fullAccess: true });
+    await until(() => ended(s, CONN_A));
+    await s.d.running;
+    const conv = store.findTurnByRequest(s.db, "r-1")?.convId as string;
+    expect(s.hub.to(CONN_A, "approval.request")).toEqual([]);
+    expect(s.db.query("SELECT decided_via, auto_basis FROM approvals").all()).toEqual([
+      { decided_via: "auto", auto_basis: "full_access" },
+    ]);
+    for (const c of [CONN_A, CONN_B])
+      expect(access(s, c, conv)).toContainEqual({ conv, full: true, allows: [] });
+    allValid(s);
+  });
+
+  test("T105(f) 分叉加 fullAccess → 新對話是 full，來源對話不是", async () => {
+    const s = await two();
+    const parent = await first(s);
+    const made = await first(
+      s,
+      {
+        fork: { conv: parent },
+        model: { provider: "anthropic", id: MODEL_ENTRY.id },
+        fullAccess: true,
+      },
+      "r-2",
+    );
+    expect(made).not.toBe(parent);
+    expect(s.h.engine.access(made).full).toBe(true);
+    expect(s.h.engine.access(parent).full).toBe(false);
+  });
+
+  test("T105(g) 封存後再取消封存 → full 是 false，規則是空的", async () => {
+    const s = await two();
+    const conv = await first(s);
+    expect(s.h.engine.setFullAccess(conv, true)).toBe("ok");
+    rule(s, conv);
+    expect(s.h.engine.access(conv).allows).toHaveLength(1);
+    await s.msg(CONN_A, "conv.archive", { archived: true }, { conv });
+    const back = await s.msg(CONN_A, "conv.archive", { archived: false }, { conv });
+    expect(reply(s, CONN_A, back)?.kind).toBe("ack");
+    expect(s.h.engine.access(conv)).toMatchObject({ full: false, allows: [] });
+  });
+
+  test("T105(h) conv.open 在 snapshot 之後送 conv.access", async () => {
+    const s = await two();
+    const conv = await first(s);
+    s.h.engine.setFullAccess(conv, true);
+    await s.msg(CONN_B, "conv.open", {}, { conv });
+    const kinds = s.hub.to(CONN_B).map((m) => m.kind);
+    const snap = kinds.lastIndexOf("conv.snapshot");
+    expect(snap).toBeGreaterThan(-1);
+    expect(kinds.indexOf("conv.access", snap)).toBeGreaterThan(snap);
+    expect(access(s, CONN_B, conv).at(-1)).toMatchObject({ full: true });
+    allValid(s);
+  });
+
+  test("T105(i) conv.allow.revoke：ack，A、B 都收到少了那條規則的 conv.access", async () => {
+    const s = await two();
+    const conv = await first(s);
+    rule(s, conv, 0);
+    rule(s, conv, 1);
+    const allows = s.h.engine.access(conv).allows;
+    const gone = allows[0];
+    const id = await s.msg(CONN_A, "conv.allow.revoke", { ruleId: gone?.id }, { conv });
+    expect(reply(s, CONN_A, id)?.kind).toBe("ack");
+    for (const c of [CONN_A, CONN_B])
+      expect(access(s, c, conv).at(-1)).toEqual({ conv, full: false, allows: allows.slice(1) });
+    const again = await s.msg(CONN_A, "conv.allow.revoke", { ruleId: gone?.id }, { conv });
+    expect(reason(reply(s, CONN_A, again))).toBe("not_found");
+    const all = await s.msg(CONN_A, "conv.allow.revoke", { ruleId: "all" }, { conv });
+    expect(reply(s, CONN_A, all)?.kind).toBe("ack");
+    expect(access(s, CONN_B, conv).at(-1)).toEqual({ conv, full: false, allows: [] });
+    allValid(s);
+  });
+});
+
+describe("T113 serve 的提問", () => {
+  const CARD = {
+    title: "確認行程偏好",
+    questions: [{ question: "室內還是戶外？", options: [{ label: "室內" }, { label: "戶外" }] }],
+  };
+  async function asked() {
+    const s = await setup();
+    await s.ready(CONN_A);
+    await s.ready(CONN_B);
+    s.h.fake.reply(toolUse("q1", "ask_owner", CARD), text("好"));
+    await s.msg(CONN_A, "turn.submit", { requestId: "r-1", text: "問我" });
+    await until(() => s.hub.to(CONN_B, "question.request").length === 1);
+    const q = (s.hub.to(CONN_B, "question.request")[0]!.p as { question: { questionId: string } })
+      .question;
+    return { s, q };
+  }
+
+  test("T113(a)(b) question.request broadcast；B 回答後 A 收到 other_device、B 收到 this", async () => {
+    const { s, q } = await asked();
+    // Copied: Bun's toMatchObject writes its matchers into the object it reads.
+    const sent = structuredClone(s.hub.to(CONN_A, "question.request")[0]?.p) as {
+      question: { questionId: string; title: string; callId: unknown };
+    };
+    expect([sent.question.questionId, sent.question.title, typeof sent.question.callId]).toEqual([
+      q.questionId,
+      "確認行程偏好",
+      "string",
+    ]);
+    const id = await s.msg(CONN_B, "question.answer", {
+      questionId: q.questionId,
+      answers: [{ kind: "choice", choices: [1] }],
+    });
+    expect(reply(s, CONN_B, id)?.kind).toBe("ack");
+    await until(() => ended(s, CONN_A));
+    await s.d.running;
+    expect(s.hub.to(CONN_A, "question.resolved").map((m) => structuredClone(m.p))).toEqual([
+      {
+        questionId: q.questionId,
+        state: "answered",
+        source: "other_device",
+        at: expect.any(Number),
+      },
+    ]);
+    expect(s.hub.to(CONN_B, "question.resolved").map((m) => structuredClone(m.p))).toMatchObject([
+      { state: "answered", source: "this" },
+    ]);
+    const again = await s.msg(CONN_A, "question.answer", {
+      questionId: q.questionId,
+      answers: [{ kind: "choice", choices: [0] }],
+    });
+    expect(reply(s, CONN_A, again)?.p).toEqual({
+      reason: "already_decided",
+      state: "answered",
+      source: "other_device",
+    });
+    allValid(s);
+  });
+
+  test("T113(c) hello.pending 有提問 id 時補送；pending 的提問隨 hello 重送", async () => {
+    const { s, q } = await asked();
+    const C = "33333333-3333-4333-8333-333333333333";
+    await s.open(C);
+    await s.msg(C, "hello", {});
+    expect(s.hub.to(C, "question.request")).toHaveLength(1);
+    await s.msg(CONN_B, "question.answer", {
+      questionId: q.questionId,
+      answers: [{ kind: "skip" }],
+    });
+    await until(() => ended(s, CONN_A));
+    await s.d.running;
+    const D = "44444444-4444-4444-8444-444444444444";
+    await s.open(D);
+    await s.msg(D, "hello", { pending: [q.questionId] });
+    expect(s.hub.to(D, "question.request")).toEqual([]);
+    expect(s.hub.to(D, "question.resolved").map((m) => structuredClone(m.p))).toEqual([
+      {
+        questionId: q.questionId,
+        state: "answered",
+        source: "other_device",
+        at: expect.any(Number),
+      },
+    ]);
+    allValid(s);
+  });
+
+  test("T113(d) 給錯的索引 → bad_message，卡仍在等", async () => {
+    const { s, q } = await asked();
+    const id = await s.msg(CONN_B, "question.answer", {
+      questionId: q.questionId,
+      answers: [{ kind: "choice", choices: [3] }],
+    });
+    expect(reason(reply(s, CONN_B, id))).toBe("bad_message");
+    expect(s.hub.to(CONN_A, "question.resolved")).toEqual([]);
+    await s.msg(CONN_B, "turn.abort", {}, { conv: s.d.current?.frontend.convId });
+    await s.d.running;
+  });
+
+  test("T113(d) 推播文字是 需要回答：<title>", async () => {
+    const runs: string[][] = [];
+    const timers = manualTimers();
+    const { Notifier } = await import("../../../src/features/serve/notify.ts");
+    const n = new Notifier({
+      config: { script: "push", args: ["{title}", "{body}"], on_connect: false },
+      run: async (argv) => {
+        runs.push([...argv]);
+        return 0;
+      },
+      now: timers.now,
+      timers,
+      log: recordedLog(),
+      turnRunning: () => false,
+      turnMayRunTool: () => false,
+    });
+    await n.question({ body: { title: "確認行程偏好", questions: [] } } as never);
+    expect(runs).toEqual([
+      ["script", "run", "push", "--", "TARS 等待回答", "需要回答：確認行程偏好"],
+    ]);
+  });
+
+  test("T113(e) 溢位：40 張核准加 25 張提問，hello.pending 64 個、pending.check 補第 65 個，每個 id 恰好一則", async () => {
+    const s = await setup();
+    const { convId, turnId } = seedTurn(s.db, {});
+    const ids: string[] = [];
+    for (let i = 0; i < 65; i++) {
+      const call = `1:c${i}`;
+      s.db.run(
+        `INSERT INTO tool_calls (id, turn_id, conv_id, step, provider_call_id, name, input, state)
+         VALUES (?, ?, ?, 1, ?, 'tars', '{}', 'received')`,
+        [call, turnId, convId, call],
+      );
+      if (i < 40)
+        ids.push(
+          approvals.createOnce(s.db, {
+            toolCallId: call,
+            convId,
+            fields: {
+              action: "run_script",
+              script: "push",
+              version: VERSION,
+              summary: "推播",
+              effects: "external-write",
+              domains: [],
+              secret: null,
+              argv: ["script", "run", "push", "--", `${i}`],
+            },
+            now: s.timers.now(),
+            timeoutS: 600,
+          }).id,
+        );
+      else
+        ids.push(
+          questions.createOnce(s.db, {
+            toolCallId: call,
+            convId,
+            body: {
+              title: "問",
+              questions: [{ question: "q", options: [{ label: "a" }, { label: "b" }] }],
+            },
+            now: s.timers.now(),
+            timeoutS: 600,
+          }).id,
+        );
+    }
+    await s.ready(CONN_A);
+    await s.ready(CONN_B);
+    expect(s.hub.to(CONN_A, "approval.request")).toHaveLength(40);
+    expect(s.hub.to(CONN_A, "question.request")).toHaveLength(25);
+    await s.d.onFrame({ t: "close", conn: CONN_A });
+    for (const [i, id] of ids.entries()) {
+      const out =
+        i < 40
+          ? await s.h.engine.decide({
+              approvalId: id,
+              decision: "denied",
+              hash: approvals.get(s.db, id)?.hash ?? "",
+              via: "remote",
+              conn: CONN_B,
+            })
+          : await s.h.engine.answer({ questionId: id, answers: [{ kind: "skip" }], conn: CONN_B });
+      expect(out.kind).toBe("ok");
+    }
+    const A2 = "55555555-5555-4555-8555-555555555555";
+    await s.open(A2);
+    await s.msg(A2, "hello", { pending: ids.slice(0, 64) });
+    const check = await s.msg(A2, "pending.check", { ids: ids.slice(64) });
+    expect(reply(s, A2, check)?.kind).toBe("ack");
+    const got = [
+      ...s.hub.to(A2, "approval.resolved").map((m) => (m.p as { approvalId: string }).approvalId),
+      ...s.hub.to(A2, "question.resolved").map((m) => (m.p as { questionId: string }).questionId),
+    ];
+    expect(got.toSorted()).toEqual(ids.toSorted());
+    expect(s.hub.to(A2, "approval.request")).toEqual([]);
+    expect(s.hub.to(A2, "question.request")).toEqual([]);
+    allValid(s);
+  });
+
+  test("T113(f) pending.check 裡的 pending id 與不存在的 id → 都不送訊息，照樣 ack", async () => {
+    const { s, q } = await asked();
+    const before = s.hub.to(CONN_A).length;
+    const id = await s.msg(CONN_A, "pending.check", {
+      ids: [q.questionId, "01a1fd71-be41-71e7-809a-4bb1e56800ff"],
+    });
+    expect(
+      s.hub
+        .to(CONN_A)
+        .slice(before)
+        .map((m) => [m.kind, m.re]),
+    ).toEqual([["ack", id]]);
+    await s.msg(CONN_A, "turn.abort", {}, { conv: s.d.current?.frontend.convId });
+    await s.d.running;
+  });
+});
+
+describe("T114 serve 的時間", () => {
+  test("T114(a)–(d) item 與 snapshot 的 at、turn 的 at、snapshot 的 turns、status 的 timeZone", async () => {
+    const s = await setup();
+    await s.ready(CONN_A);
+    s.h.fake.reply(text("好"));
+    await s.msg(CONN_A, "turn.submit", { requestId: "r-1", text: "嗨" });
+    await until(() => ended(s, CONN_A));
+    await s.d.running;
+    const conv = store.findTurnByRequest(s.db, "r-1")?.convId as string;
+    const rows = s.db
+      .query("SELECT seq, created_at AS at FROM items WHERE conv_id = ? ORDER BY seq")
+      .all(conv) as { seq: number; at: number }[];
+    const atOf = new Map(rows.map((r) => [r.seq, r.at]));
+    const live = s.hub
+      .to(CONN_A, "item")
+      .map((m) => (m.p as { item: { seq: number; at?: number } }).item);
+    expect(live.length).toBeGreaterThan(0);
+    for (const i of live) expect([i.seq, i.at]).toEqual([i.seq, atOf.get(i.seq)]);
+    const turn = s.db
+      .query("SELECT id, started_at AS s, ended_at AS e, state FROM turns")
+      .get() as {
+      id: string;
+      s: number;
+      e: number;
+      state: string;
+    };
+    const turns = s.hub.to(CONN_A, "turn").map((m) => m.p as { state: string; at?: number });
+    expect(turns.map((t) => [t.state, t.at])).toEqual([
+      ["started", turn.s],
+      ["completed", turn.e],
+    ]);
+    const id = await s.msg(CONN_A, "conv.open", {}, { conv });
+    const snap = reply(s, CONN_A, id)?.p as {
+      items: { seq: number; at?: number }[];
+      turns: unknown[];
+    };
+    for (const i of snap.items) expect([i.seq, i.at]).toEqual([i.seq, atOf.get(i.seq)]);
+    expect(snap.turns).toEqual([
+      { turn: turn.id, startedAt: turn.s, endedAt: turn.e, state: turn.state },
+    ]);
+    const st = await s.msg(CONN_A, "status.get", {});
+    expect((reply(s, CONN_A, st) as { p: WireStatus }).p.timeZone).toBe(s.h.engine.timeZone);
+    expect(s.h.engine.timeZone).toBe("Asia/Taipei");
+    allValid(s);
+  });
+});
+
+describe("voice.transcribe", () => {
+  const KEY = "key-now";
+  const AUDIO = Buffer.alloc(1_500, 7).toString("base64");
+  const ON = CONFIG_TEMPLATE.replace(
+    "[providers.openrouter]\nenabled = false",
+    "[providers.openrouter]\nenabled = true",
+  );
+  const stts: FakeStt[] = [];
+  afterEach(() => {
+    for (const f of stts.splice(0)) f.stop();
+  });
+
+  async function voiceSetup(opts: { key?: boolean; config?: string } = {}) {
+    const s = await setup({
+      config: opts.config ?? ON,
+      ...(opts.key === false ? {} : { extraSecrets: { "llm:openrouter": KEY } }),
+    });
+    const stt = startFakeStt();
+    stts.push(stt);
+    s.env.TARS_E2E_OPENROUTER_BASE_URL = stt.url;
+    await s.ready(CONN_A);
+    return { s, stt };
+  }
+  const voiceOf = async (s: Setup) => {
+    const m = reply(s, CONN_A, await s.msg(CONN_A, "status.get", {}));
+    return (m?.p as WireStatus | undefined)?.voice;
+  };
+  const result = (s: Setup, re: string) =>
+    s.hub.to(CONN_A, "voice.result").find((m) => m.re === re)?.p;
+  const transcribe = (s: Setup, extra: Record<string, unknown> = {}) =>
+    s.msg(CONN_A, "voice.transcribe", { audio: AUDIO, format: "webm", durationMs: 4000 }, extra);
+
+  test("status says voice is ready with OpenRouter on and its key; else why not", async () => {
+    expect(await voiceOf((await voiceSetup()).s)).toEqual({ ready: true });
+    expect(await voiceOf((await voiceSetup({ key: false })).s)).toEqual({
+      ready: false,
+      reason: "no_key",
+    });
+    expect(await voiceOf((await voiceSetup({ config: CONFIG_TEMPLATE })).s)).toEqual({
+      ready: false,
+      reason: "not_configured",
+    });
+  });
+
+  test("the text comes back to the page that asked, booked to its conversation; every page's spend moves", async () => {
+    const { s, stt } = await voiceSetup();
+    await s.ready(CONN_B);
+    stt.reply(sttText("打開 README.md", 0.0625));
+    const id = await transcribe(s, { conv: "conv-x" });
+    await until(() => result(s, id) !== undefined);
+    expect(result(s, id)).toEqual({ state: "ok", text: "打開 README.md", costUsd: 0.0625 });
+    expect(s.hub.to(CONN_B, "voice.result")).toEqual([]);
+    expect(
+      s.db
+        .query("SELECT conv_id, turn_id, cost_usd FROM usage WHERE provider = 'openrouter'")
+        .all(),
+    ).toEqual([{ conv_id: "conv-x", turn_id: null, cost_usd: 0.0625 }]);
+    // The web page's cost figures: the status every page gets after it.
+    await until(() => s.reconciled.includes("openrouter"));
+    const last = s.hub.to(CONN_B, "status").at(-1)?.p as WireStatus;
+    expect(last.providers.find((p) => p.name === "openrouter")?.spentUsd).toBe(0.0625);
+    allValid(s);
+  });
+
+  test("a failure says why, and nothing is reconciled when nothing was spent", async () => {
+    const { s, stt } = await voiceSetup();
+    stt.reply({ status: 402, body: { error: { code: 402, message: "Insufficient credits" } } });
+    const id = await transcribe(s);
+    await until(() => result(s, id) !== undefined);
+    expect(result(s, id)).toEqual({ state: "failed", reason: "credits", costUsd: 0 });
+    expect(s.reconciled).toEqual([]);
+    allValid(s);
+  });
+
+  test("no key: failed no_key, nothing sent", async () => {
+    const { s, stt } = await voiceSetup({ key: false });
+    const id = await transcribe(s);
+    await until(() => result(s, id) !== undefined);
+    expect(result(s, id)).toEqual({ state: "failed", reason: "no_key" });
+    expect(stt.requests).toEqual([]);
+  });
+
+  test("a login run out gets auth_expired: nothing sent, nothing booked", async () => {
+    const { s, stt } = await voiceSetup();
+    spyOn(s.hub.registry, "valid").mockReturnValueOnce(false);
+    const id = await transcribe(s);
+    expect(reason(reply(s, CONN_A, id))).toBe("auth_expired");
+    await Bun.sleep(50);
+    expect(stt.requests).toEqual([]);
+    expect(result(s, id)).toBeUndefined();
+    expect(s.db.query("SELECT COUNT(*) AS n FROM usage").get()).toEqual({ n: 0 });
+  });
+
+  test("T130(f) one at a time per connection; the connection's other requests do not wait for it", async () => {
+    const { s, stt } = await voiceSetup();
+    stt.reply({ hang: true }, sttText("另一頁", 0.001));
+    const first = await transcribe(s);
+    await until(() => stt.requests.length === 1);
+    const second = await transcribe(s);
+    expect(reason(reply(s, CONN_A, second))).toBe("busy");
+    // Another page's connection is not held by this one.
+    await s.ready(CONN_B);
+    const other = await s.msg(CONN_B, "voice.transcribe", {
+      audio: AUDIO,
+      format: "webm",
+      durationMs: 4000,
+    });
+    await until(() => s.hub.to(CONN_B, "voice.result").some((m) => m.re === other));
+    expect(s.hub.to(CONN_B, "voice.result")[0]?.p).toMatchObject({ state: "ok", text: "另一頁" });
+    // Answered while the transcription still waits.
+    const st = await s.msg(CONN_A, "status.get", {});
+    expect(reply(s, CONN_A, st)?.kind).toBe("status");
+    expect(result(s, first)).toBeUndefined();
+    // The page goes away: the request is given up and booked as may-have-run.
+    await s.d.onFrame({ t: "close", conn: CONN_A });
+    await until(
+      () =>
+        (s.db.query("SELECT state FROM usage").get() as { state: string } | null)?.state ===
+        "estimated",
+    );
+  });
+
+  test("T130(j) two pages at once with room for one reservation: one row, one request", async () => {
+    // Spend that leaves room under the nearer cap for one 4-second reservation, not two.
+    const reserveUsd = (4_000 / 60_000) * VOICE_RESERVE_USD_PER_MINUTE;
+    const { s, stt } = await voiceSetup();
+    const cfg = (await loadConfig(s.h.paths)).config.providers.openrouter as ProviderConfig;
+    const room = Math.min(cfg.quota_usd * cfg.stop_ratio, cfg.daily_cap_usd);
+    const day = utcDay(s.h.clock.now());
+    s.db.run(
+      `INSERT INTO usage (turn_id, conv_id, step, attempt, provider, model, state, reserved_usd,
+         max_tokens, cost_usd, cost_source, price, at, day, month)
+       VALUES (NULL, '', 0, 1, 'openrouter', 'v', 'final', 0, 0, ?, 'provider', '{}', ?, ?, ?)`,
+      [room - reserveUsd * 1.5, s.h.clock.now().getTime(), day, day.slice(0, 7)],
+    );
+    let release = () => undefined as void;
+    stt.reply({ until: new Promise<void>((r) => (release = r)), next: sttText("好", 0.001) });
+    await s.ready(CONN_B);
+    const body = { audio: AUDIO, format: "webm", durationMs: 4000 };
+    const [a, b] = await Promise.all([
+      s.msg(CONN_A, "voice.transcribe", body),
+      s.msg(CONN_B, "voice.transcribe", body),
+    ]);
+    const answer = (conn: string, re: string) =>
+      s.hub.to(conn, "voice.result").find((m) => m.re === re)?.p as
+        | Extract<ServerMessage, { kind: "voice.result" }>["p"]
+        | undefined;
+    await until(
+      () => stt.requests.length === 1 && (answer(CONN_A, a) ?? answer(CONN_B, b)) !== undefined,
+    );
+    const refused = answer(CONN_A, a) ?? answer(CONN_B, b);
+    expect(["daily_cap", "budget_stopped"]).toContain(refused?.reason ?? "");
+    expect(s.db.query("SELECT COUNT(*) AS n FROM usage WHERE state = 'reserved'").get()).toEqual({
+      n: 1,
+    });
+    release();
+    await until(() => answer(CONN_A, a) !== undefined && answer(CONN_B, b) !== undefined);
+    expect(stt.requests).toHaveLength(1);
+    expect(
+      s.db.query("SELECT state FROM usage WHERE turn_id IS NULL AND model != 'v'").all(),
+    ).toEqual([{ state: "final" }]);
+  });
+
+  test("audio that is not base64, or too long, is bad_message", async () => {
+    const { s } = await voiceSetup();
+    const bad = await s.msg(CONN_A, "voice.transcribe", {
+      audio: "not base64!",
+      format: "webm",
+      durationMs: 4000,
+    });
+    expect(reason(reply(s, CONN_A, bad))).toBe("bad_message");
+    const long = await s.msg(CONN_A, "voice.transcribe", {
+      audio: AUDIO,
+      format: "webm",
+      durationMs: 60_000,
+    });
+    expect(reason(reply(s, CONN_A, long))).toBe("bad_message");
   });
 });

@@ -247,6 +247,8 @@ export async function serve(ctx: ServeContext): Promise<number> {
       certExpiresAt: () => certExpiresAt,
       secrets: ctx.secrets,
       mcp,
+      env: ctx.env,
+      warn,
     });
 
     const d = dispatch;

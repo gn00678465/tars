@@ -1,6 +1,7 @@
 import type { NotifyConfig } from "../agent/config.ts";
 import type { Log } from "../agent/log.ts";
 import { shortId } from "../agent/store.ts";
+import type { QuestionRecord } from "../agent/questions.ts";
 import type { ApprovalRecord } from "../agent/types.ts";
 import type { Timers } from "./access.ts";
 
@@ -10,7 +11,7 @@ const BATCH_MS = 60_000;
 const REPLACED_EVERY_MS = 60 * 60 * 1000;
 const ORIGIN_CHARS = 60;
 
-export type NotifyKind = "approval" | "connect" | "replaced";
+export type NotifyKind = "approval" | "question" | "connect" | "replaced";
 
 export interface NotifyDeps {
   /** undefined: not configured, or the script or its key is missing (checked at start). */
@@ -122,6 +123,12 @@ export class Notifier {
       () => true,
       true,
     );
+  }
+
+  /** ask_owner's card waits as an approval does, so it goes at once the same way (M5-D15). */
+  question(q: QuestionRecord): Promise<void> {
+    if (!this.configured) return Promise.resolve();
+    return this.enqueue("question", "TARS 等待回答", `需要回答：${q.body.title}`, () => true, true);
   }
 
   linkConnected(): void {

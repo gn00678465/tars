@@ -10,10 +10,18 @@ import {
 import { cutUtf8, utf8Bytes } from "../agent/bytes.ts";
 import type { Engine } from "../agent/core/engine.ts";
 import type { Frontend, FrontendEvent } from "../agent/frontend.ts";
+import type { QuestionRecord } from "../agent/questions.ts";
 import type { ApprovalRecord } from "../agent/types.ts";
 import type { Registry, Timers } from "./access.ts";
 import type { Notifier } from "./notify.ts";
-import { toWire, wireApproval, wireBytes, wireData, type WireLookup } from "./wire.ts";
+import {
+  toWire,
+  wireApproval,
+  wireBytes,
+  wireData,
+  wireQuestion,
+  type WireLookup,
+} from "./wire.ts";
 
 const DELTA_EVERY_MS = 80;
 
@@ -96,6 +104,7 @@ export async function decideApproval(
     hash: m.p.hash,
     via: "remote",
     conn,
+    ...(m.p.scope === undefined ? {} : { scope: m.p.scope }),
   });
   switch (out.kind) {
     case "ok":
@@ -177,11 +186,17 @@ export class RemoteFrontend implements Frontend {
         this.compacting = false;
         this.running = "";
         this.onTurnStart(e.turnId);
+        const startedAt = this.hub.lookup.turnTimes?.(e.turnId)?.startedAt;
         broadcast(this.hub, () =>
           message(
             this.hub,
             "turn",
-            { turn: e.turnId, requestId: this.requestId, state: "started" },
+            {
+              turn: e.turnId,
+              requestId: this.requestId,
+              state: "started",
+              ...(startedAt === undefined ? {} : { at: startedAt }),
+            },
             this.conv(),
           ),
         );
@@ -248,6 +263,24 @@ export class RemoteFrontend implements Frontend {
         }
         return;
       }
+      case "question_resolved": {
+        if (e.state === "answered") this.setPhase("thinking");
+        const conn = this.hub.lookup.answeredConn?.(e.questionId);
+        for (const r of this.hub.registry.ready()) {
+          const source =
+            e.state !== "answered" ? undefined : conn === r.conn ? "this" : "other_device";
+          this.hub.send(
+            r.conn,
+            message(this.hub, "question.resolved", {
+              questionId: e.questionId,
+              state: e.state,
+              at: e.at,
+              ...(source === undefined ? {} : { source }),
+            }),
+          );
+        }
+        return;
+      }
       case "turn_end":
         this.flush();
         this.running = "";
@@ -255,12 +288,15 @@ export class RemoteFrontend implements Frontend {
         this.phase = undefined;
         this.ended = true;
         this.compacting = false;
+        const endedAt =
+          this.turnId === undefined ? undefined : this.hub.lookup.turnTimes?.(this.turnId)?.endedAt;
         broadcast(this.hub, () =>
           message(
             this.hub,
             "turn",
             {
               ...(this.turnId === undefined ? {} : { turn: this.turnId }),
+              ...(endedAt === undefined ? {} : { at: endedAt }),
               requestId: this.requestId,
               // A turn that ends is never running; that would be a failure.
               state: e.state === "running" ? "failed" : e.state,
@@ -300,7 +336,9 @@ export class RemoteFrontend implements Frontend {
   async showApproval(record: ApprovalRecord): Promise<void> {
     this.setPhase("waiting_approval");
     broadcast(this.hub, () =>
-      message(this.hub, "approval.request", { approval: wireApproval(record) }),
+      message(this.hub, "approval.request", {
+        approval: wireApproval(record, this.hub.lookup),
+      }),
     );
     // A notification put off while a tool might run can go now: the card is pending.
     this.hub.notifier.poke();
@@ -308,6 +346,18 @@ export class RemoteFrontend implements Frontend {
 
   push(record: ApprovalRecord): Promise<void> {
     return this.hub.notifier.approval(record);
+  }
+
+  pushQuestion(record: QuestionRecord): Promise<void> {
+    return this.hub.notifier.question(record);
+  }
+
+  async showQuestion(record: QuestionRecord): Promise<void> {
+    this.setPhase("waiting_approval");
+    broadcast(this.hub, () =>
+      message(this.hub, "question.request", { question: wireQuestion(record) }),
+    );
+    this.hub.notifier.poke();
   }
 
   dispose(): void {

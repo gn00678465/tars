@@ -45,6 +45,8 @@ async function serveOn(o: Parameters<typeof mcpEngine>[0] = {}) {
     changed: () => undefined,
     secrets: e.h.secrets,
     mcp: e.h.mcp,
+    env: {},
+    warn: () => undefined,
   });
   const send = async (conn: string, kind: string, p: unknown, extra = {}) => {
     const id = `c-${++ids}`;

@@ -1,6 +1,12 @@
 import { z } from "zod";
 import { envelope, id } from "./envelope.ts";
-import { DELTA_BYTES, MODELS, SNAPSHOT_ITEMS } from "./limits.ts";
+import {
+  ALLOW_LABEL_CHARS,
+  DELTA_BYTES,
+  MAX_CONVERSATION_ALLOWS,
+  MODELS,
+  SNAPSHOT_ITEMS,
+} from "./limits.ts";
 import {
   wireApproval,
   wireCatalogEntry,
@@ -12,11 +18,15 @@ import {
   wirePhase,
   wireRunning,
   wireStatus,
+  wireTurnTime,
 } from "./wire.ts";
 import { mcpListResult, mcpResult, pluginListResult } from "./plugin.ts";
+import { QUESTION_STATES, wireQuestion } from "./question.ts";
+import { voiceResult } from "./voice.ts";
 import { wikiList, wikiPage, wikiSearch, wikiSource, wikiStatus } from "./wiki.ts";
 
-const decided = z.enum(["approved", "denied", "expired", "cancelled"]);
+/** answered only for a question card (M5-D15). */
+const decided = z.enum(["approved", "denied", "expired", "cancelled", "answered"]);
 /** Which connection decided: the one this goes to, or another browser. */
 const source = z.enum(["this", "other_device"]);
 
@@ -72,6 +82,8 @@ export const serverMessage = z.discriminatedUnion("kind", [
       epoch: id,
       items: z.array(wireItem).max(SNAPSHOT_ITEMS),
       more: z.boolean(),
+      /** The turns the items belong to, with their times by the local end's clock (epoch ms). */
+      turns: z.array(wireTurnTime).max(SNAPSHOT_ITEMS).optional(),
       running: wireRunning.optional(),
       /**
        * A compaction of this conversation is under way: one the owner asked for, or the one a
@@ -90,6 +102,8 @@ export const serverMessage = z.discriminatedUnion("kind", [
       /** The local end's figures for reason: amounts, limits, the provider. */
       data: wireData.optional(),
       costUsd: z.number().optional(),
+      /** started: when it started; any other state: when it ended (local clock, epoch ms). */
+      at: z.number().optional(),
     }),
   ),
   /** What the running turn is doing now; sent when it changes. */
@@ -117,6 +131,34 @@ export const serverMessage = z.discriminatedUnion("kind", [
       source: source.optional(),
     }),
   ),
+  /** A question card waiting for the owner, to every page (M5-D15). */
+  envelope("question.request", z.strictObject({ question: wireQuestion })),
+  envelope(
+    "question.resolved",
+    z.strictObject({
+      questionId: id,
+      state: z.enum(QUESTION_STATES),
+      /** For an answer: this connection's or another's. */
+      source: source.optional(),
+      at: z.number().optional(),
+    }),
+  ),
+  /**
+   * A conversation's full access and allow-for-this-conversation rules, kept only in the local
+   * end's memory (M5-D2, D9): to every page on each change, and after conv.open's snapshot.
+   */
+  envelope(
+    "conv.access",
+    z.strictObject({
+      conv: id,
+      full: z.boolean(),
+      allows: z
+        .array(z.strictObject({ id, label: z.string().max(ALLOW_LABEL_CHARS) }))
+        .max(MAX_CONVERSATION_ALLOWS),
+    }),
+  ),
+  /** The answer to voice.transcribe, only to the page that asked. */
+  envelope("voice.result", voiceResult),
   /** A compaction the owner asked for: once when it starts, once when it ends. */
   envelope(
     "compact",
