@@ -18,7 +18,15 @@ import {
   readLockInfo,
 } from "../../../src/features/agent/db.ts";
 import { spent } from "../../../src/features/agent/ledger.ts";
-import { agentDb, insertItems, isolatedPaths, NOW, PROVIDER, seedTurn } from "./db-fixture.ts";
+import {
+  agentDb,
+  insertItems,
+  insertToolCalls,
+  isolatedPaths,
+  NOW,
+  PROVIDER,
+  seedTurn,
+} from "./db-fixture.ts";
 
 async function refusal(promise: Promise<unknown>): Promise<TarsError> {
   try {
@@ -120,11 +128,11 @@ describe("openSqlite", () => {
 });
 
 describe("openDb", () => {
-  test("an empty database migrates to version 11 with every table, and nothing to wipe", async () => {
+  test("an empty database migrates to version 13 with every table, and nothing to wipe", async () => {
     const { db } = await agentDb();
-    expect(MIGRATIONS.length).toBe(11);
+    expect(MIGRATIONS.length).toBe(13);
     expect(db.query("SELECT value FROM meta WHERE key = 'schema_version'").get()).toEqual({
-      value: "11",
+      value: "13",
     });
     // No conversation: Q3 records no deletion and leaves no cleanup pending.
     expect(db.query("SELECT COUNT(*) AS n FROM deletions").get()).toEqual({ n: 0 });
@@ -145,6 +153,7 @@ describe("openDb", () => {
       "items",
       "mcp_servers",
       "meta",
+      "questions",
       "tool_calls",
       "turns",
       "usage",
@@ -218,7 +227,7 @@ describe("openDb", () => {
     },
   );
 
-  test("version 2 to 11 adds parent_id, request_id and its index, the epoch, the deletion columns, Auto's, the run keys, Pi's columns and the MCP servers", async () => {
+  test("version 2 to 13 adds parent_id, request_id and its index, the epoch, the deletion columns, Auto's, the run keys, Pi's columns and the MCP servers", async () => {
     const paths = isolatedPaths();
     mkdirSync(paths.agent, { recursive: true });
     const v2 = new Database(paths.agentDb, { create: true });
@@ -232,7 +241,7 @@ describe("openDb", () => {
       ["conversations", "turns"].map((t) => db.query(`SELECT * FROM ${t} ORDER BY 1, 2`).all());
     const changed = (m: Master) =>
       m.type === "table" &&
-      ["conversations", "turns", "approvals", "tool_calls", "items"].includes(m.name);
+      ["conversations", "turns", "approvals", "tool_calls", "items", "usage"].includes(m.name);
     const added = new Set([
       "turns_request_id",
       "conversations_active",
@@ -245,6 +254,10 @@ describe("openDb", () => {
       "sqlite_autoindex_mcp_servers_1",
       "sqlite_autoindex_mcp_servers_2",
       "sqlite_autoindex_mcp_servers_3",
+      "questions",
+      "questions_conv",
+      "sqlite_autoindex_questions_1",
+      "sqlite_autoindex_questions_2",
     ]);
     const before = { master: master(v2), rows: dump(v2) };
     v2.close();
@@ -255,6 +268,12 @@ describe("openDb", () => {
     );
     const sqlOf = (ms: Master[], name: string) =>
       ms.find((m) => m.type === "table" && m.name === name)?.sql as string;
+    // Version 12: a transcription's usage row has no turn.
+    expect(sqlOf(after, "usage")).toBe(
+      sqlOf(before.master, "usage")
+        .replace("CREATE TABLE usage", 'CREATE TABLE "usage"')
+        .replace("turn_id TEXT NOT NULL REFERENCES", "turn_id TEXT REFERENCES"),
+    );
     const plus = (sql: string, column: string) =>
       `${sql.slice(0, sql.lastIndexOf(")"))}, ${column})`;
     const plusAll = (sql: string, ...columns: string[]) => columns.reduce(plus, sql);
@@ -329,7 +348,7 @@ describe("openDb", () => {
       ),
     );
     expect(db.query("SELECT value FROM meta WHERE key = 'schema_version'").get()).toEqual({
-      value: "11",
+      value: "13",
     });
     expect(readEpoch(db)).toMatch(/^[0-9a-f]{32}$/);
     db.close();
@@ -406,6 +425,106 @@ describe("openDb", () => {
     expect(
       db.query("SELECT parent_id, fork_of FROM conversations WHERE id = ?").get(convId),
     ).toEqual({ parent_id: null, fork_of: null });
+    db.close();
+  });
+
+  test("T111(d) version 11 to 13: a broken reference outside usage from before the upgrade does not block it", async () => {
+    const paths = isolatedPaths();
+    mkdirSync(paths.agent, { recursive: true });
+    const v11 = new Database(paths.agentDb, { create: true });
+    for (const sql of MIGRATIONS.slice(0, 11)) if (!sql.startsWith("--")) v11.exec(sql);
+    v11.run("INSERT INTO meta (key, value) VALUES ('schema_version', '11')");
+    const { convId } = seedTurn(v11);
+    // Foreign keys are off on this connection: an approval of a tool call that is gone.
+    v11.run(
+      `INSERT INTO approvals (id, tool_call_id, conv_id, hash, fields, state, created_at, expires_at)
+       VALUES ('a1', 'gone', ?, 'h', '{}', 'denied', 1, 2)`,
+      [convId],
+    );
+    const broken = v11.query("PRAGMA foreign_key_check").all();
+    expect(broken).toMatchObject([{ table: "approvals", parent: "tool_calls" }]);
+    v11.close();
+    const db = await openDb(paths);
+    expect(db.query("SELECT value FROM meta WHERE key = 'schema_version'").get()).toEqual({
+      value: "13",
+    });
+    expect(db.query("PRAGMA foreign_key_check").all()).toEqual(broken);
+    db.close();
+  });
+
+  test.each([
+    ["approvals", "UPDATE approvals SET tool_call_id = 'gone'"],
+    ["usage", "UPDATE usage SET turn_id = 'gone'"],
+  ])("T111(e) an upgrade step that breaks a reference in %s is rolled back", async (_, sql) => {
+    const paths = isolatedPaths();
+    const current = await openDb(paths);
+    const { turnId, convId } = seedTurn(current);
+    insertToolCalls(current, [
+      { id: "c1", turnId, convId, step: 1, providerCallId: "p1", name: "tars", input: {} },
+    ]);
+    current.run(
+      `INSERT INTO approvals (id, tool_call_id, conv_id, hash, fields, state, created_at, expires_at)
+       VALUES ('a1', 'c1', ?, 'h', '{}', 'denied', 1, 2)`,
+      [convId],
+    );
+    current.run(
+      `INSERT INTO usage (turn_id, conv_id, step, attempt, provider, model, state, reserved_usd,
+         max_tokens, cost_usd, cost_source, price, at, day, month)
+       VALUES (?, ?, 1, 1, 'anthropic', 'm', 'final', 0, 0, 0.1, 'provider', '{}', 1, '2026-11-19', '2026-11')`,
+      [turnId, convId],
+    );
+    current.close();
+    // Deferred, the step's broken reference is still there when the upgrade checks.
+    const step = `PRAGMA defer_foreign_keys=ON;\n${sql};`;
+    const err = await refusal(openSqlite(paths.agentDb, [...MIGRATIONS, step], { backup: true }));
+    expect(err.message).toBe("資料庫升級後有失效的參照，升級已取消");
+    const db = await openDb(paths);
+    expect(db.query("SELECT value FROM meta WHERE key = 'schema_version'").get()).toEqual({
+      value: String(MIGRATIONS.length),
+    });
+    expect(db.query("PRAGMA foreign_key_check").all()).toEqual([]);
+    db.close();
+  });
+
+  test.each([
+    [
+      "an open without backup (as wiki.db's) runs its upgrade past an old broken reference in usage",
+      false,
+    ],
+    ["agent.db already at the latest version, opened with backup, keeps one too", true],
+  ])("T111(d2) %s", async (_, steady) => {
+    const paths = isolatedPaths();
+    mkdirSync(paths.agent, { recursive: true });
+    const file = steady ? paths.agentDb : join(paths.agent, "other.db");
+    const migrations = steady
+      ? MIGRATIONS
+      : [
+          `CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+           CREATE TABLE turns (id TEXT PRIMARY KEY);
+           CREATE TABLE usage (id INTEGER PRIMARY KEY AUTOINCREMENT, turn_id TEXT NOT NULL REFERENCES turns(id));`,
+          "CREATE TABLE extra (id INTEGER PRIMARY KEY);",
+        ];
+    // The old file, before the open under test: at v1 for the upgrade, at the latest otherwise.
+    (
+      await openSqlite(file, steady ? migrations : migrations.slice(0, 1), { backup: steady })
+    ).close();
+    const raw = new Database(file);
+    // Foreign keys are off on this connection: a usage row of a turn that is gone.
+    if (steady)
+      raw.run(
+        `INSERT INTO usage (turn_id, conv_id, step, attempt, provider, model, state, reserved_usd,
+           max_tokens, cost_usd, cost_source, price, at, day, month)
+         VALUES ('gone', 'c', 1, 1, 'anthropic', 'm', 'final', 0, 0, 0.1, 'provider', '{}', 1, '2026-11-19', '2026-11')`,
+      );
+    else raw.run("INSERT INTO usage (turn_id) VALUES ('gone')");
+    const broken = raw.query("PRAGMA foreign_key_check").all();
+    expect(broken).toMatchObject([{ table: "usage", parent: "turns" }]);
+    raw.close();
+    const db = await openSqlite(file, migrations, steady ? { backup: true } : {});
+    expect(db.query("SELECT value FROM meta WHERE key = 'schema_version'").get()).toEqual({
+      value: String(migrations.length),
+    });
+    expect(db.query("PRAGMA foreign_key_check").all()).toEqual(broken);
     db.close();
   });
 

@@ -19,7 +19,10 @@ import {
 import type { Provider } from "../../../core/secrets.ts";
 import { loadBoot, type BootFile } from "../../session/boot.ts";
 import { loadWikiIndexBlock } from "../../wiki/index-file.ts";
+import { MAX_CONVERSATION_ALLOWS, type QuestionAnswer } from "@tars/protocol";
 import * as approvals from "../approvals.ts";
+import { answersFit } from "../question.ts";
+import * as questions from "../questions.ts";
 import { estimateTokens, utf8Bytes } from "../bytes.ts";
 import { effectiveEffort } from "../effort.ts";
 import { refuseReuse } from "../idempotency.ts";
@@ -62,6 +65,8 @@ import { createTarsExtension, toolKit, type ExtensionHost, type Summarizer } fro
 import { createMcpExtension, MODEL_TOOL_SPECS } from "./mcp-plugin.ts";
 import {
   ApprovalWake,
+  QuestionWake,
+  questionResolvedEvent,
   createApprovalBus,
   createSignalOutbox,
   resolvedEvent,
@@ -70,6 +75,7 @@ import {
 } from "./gate.ts";
 import { guardApi, tarsDetail, tarsReason, type GuardHost } from "./guard.ts";
 import { openTarsHarness, whenPiQuiet, type PiLimits } from "./harness.ts";
+import { createGrants, ruleFor, type AccessSnapshot, type Rule } from "./grants.ts";
 import { createTarsModels } from "./models.ts";
 import { copyForkHistory, createProjector, type ProjectionHooks } from "./project.ts";
 
@@ -91,6 +97,8 @@ export interface TurnInput {
   readonly uiCall?: string;
   /** Contract 10: a new conversation from this one's reply at `entry` (default: its last one). Only without convId. */
   readonly fork?: { readonly convId: string; readonly entry?: number };
+  /** Full access for the conversation this turn starts, a fork included (M5-D2). Only without convId. */
+  readonly fullAccess?: true;
 }
 
 type EndState = Exclude<TurnState, "running" | "interrupted">;
@@ -123,6 +131,16 @@ export interface DecideInput {
   readonly hash: string;
   readonly via: "tty" | "remote";
   /** With remote: the page connection's id. */
+  readonly conn?: string;
+  /** With approved: also for the conversation from now on, when the card may take it (M5-D9). */
+  readonly scope?: "conversation";
+}
+
+/** A page's answer to ask_owner's card (M5-D15). */
+export interface AnswerInput {
+  readonly questionId: string;
+  readonly answers: readonly QuestionAnswer[];
+  /** The page connection's id. */
   readonly conn?: string;
 }
 
@@ -229,19 +247,31 @@ export function createEngine(deps: CoreDeps, opts: EngineOptions = {}) {
   };
   const tarsModels = createTarsModels(deps, (api) => guardApi(api, guardHost));
 
+  /** Only in this process's memory (M5-D1): gone on a restart, an archive or a deletion. */
+  const accessListeners = new Set<(convId: string) => void>();
+  const grants = createGrants((convId) => {
+    for (const l of accessListeners) l(convId);
+  });
   const bus = createApprovalBus({ deps, frontendOf: (convId) => live.get(convId)?.frontend });
   const send = (taskId: number, approvalId: string) =>
     H().signal(taskId as unknown as TaskId, ApprovalWake, approvalId, {}, BG);
+  const sendQuestion = (taskId: number, questionId: string) =>
+    H().signal(taskId as unknown as TaskId, QuestionWake, questionId, {}, BG);
   const outbox = createSignalOutbox({
     deps,
     signal: (taskId, approvalId) =>
       opts.signal === undefined
         ? send(taskId, approvalId)
         : opts.signal(() => send(taskId, approvalId)),
+    signalQuestion: (taskId, questionId) =>
+      opts.signal === undefined
+        ? sendQuestion(taskId, questionId)
+        : opts.signal(() => sendQuestion(taskId, questionId)),
   });
   const host: ExtensionHost = {
     deps,
     bus,
+    grants,
     liveTurn: liveByPi,
     system: () => system,
     ...(opts.faults === undefined ? {} : { faults: opts.faults }),
@@ -416,6 +446,8 @@ export function createEngine(deps: CoreDeps, opts: EngineOptions = {}) {
       const prior = store.turnByRequest(db, input.requestId);
       if (prior !== undefined) return resend(prior);
     }
+    if (input.convId !== undefined && input.fullAccess !== undefined)
+      return rejected("bad_request");
     if (input.convId !== undefined && quarantine.has(input.convId)) return rejected("busy");
     // When tars received the message: its <tars-time>, taken before any compaction.
     const receivedAt = deps.now();
@@ -484,7 +516,14 @@ export function createEngine(deps: CoreDeps, opts: EngineOptions = {}) {
       receivedAt,
       timeZone: deps.timeZone,
       via: frontend.via,
-      mode: frontend.via === "remote" && approvals.mode(db) === "auto" ? "Auto" : "Manual",
+      mode:
+        frontend.via !== "remote"
+          ? "Manual"
+          : input.fullAccess === true || (input.convId !== undefined && grants.full(input.convId))
+            ? "Full access（只對這個對話）"
+            : approvals.mode(db) === "auto"
+              ? "Auto"
+              : "Manual",
       skills,
       mcp: deps.mcp.listed(),
       memory,
@@ -552,6 +591,9 @@ export function createEngine(deps: CoreDeps, opts: EngineOptions = {}) {
       if (prior !== undefined) return resend(prior);
       throw err;
     }
+    // The new conversation's, never the fork's source: set before Pi asks for any tool.
+    if (input.fullAccess === true && existing === undefined && frontend.via === "remote")
+      grants.setFull(convId, true);
     // In inflight before any await: a resend of this requestId must find it here, not in Pi.
     const run = (async () => {
       await opts.faults?.("A");
@@ -852,6 +894,7 @@ export function createEngine(deps: CoreDeps, opts: EngineOptions = {}) {
       via: "remote",
       emit: () => {},
       showApproval: async () => {},
+      showQuestion: async () => {},
     };
     return settle(prior.convId, prior.id, s, silent, settled);
   }
@@ -1009,11 +1052,38 @@ export function createEngine(deps: CoreDeps, opts: EngineOptions = {}) {
   // --- Approvals (contract 7).
 
   async function decide(d: DecideInput): Promise<approvals.DecideOutcome> {
-    const out = await whenPiQuiet(deps.storage, () =>
-      approvals.decideOnce(db, { ...d, id: d.approvalId, now: now() }, (toolCallId) => {
+    let ruled: string | undefined;
+    // One synchronous callback: the check, the compare-and-set and the rule, with no await
+    // between, so two pages approving at once cannot both take the last room (M5-D9).
+    const out = await whenPiQuiet(deps.storage, (): approvals.DecideOutcome => {
+      let rule: { convId: string; rule: Rule } | undefined;
+      const r = d.scope === undefined ? undefined : approvals.get(db, d.approvalId);
+      if (r !== undefined && r.state === "pending") {
+        if (
+          d.decision !== "approved" ||
+          live.get(r.convId)?.frontend.via !== "remote" ||
+          !approvals.conversationEligible(db, r.id)
+        )
+          return { kind: "not_allowed" };
+        const { approvalId: _a, expiresAt: _e, ...fields } = r.fields;
+        const next = ruleFor(fields, r.id);
+        if (
+          grants.existing(r.convId, next) === undefined &&
+          grants.rules(r.convId).length >= MAX_CONVERSATION_ALLOWS
+        )
+          return { kind: "not_allowed" };
+        rule = { convId: r.convId, rule: next };
+      }
+      const o = approvals.decideOnce(db, { ...d, id: d.approvalId, now: now() }, (toolCallId) => {
         if (store.toolCallKey(db, toolCallId)?.reused === true) refuseReuse(db, toolCallId);
-      }),
-    );
+      });
+      if (o.kind === "ok" && o.state === "approved" && rule !== undefined) {
+        grants.addRule(rule.convId, rule.rule);
+        ruled = rule.convId;
+      }
+      return o;
+    });
+    if (ruled !== undefined) grants.changed(ruled);
     if (out.kind !== "ok") return out;
     const r = approvals.get(db, d.approvalId);
     if (r !== undefined) live.get(r.convId)?.frontend.emit(resolvedEvent(r));
@@ -1022,16 +1092,42 @@ export function createEngine(deps: CoreDeps, opts: EngineOptions = {}) {
     return out;
   }
 
+  /**
+   * ask_owner's answer (M5-D15): checked against the card, then one compare-and-set in Pi's quiet
+   * moment, as decide is; only the first answer is taken.
+   */
+  async function answer(a: AnswerInput): Promise<questions.AnswerOutcome> {
+    const out = await whenPiQuiet(deps.storage, (): questions.AnswerOutcome => {
+      const q = questions.get(db, a.questionId);
+      if (q === undefined) return { kind: "not_found" };
+      if (q.state === "pending" && !answersFit(q.body, a.answers)) return { kind: "invalid" };
+      return questions.answerOnce(db, {
+        id: a.questionId,
+        answers: a.answers,
+        ...(a.conn === undefined ? {} : { conn: a.conn }),
+        now: now(),
+      });
+    });
+    const q = questions.get(db, a.questionId);
+    if (q !== undefined && q.state !== "pending")
+      live.get(q.convId)?.frontend.emit(questionResolvedEvent(q));
+    if (out.kind !== "ok") return out;
+    log.log("question", { state: "answered" });
+    await outbox.flush();
+    return out;
+  }
+
   // --- Abort (contract 8).
 
   async function abort(convId: string): Promise<void> {
     const at = now();
-    const cancelled = await whenPiQuiet(deps.storage, () =>
+    const [cancelled, asked] = await whenPiQuiet(deps.storage, () =>
       db
         .transaction(() => {
           const rows = approvals.cancelConversation(db, convId, at);
+          const qs = questions.cancelConversation(db, convId, at);
           store.abortRunning(db, convId, at);
-          return rows;
+          return [rows, qs] as const;
         })
         .immediate(),
     );
@@ -1042,6 +1138,7 @@ export function createEngine(deps: CoreDeps, opts: EngineOptions = {}) {
     }
     const fe = live.get(convId)?.frontend;
     for (const r of cancelled) fe?.emit(resolvedEvent(r));
+    for (const q of asked) fe?.emit(questionResolvedEvent(q));
   }
 
   // --- Start (contract 8).
@@ -1149,13 +1246,45 @@ export function createEngine(deps: CoreDeps, opts: EngineOptions = {}) {
     await harness?.close(BG);
   }
 
+  /** Why a conversation's access cannot change: missing, archived or its content deleted. */
+  function accessProblem(convId: string): "not_found" | "not_allowed" | undefined {
+    const row = db
+      .query("SELECT archived_at AS a, content_deleted_at AS d FROM conversations WHERE id = ?")
+      .get(convId) as { a: number | null; d: number | null } | null;
+    if (row === null) return "not_found";
+    return row.a !== null || row.d !== null ? "not_allowed" : undefined;
+  }
+
   return {
     runTurn,
     compact,
     decide,
+    answer,
+    /** The owner's time zone, as tool results and the status carry it (M5-D7). */
+    timeZone: deps.timeZone,
+    /** A conversation's full access and rules, as conv.access says them. */
+    access: (convId: string): AccessSnapshot => grants.snapshot(convId),
+    setFullAccess(convId: string, on: boolean): "ok" | "not_found" | "not_allowed" {
+      const problem = accessProblem(convId);
+      if (problem !== undefined) return problem;
+      grants.setFull(convId, on);
+      return "ok";
+    },
+    revokeAllow(convId: string, ruleId: string): "ok" | "not_found" {
+      if (accessProblem(convId) === "not_found") return "not_found";
+      return grants.revoke(convId, ruleId) || ruleId === "all" ? "ok" : "not_found";
+    },
+    /** An archive or a deletion: the conversation's access is gone, and stays gone on unarchive. */
+    clearAccess: (convId: string) => grants.clear(convId),
+    onAccessChange(listener: (convId: string) => void): () => void {
+      accessListeners.add(listener);
+      return () => void accessListeners.delete(listener);
+    },
     abort,
     start,
     close,
+    /** For tests: the grants of this process. */
+    grants,
     /** For tests: the conversations start() left in quarantine. */
     quarantined: () => [...quarantine],
     harness: H,

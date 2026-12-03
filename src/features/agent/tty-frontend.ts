@@ -155,8 +155,8 @@ export class TtyFrontend implements Frontend {
       prompt.abort();
       return this.err(RESOLVED_TEXT[e.state] ?? e.state);
     }
-    // The owner typed the message.
-    if (e.type === "turn_start") return;
+    // The owner typed the message; a question card never reaches a terminal.
+    if (e.type === "turn_start" || e.type === "question_resolved") return;
     if (e.type === "notice") return this.err(noticeText(e.code, e.data));
     this.endLine(true);
     const u = e.usage;
@@ -202,6 +202,9 @@ export class TtyFrontend implements Frontend {
     this.endLine();
     this.io.err(visible(line));
   }
+
+  /** The gate refuses ask_owner here before a row exists (M5-D15). */
+  async showQuestion(): Promise<void> {}
 
   /** Shows the card and starts the prompt; the answer goes to engine.decide, not back here. */
   async showApproval(approval: ApprovalRecord): Promise<void> {

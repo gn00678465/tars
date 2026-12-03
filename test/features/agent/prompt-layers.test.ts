@@ -262,10 +262,10 @@ describe("T45 and T46 the time and the status a message carries", () => {
     ended(await remote(h, "three"));
     ended(await h.turn("four"));
     expect([0, 1, 2, 3].map(status)).toEqual([
-      ["入口：終端", "不可用：ui_show（只在遠端網頁能用）", "核准模式：Manual"],
-      ["入口：遠端網頁", "可用：ui_show", "核准模式：Manual"],
-      ["入口：遠端網頁", "可用：ui_show", "核准模式：Auto"],
-      ["入口：終端", "不可用：ui_show（只在遠端網頁能用）", "核准模式：Manual"],
+      ["入口：終端", "不可用：ui_show、ask_owner（只在遠端網頁能用）", "核准模式：Manual"],
+      ["入口：遠端網頁", "可用：ui_show、ask_owner", "核准模式：Manual"],
+      ["入口：遠端網頁", "可用：ui_show、ask_owner", "核准模式：Auto"],
+      ["入口：終端", "不可用：ui_show、ask_owner（只在遠端網頁能用）", "核准模式：Manual"],
     ]);
   });
 });
@@ -416,6 +416,7 @@ describe("T49 the tool's time is fixed once", () => {
       {
         deps: { now: () => new Date(at), timeZone: "Asia/Taipei" } as never,
         bus: {} as never,
+        grants: {} as never,
         liveTurn: () => undefined,
         system: () => [],
       },

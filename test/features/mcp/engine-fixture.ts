@@ -82,24 +82,30 @@ export async function mcpEngine(
     h,
     fake,
     fakes: [fake],
-    async turn(calls, t = {}) {
-      h.fake.reply(
-        ...calls.map(([tool, input]) => toolUse(`tu${++ids}`, tool, input)),
-        text(t.text ?? "好"),
-      );
-      const out = await h.engine.runTurn(
-        {
-          provider: "anthropic",
-          model: MODEL_ID,
-          effort: "medium",
-          text: "做",
-          ...(t.convId === undefined ? {} : { convId: t.convId }),
-        },
-        h.frontend,
-        t.signal ?? new AbortController().signal,
-      );
-      if (out.kind !== "ended") throw new Error(JSON.stringify(out));
-      return out;
+    turn(calls, t = {}) {
+      const turn = (async () => {
+        h.fake.reply(
+          ...calls.map(([tool, input]) => toolUse(`tu${++ids}`, tool, input)),
+          text(t.text ?? "好"),
+        );
+        const out = await h.engine.runTurn(
+          {
+            provider: "anthropic",
+            model: MODEL_ID,
+            effort: "medium",
+            text: "做",
+            ...(t.convId === undefined ? {} : { convId: t.convId }),
+          },
+          h.frontend,
+          t.signal ?? new AbortController().signal,
+        );
+        if (out.kind !== "ended") throw new Error(JSON.stringify(out));
+        return out;
+      })();
+      // A test that fails before awaiting its turn leaves it to the teardown, which closes Pi
+      // under it: that rejection is not the test's error (mutant-kit counts it as a broken file).
+      turn.catch(() => undefined);
+      return turn;
     },
     sent: (i) => JSON.stringify(h.fake.messages()[i]?.body.messages),
     toolsSent: (i) => JSON.stringify(h.fake.messages()[i]?.body.tools),

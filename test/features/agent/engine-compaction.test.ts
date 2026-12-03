@@ -266,10 +266,10 @@ describe("automatic compaction", () => {
   test("when that compaction fails over the stop line, the message is stopped unsent", async () => {
     const h = await setup();
     const convId = await seed(h, 2);
-    // A stop line of 12,000 tokens: the summary request, without the system, fits; the turn, with
+    // A stop line of 13,000 tokens: the summary request, without the system, fits; the turn, with
     // a SOUL.md of about 6,000 tokens, does not.
     writeFileSync(h.paths.soul, `# Soul\n${"s".repeat(10000)}\n`);
-    overLine(h, { context_stop_ratio: 0.6 });
+    overLine(h, { context_stop_ratio: 0.65 });
     h.fake.reply({ kind: "http_error", status: 400, type: "invalid_request_error" });
     const out = await run(h, "short", convId);
     expect(out).toMatchObject({ kind: "rejected", reason: "conv_too_long" });
@@ -362,7 +362,7 @@ describe("after a compaction", () => {
 
   test("every way a turn ends keeps the next request valid", async () => {
     // Room for all seven endings under the compact line, so none starts a compaction of its own.
-    const h = await setup({ max_input_tokens: 22000 });
+    const h = await setup({ max_input_tokens: 23000 });
     const convId = await seed(h, 2);
     h.fake.reply(summaryReply());
     await compact(h, convId);

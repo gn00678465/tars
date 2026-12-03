@@ -10,7 +10,7 @@ import { mcpWorld, type McpWorld } from "./fixture.ts";
 const COUNTED = ["conversations", "turns", "items", "usage", "approvals"];
 
 describe("T69 database", () => {
-  test("T69(a) a version 10 file with conversations and approvals keeps every count at 11", async () => {
+  test("T69(a) a version 10 file with conversations and approvals keeps every count at 13", async () => {
     const paths = isolatedPaths();
     mkdirSync(paths.agent, { recursive: true });
     const v10 = new Database(paths.agentDb, { create: true });
@@ -32,9 +32,9 @@ describe("T69 database", () => {
     const before = count(v10);
     v10.close();
     const db = await openDb(paths);
-    expect(MIGRATIONS.length).toBe(11);
+    expect(MIGRATIONS.length).toBe(13);
     expect(db.query("SELECT value FROM meta WHERE key = 'schema_version'").get()).toEqual({
-      value: "11",
+      value: "13",
     });
     expect(count(db)).toEqual(before);
     expect(db.query("SELECT COUNT(*) AS n FROM mcp_servers").get()).toEqual({ n: 0 });

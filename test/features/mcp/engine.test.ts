@@ -18,12 +18,13 @@ afterEach(stopEngines);
 const READ = ["mcp_call", { server: "search", tool: "web_search", arguments: { q: "x" } }] as const;
 
 describe("T64 layer 0", () => {
-  test("(a) seven tools in order, the three MCP descriptions word for word", () => {
+  test("(a) eight tools in order, the three MCP descriptions word for word", () => {
     expect(MODEL_TOOL_SPECS.map((t) => t.name)).toEqual([
       "skill_load",
       "file_read",
       "ui_show",
       "tars",
+      "ask_owner",
       "mcp_list",
       "mcp_describe",
       "mcp_call",
@@ -66,7 +67,7 @@ describe("T64 layer 0", () => {
       expect(t.outputLimits?.maxBytes ?? 0).toBeGreaterThan(TOOL_RESULT_BYTES_MAX);
   });
 
-  test("(d) the thinking key binds the seven tools", async () => {
+  test("(d) the thinking key binds the eight tools", async () => {
     const e = await mcpEngine();
     const out = await e.turn([], { text: "a" });
     const system = buildSystem(await loadBoot(e.h.paths));
@@ -89,6 +90,7 @@ describe("T65 the two extensions", () => {
       "file_read",
       "tars",
       "ui_show",
+      "ask_owner",
       "mcp_list",
       "mcp_describe",
       "mcp_call",

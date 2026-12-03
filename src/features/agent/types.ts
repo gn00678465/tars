@@ -12,6 +12,7 @@ export const TOOL_NAMES = [
   "file_read",
   "tars",
   "ui_show",
+  "ask_owner",
   "mcp_list",
   "mcp_describe",
   "mcp_call",
@@ -290,7 +291,9 @@ export type RejectReason =
   /** The conversation has a turn running, or Pi work start() could not end yet (contract 8). */
   | "busy"
   /** No finished reply to fork from at that entry (contract 10). */
-  | "fork_point_invalid";
+  | "fork_point_invalid"
+  /** fullAccess with an existing conversation: only a new one takes it (M5-D2). */
+  | "bad_request";
 
 /** Why a turn ended as failed. */
 export type FailReason =

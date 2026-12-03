@@ -277,6 +277,7 @@ async function bench(h: PiHarness): Promise<Bench> {
       shows: [],
       pushes: [],
       emit: (e) => void events.push(e),
+      showQuestion: async () => {},
       showApproval: async () => {
         b.frontend.shows.push(now);
         await b.show();

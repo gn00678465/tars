@@ -149,10 +149,19 @@ export function listConversations(db: Database, opts: { archived?: boolean } = {
 /** Why a conversation cannot be archived now: a turn (a compaction is one) or an approval waits. */
 export type ArchiveBlock = "running" | "approval";
 
+/** A dry run reads a database older than version 13 as it is: one without questions has none. */
+const hasQuestions = (db: Database) =>
+  db.query("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'questions'").get() !==
+  null;
+
 export const archiveBlocker = (db: Database, id: string): ArchiveBlock | undefined =>
   db.query("SELECT 1 FROM turns WHERE conv_id = ? AND state = 'running'").get(id) !== null
     ? "running"
-    : db.query("SELECT 1 FROM approvals WHERE conv_id = ? AND state = 'pending'").get(id) !== null
+    : db.query("SELECT 1 FROM approvals WHERE conv_id = ? AND state = 'pending'").get(id) !==
+          null ||
+        (hasQuestions(db) &&
+          db.query("SELECT 1 FROM questions WHERE conv_id = ? AND state = 'pending'").get(id) !==
+            null)
       ? "approval"
       : undefined;
 
@@ -399,13 +408,19 @@ function measure(db: Database, conv: Conversation, pi: readonly number[]): Delet
   const approvals = db
     .query(`SELECT COUNT(*) AS n, ${blob("fields")} AS b FROM approvals WHERE conv_id = ?`)
     .get(conv.id) as { n: number; b: number };
+  const questions = hasQuestions(db)
+    ? (db
+        .query(`SELECT ${blob("body")} + ${blob("answer")} AS b FROM questions WHERE conv_id = ?`)
+        .get(conv.id) as { b: number })
+    : { b: 0 };
   const piRows = pi.length === 0 ? { entries: 0, bytes: 0 } : piMeasure(db, pi);
   return {
     conv,
     items: items.n,
     toolCalls: calls.n,
     approvals: approvals.n,
-    bytes: items.b + calls.b + approvals.b + Buffer.byteLength(conv.title) + piRows.bytes,
+    bytes:
+      items.b + calls.b + approvals.b + questions.b + Buffer.byteLength(conv.title) + piRows.bytes,
     piEntries: piRows.entries,
     pi,
   };
@@ -602,6 +617,9 @@ export function deleteArchivedContent(
         db.run("DELETE FROM items WHERE conv_id = ?", [conv.id]);
         db.run(`UPDATE tool_calls SET input = ${CLEARED} WHERE conv_id = ?`, [conv.id]);
         db.run(`UPDATE approvals SET fields = ${CLEARED} WHERE conv_id = ?`, [conv.id]);
+        db.run(`UPDATE questions SET body = ${CLEARED}, answer = NULL WHERE conv_id = ?`, [
+          conv.id,
+        ]);
         db.run("UPDATE conversations SET title = '', content_deleted_at = ? WHERE id = ?", [
           at,
           conv.id,

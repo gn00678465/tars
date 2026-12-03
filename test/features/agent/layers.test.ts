@@ -68,13 +68,13 @@ describe("T45 time", () => {
 describe("T46 status", () => {
   test("T46 the terminal: no ui_show, always Manual", () => {
     expect(tarsStatus({ via: "tty", mode: "Manual" })).toBe(
-      "<tars-status>\n入口：終端\n不可用：ui_show（只在遠端網頁能用）\n核准模式：Manual\n</tars-status>",
+      "<tars-status>\n入口：終端\n不可用：ui_show、ask_owner（只在遠端網頁能用）\n核准模式：Manual\n</tars-status>",
     );
   });
 
   test("T46 the web page: ui_show, and its mode", () => {
     expect(tarsStatus({ via: "remote", mode: "Manual" })).toBe(
-      "<tars-status>\n入口：遠端網頁\n可用：ui_show\n核准模式：Manual\n</tars-status>",
+      "<tars-status>\n入口：遠端網頁\n可用：ui_show、ask_owner\n核准模式：Manual\n</tars-status>",
     );
     expect(tarsStatus({ via: "remote", mode: "Auto" })).toContain("核准模式：Auto");
   });

@@ -218,6 +218,49 @@ export const TOOL_SPECS: readonly ToolSpec[] = [
       additionalProperties: false,
     },
   },
+  // Frozen with the rest of layer 0 (M5-D15): any change to its bytes is a layer-0 change.
+  {
+    name: "ask_owner",
+    description:
+      "在遠端網頁的輸入框上方顯示一張提問卡，問擁有者 1 到 3 題，每題 2 到 4 個選項，可複選、可自填、可略過；擁有者回答後才回傳結果。只在缺少擁有者的偏好或決定、而且無法從對話與資料判斷時使用，不要用它代替動作核准。只在遠端網頁能用，這次能不能用看最後一個 <tars-status>。",
+    inputSchema: {
+      type: "object",
+      properties: {
+        title: { type: "string", description: "一行說明在問什麼，例如：確認行程偏好" },
+        questions: {
+          type: "array",
+          minItems: 1,
+          maxItems: 3,
+          items: {
+            type: "object",
+            properties: {
+              question: { type: "string" },
+              multiple: { type: "boolean", description: "可複選；預設 false" },
+              options: {
+                type: "array",
+                minItems: 2,
+                maxItems: 4,
+                items: {
+                  type: "object",
+                  properties: {
+                    label: { type: "string" },
+                    description: { type: "string" },
+                    recommended: { type: "boolean" },
+                  },
+                  required: ["label"],
+                  additionalProperties: false,
+                },
+              },
+            },
+            required: ["question", "options"],
+            additionalProperties: false,
+          },
+        },
+      },
+      required: ["title", "questions"],
+      additionalProperties: false,
+    },
+  },
 ];
 
 /**

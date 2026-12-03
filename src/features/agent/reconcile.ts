@@ -59,6 +59,11 @@ export function reconcileRows(
        WHERE state = 'pending'`,
       [at],
     ).changes;
+    db.run(
+      `UPDATE questions SET state = 'expired', decided_at = ?, decided_via = 'restart'
+       WHERE state = 'pending'`,
+      [at],
+    );
     for (const c of calls)
       db.run(
         "UPDATE tool_calls SET state = ?, ended_at = COALESCE(ended_at, ?), child_pid = NULL WHERE id = ?",

@@ -1,4 +1,4 @@
-// tars inside Pi: its four tools, the system sections, and the tool and compaction hooks.
+// tars inside Pi: its five tools, the system sections, and the tool and compaction hooks.
 import type { Context } from "@earendil-works/chord/context";
 import {
   CompactionTask,
@@ -16,6 +16,8 @@ import {
 } from "@earendil-works/pi-durable";
 import type { Message } from "@earendil-works/pi-ai";
 import * as approvals from "../approvals.ts";
+import { answerText } from "../question.ts";
+import * as questions from "../questions.ts";
 import { estimateTokens, utf8Bytes } from "../bytes.ts";
 import { TOOL_RESULT_BYTES_MAX } from "../config.ts";
 import { clipForModel, toolTime } from "../layers.ts";
@@ -261,6 +263,18 @@ export function createTarsExtension(host: ExtensionHost, opts: ExtensionOptions)
         return fromOutcome(o);
       },
     }),
+    // Runs only once the gate found the card answered; the answer is read from the row.
+    defineTool({
+      ...spec("ask_owner"),
+      executionMode: "sequential",
+      execute: async (_args, api, ctx) => {
+        const place = await placeOf(api, ctx);
+        const q = place === undefined ? undefined : questions.byToolCall(db, place.key);
+        if (place === undefined || q?.answer == null) return result(TEXT.noTurn, "failed");
+        settle(place.key, { status: "done" });
+        return result(answerText(q.body, q.answer), "done");
+      },
+    }),
   ];
 
   /** Contract 6's table: the tars row owns the state, Pi's text follows it. */
@@ -280,6 +294,14 @@ export function createTarsExtension(host: ExtensionHost, opts: ExtensionOptions)
     if (row === undefined || place === undefined) return { text: LOST.notRun, status: "skipped" };
     switch (row.state) {
       case "received":
+        // ask_owner waits in received: its card goes as an approval's would.
+        questions.settleLost(
+          db,
+          place.key,
+          aborted ? "cancelled" : "expired",
+          aborted ? "abort" : "restart",
+          at,
+        );
         store.settleToolCallFrom(db, place.key, "received", "skipped", at);
         return { text: LOST.notRun, status: "skipped" };
       case "pending_approval": {

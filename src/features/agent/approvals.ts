@@ -2,7 +2,7 @@ import type { Database } from "bun:sqlite";
 import { canonicalJson } from "../../core/canonical-json.ts";
 import { sha256 } from "../../core/hash.ts";
 import type { Frontend } from "./frontend.ts";
-import { newId } from "./store.ts";
+import { newId, toolCallKey } from "./store.ts";
 import type { ScriptFields } from "./tars-tool.ts";
 import {
   ALLOWLIST,
@@ -242,6 +242,79 @@ export function createAuto(
   return id;
 }
 
+/** createAuto for an MCP call an allow-for-this-conversation rule let through (M5-D9). */
+export function createAutoMcp(
+  db: Database,
+  a: { toolCallId: string; convId: string; fields: McpFields; basis: string; now: number },
+): string {
+  const id = newId();
+  const fields: ApprovalFields = { ...a.fields, approvalId: id, expiresAt: a.now };
+  const hash = approvalHash({ convId: a.convId, ...fields });
+  db.transaction(() => {
+    db.run(
+      `INSERT INTO approvals (id, tool_call_id, conv_id, hash, fields, state, created_at,
+         expires_at, decided_at, decided_via, auto_basis)
+       VALUES (?, ?, ?, ?, ?, 'approved', ?, ?, ?, 'auto', ?)`,
+      [id, a.toolCallId, a.convId, hash, JSON.stringify(fields), a.now, a.now, a.now, a.basis],
+    );
+    db.run("UPDATE tool_calls SET state = 'approved' WHERE id = ?", [a.toolCallId]);
+  })();
+  return id;
+}
+
+/**
+ * The same MCP call (server, tool, arguments) in this conversation whose last real try ended
+ * unknown: MCP has no idempotency key, so sending it again may write twice (M5-D10 1b). Only
+ * calls that needed approval have a row, and a call stopped at the gate never ran, so it does
+ * not count.
+ */
+export function mcpResend(
+  db: Database,
+  convId: string,
+  fields: Pick<McpFields, "serverId" | "tool" | "arguments">,
+): boolean {
+  const row = db
+    .query(
+      `SELECT c.state FROM approvals a JOIN tool_calls c ON c.id = a.tool_call_id
+       WHERE a.conv_id = ? AND c.name = 'mcp_call' AND a.fields != '{}'
+         AND json_extract(a.fields, '$.action') = 'mcp_call'
+         AND json_extract(a.fields, '$.serverId') = ?
+         AND json_extract(a.fields, '$.tool') = ?
+         AND json_extract(a.fields, '$.arguments') = ?
+         AND c.state IN ('interrupted', 'done', 'failed', 'running')
+       ORDER BY c.rowid DESC LIMIT 1`,
+    )
+    .get(convId, fields.serverId, fields.tool, fields.arguments) as { state: string } | null;
+  return row?.state === "interrupted";
+}
+
+/**
+ * An MCP call an allow-for-this-conversation rule may cover: a write the definitions call
+ * neither destructive nor changed, and not the call right after one that ended unknown.
+ */
+export const mcpConversationOk = (
+  db: Database,
+  convId: string,
+  fields: Pick<McpFields, "reasons" | "serverId" | "tool" | "arguments">,
+): boolean =>
+  fields.reasons.length === 1 &&
+  fields.reasons[0] === "not_read_only" &&
+  !mcpResend(db, convId, fields);
+
+/**
+ * A pending card the owner may approve for the whole conversation (M5-D9): judged here from the
+ * rows, never from what a page says. Not a card on the danger list: a reused key, a dangerous
+ * subcommand, an MCP call with any reason but not_read_only or right after an unknown end.
+ */
+export function conversationEligible(db: Database, approvalId: string): boolean {
+  const r = get(db, approvalId);
+  if (r === undefined || r.state !== "pending") return false;
+  const f = r.fields;
+  if (f.action === "mcp_call") return mcpConversationOk(db, r.convId, f);
+  if (f.action !== "run_script") return false;
+  return f.dangerous !== true && toolCallKey(db, r.toolCallId)?.reused !== true;
+}
+
 /**
  * M5: a subcommand the owner listed in config.toml as read-only, run by Auto with no approval
  * before it; the basis says which. Only the canonical shape with nothing between the name and --
@@ -398,7 +471,9 @@ export type DecideOutcome =
       readonly by?: { readonly via: "tty" | "remote" | "auto"; readonly conn?: string };
     }
   | { readonly kind: "hash_mismatch" }
-  | { readonly kind: "not_found" };
+  | { readonly kind: "not_found" }
+  /** scope: the card may not be approved for the conversation, or its rules are full. */
+  | { readonly kind: "not_allowed" };
 
 /**
  * engine.decide's compare-and-set, in one IMMEDIATE transaction: the first answer is the only
