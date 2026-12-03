@@ -591,6 +591,30 @@ async function inner(): Promise<number> {
         items.some((i) => i.kind === "assistant"),
       `${snap.kind}; ${items.map((i) => i.kind).join(",")}`,
     );
+    // T2r: the page had the card before the kill; its hello after reconnecting names it.
+    const A3 = conn(8);
+    await open(A3);
+    const fromHello = relay.frames.length;
+    await reply(A3, send(A3, "hello", { pending: [killed.approvalId] }));
+    const reconciled = await waitMsg(A3, (m) => m.kind === "approval.resolved", 15_000, fromHello);
+    const A4 = conn(9);
+    await open(A4);
+    const fromUnknown = relay.frames.length;
+    await reply(A4, send(A4, "hello", { pending: ["01a1fd71-be41-71e7-809a-4bb1e56800ff"] }));
+    await waitMsg(A4, (m) => m.kind === "status", 15_000, fromUnknown);
+    // The reconciliation goes out right after status, in the same step: a little wait is ample.
+    await Bun.sleep(300);
+    const unknownResolved = msgsTo(A4, fromUnknown).filter((m) => m.kind === "approval.resolved");
+    check(
+      "T2r",
+      "T2r the card pending at the kill: a reconnect's hello { pending: [id] } gets approval.resolved expired via restart, no source; an id the local end does not know gets nothing",
+      reconciled.p.approvalId === killed.approvalId &&
+        reconciled.p.state === "expired" &&
+        reconciled.p.via === "restart" &&
+        !("source" in reconciled.p) &&
+        unknownResolved.length === 0,
+      `${JSON.stringify(reconciled.p)}; unknown ${unknownResolved.length}`,
+    );
     // T5 on a serve that never ran either turn: no frontend holds the cards.
     const afterRestart = await reply(
       A2,

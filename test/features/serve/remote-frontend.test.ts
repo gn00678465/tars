@@ -256,7 +256,12 @@ describe("RemoteFrontend: approvals", () => {
     }
     expect(replies.map((m) => [m.kind, m.re, m.p])).toEqual([
       ["ack", "d-approved-aa", {}],
-      ["nack", "d-approved-aa", { reason: "already_decided", state: "denied" }],
+      // CONN_B decided it: to CONN_A that is another device (contract 7).
+      [
+        "nack",
+        "d-approved-aa",
+        { reason: "already_decided", state: "denied", source: "other_device" },
+      ],
       ["nack", "d-approved-aa", { reason: "already_decided", state: "expired" }],
       ["nack", "d-approved-aa", { reason: "hash_mismatch" }],
       ["nack", "d-approved-aa", { reason: "not_found" }],
@@ -317,11 +322,11 @@ describe("RemoteFrontend: approvals", () => {
     ready(hub, CONN_A);
     ready(hub, CONN_B);
     const fe = new RemoteFrontend(hub, CONN_A, REQ, () => undefined);
-    const resolved = (via: "remote" | "timeout" | "restart") =>
+    const resolved = (via: "remote" | "tty" | "restart") =>
       fe.emit({
         type: "approval_resolved",
         approvalId: APPROVAL_ID,
-        state: "approved",
+        state: via === "restart" ? "expired" : "approved",
         via,
         at: 1,
       });
@@ -330,10 +335,16 @@ describe("RemoteFrontend: approvals", () => {
     expect(hub.to(CONN_B, "approval.resolved").at(-1)?.p).toMatchObject({
       source: "other_device",
     });
+    // The terminal's: another device to every page, under the protocol's remote.
+    resolved("tty");
+    expect(hub.to(CONN_A, "approval.resolved").at(-1)?.p).toMatchObject({
+      via: "remote",
+      source: "other_device",
+    });
     resolved("restart");
     expect(hub.to(CONN_B, "approval.resolved").at(-1)?.p).toEqual({
       approvalId: APPROVAL_ID,
-      state: "approved",
+      state: "expired",
       via: "restart",
       at: 1,
     });

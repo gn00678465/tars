@@ -19,6 +19,8 @@ export const RUNNING_TEXT_BYTES = 65_536;
 export const DELTA_BYTES = 16_384;
 export const ID_CHARS = 64;
 export const ARGV_ITEMS = 64;
+/** hello's pending: the approval ids a page sends back on connecting. */
+export const PENDING_IDS = 64;
 export const ARGV_CHARS = 4_096;
 /** An approval card's action line, in UTF-16 units as .max() counts: a longer one is not sent. */
 export const ACTION_TEXT_CHARS = 200;

@@ -8,6 +8,7 @@ import {
   reduce,
   runBusy,
   sendBusy,
+  waitingApprovals,
   type Event,
   type State,
 } from "./state.ts";
@@ -425,6 +426,25 @@ describe("state: approvals", () => {
       }),
     ]);
     expect(s.cards[0]?.resolved).toEqual({ state: "expired", here: false, restart: true });
+  });
+
+  test("the cards a hello asks about: waiting ones, acked or not; not the settled", () => {
+    const other = { ...approval, approvalId: "ap-2" };
+    const settled = { ...approval, approvalId: "ap-3" };
+    const s = run([
+      ...open,
+      server("approval.request", { approval }),
+      server("approval.request", { approval: other }),
+      server("approval.request", { approval: settled }),
+      { type: "deciding", approvalId: other.approvalId, id: "d1", choice: "approved" },
+      server("ack", {}, { re: "d1" }),
+      server("approval.resolved", {
+        approvalId: settled.approvalId,
+        state: "denied",
+        via: "remote",
+      }),
+    ]);
+    expect(waitingApprovals(s)).toEqual([approval.approvalId, other.approvalId]);
   });
 
   test("B1, B2: the local end says when and which device; a late decision shows what won", () => {

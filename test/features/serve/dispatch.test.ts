@@ -600,41 +600,41 @@ interface Pending {
   readonly expiresAt: number;
 }
 
+async function waiting() {
+  const s = await setup();
+  installSample(
+    s.h.paths.scripts,
+    "push",
+    sampleScript({
+      name: "push",
+      tarsLines: [
+        'name = "push"',
+        'summary = "推播"',
+        'domains = ["api.example.com"]',
+        'effects = "external-write"',
+        'args = "--city <名稱>"',
+        'outputs = "一行"',
+        'exit = { 0 = "成功" }',
+      ],
+    }),
+    VERSION,
+  );
+  await s.ready(CONN_A);
+  await s.ready(CONN_B);
+  s.h.fake.reply(
+    tarsCall("tu1", ["script", "run", "push", "--", "--city", "Taipei"]),
+    text("送出了"),
+  );
+  await s.msg(CONN_A, "turn.submit", { requestId: "r-1", text: "推播" });
+  await until(() => s.hub.to(CONN_B, "approval.request").length === 1);
+  const req = s.hub.to(CONN_B, "approval.request")[0]!.p as { approval: Pending };
+  return { s, approval: req.approval };
+}
+
+const decideMsg = (s: Setup, conn: string, a: Pending, decision: "approved" | "denied") =>
+  s.msg(conn, "approval.decide", { approvalId: a.approvalId, decision, hash: a.hash });
+
 describe("Dispatch: approvals while a turn runs", () => {
-  async function waiting() {
-    const s = await setup();
-    installSample(
-      s.h.paths.scripts,
-      "push",
-      sampleScript({
-        name: "push",
-        tarsLines: [
-          'name = "push"',
-          'summary = "推播"',
-          'domains = ["api.example.com"]',
-          'effects = "external-write"',
-          'args = "--city <名稱>"',
-          'outputs = "一行"',
-          'exit = { 0 = "成功" }',
-        ],
-      }),
-      VERSION,
-    );
-    await s.ready(CONN_A);
-    await s.ready(CONN_B);
-    s.h.fake.reply(
-      tarsCall("tu1", ["script", "run", "push", "--", "--city", "Taipei"]),
-      text("送出了"),
-    );
-    await s.msg(CONN_A, "turn.submit", { requestId: "r-1", text: "推播" });
-    await until(() => s.hub.to(CONN_B, "approval.request").length === 1);
-    const req = s.hub.to(CONN_B, "approval.request")[0]!.p as { approval: Pending };
-    return { s, approval: req.approval };
-  }
-
-  const decideMsg = (s: Setup, conn: string, a: Pending, decision: "approved" | "denied") =>
-    s.msg(conn, "approval.decide", { approvalId: a.approvalId, decision, hash: a.hash });
-
   test("another device approves; the decision is recorded via remote and everyone hears it", async () => {
     const { s, approval } = await waiting();
     const busy = await s.msg(CONN_B, "turn.submit", { requestId: "r-2", text: "另一件" });
@@ -643,9 +643,13 @@ describe("Dispatch: approvals while a turn runs", () => {
     expect(reply(s, CONN_B, d)?.kind).toBe("ack");
     await until(() => ended(s, CONN_A));
     await s.d.running;
-    // The first device, late: told what was decided (which device is G6's source).
+    // The first device, late: told what was decided, and that another device did.
     const late = await decideMsg(s, CONN_A, approval, "denied");
-    expect(reply(s, CONN_A, late)?.p).toEqual({ reason: "already_decided", state: "approved" });
+    expect(reply(s, CONN_A, late)?.p).toEqual({
+      reason: "already_decided",
+      state: "approved",
+      source: "other_device",
+    });
     const { decided_at: at } = s.db.query("SELECT decided_at FROM approvals").get() as {
       decided_at: number;
     };
@@ -674,7 +678,11 @@ describe("Dispatch: approvals while a turn runs", () => {
     // No pause: Pi is still committing what the first one woke.
     const late = await decideMsg(s, CONN_A, approval, "denied");
     expect(s.log.lines.filter((l) => l.event === "warning")).toEqual([]);
-    expect(reply(s, CONN_A, late)?.p).toEqual({ reason: "already_decided", state: "approved" });
+    expect(reply(s, CONN_A, late)?.p).toEqual({
+      reason: "already_decided",
+      state: "approved",
+      source: "other_device",
+    });
     await until(() => ended(s, CONN_A));
     await s.d.running;
   });
@@ -738,7 +746,11 @@ describe("Dispatch: approvals while a turn runs", () => {
       await s.d.running;
       expect(s.d.current).toBeUndefined();
       const again = await decideMsg(s, CONN_A, approval, "approved");
-      expect(reply(s, CONN_A, again)?.p).toEqual({ reason: "already_decided", state: "denied" });
+      expect(reply(s, CONN_A, again)?.p).toEqual({
+        reason: "already_decided",
+        state: "denied",
+        source: "other_device",
+      });
       expect(s.h.runs).toEqual([]);
       allValid(s);
     });
@@ -788,7 +800,11 @@ describe("Dispatch: approvals while a turn runs", () => {
       expect(s.d.current).toBeUndefined();
       const card = s.h.frontend.approvals[0]!;
       const d = await decideMsg(s, CONN_A, { ...card, approvalId: card.id }, "approved");
-      expect(reply(s, CONN_A, d)?.p).toEqual({ reason: "already_decided", state: "denied" });
+      expect(reply(s, CONN_A, d)?.p).toEqual({
+        reason: "already_decided",
+        state: "denied",
+        source: "other_device",
+      });
       expect(s.h.runs).toEqual([]);
     });
   });
@@ -808,6 +824,117 @@ describe("Dispatch: approvals while a turn runs", () => {
     await until(() => ended(s, CONN_A));
     await s.d.running;
     expect(s.h.runs).toEqual([]);
+    allValid(s);
+  });
+});
+
+describe("Dispatch: contract 7 sources and a page's reconciliation", () => {
+  const CONN_C = "33333333-3333-4333-8333-333333333333";
+
+  test.each(["approved", "denied"] as const)(
+    "T4 two connections send opposite decisions, %s first: the first acks, the second hears the first from another device",
+    async (first) => {
+      const { s, approval } = await waiting();
+      const second = first === "approved" ? "denied" : "approved";
+      const a = await decideMsg(s, CONN_B, approval, first);
+      const b = await decideMsg(s, CONN_A, approval, second);
+      expect(reply(s, CONN_B, a)?.kind).toBe("ack");
+      expect(reply(s, CONN_A, b)).toMatchObject({
+        kind: "nack",
+        p: { reason: "already_decided", state: first, source: "other_device" },
+      });
+      await until(() => ended(s, CONN_A));
+      await s.d.running;
+      // The tool ran by the first decision only: once approved, never denied.
+      expect(s.h.runs).toHaveLength(first === "approved" ? 1 : 0);
+      expect(s.db.query("SELECT state, decided_conn FROM approvals").all()).toEqual([
+        { state: first, decided_conn: CONN_B },
+      ]);
+      allValid(s);
+    },
+  );
+
+  test("T7 source: the same connection again is this; after a reconnect other_device; not_found stays not_found", async () => {
+    const { s, approval } = await waiting();
+    const first = await decideMsg(s, CONN_B, approval, "approved");
+    expect(reply(s, CONN_B, first)?.kind).toBe("ack");
+    const again = await decideMsg(s, CONN_B, approval, "approved");
+    expect(reply(s, CONN_B, again)?.p).toEqual({
+      reason: "already_decided",
+      state: "approved",
+      source: "this",
+    });
+    // The same browser reconnected: a new connection id, which the local end cannot tie back.
+    await s.ready(CONN_C);
+    const back = await decideMsg(s, CONN_C, approval, "approved");
+    expect(reply(s, CONN_C, back)?.p).toMatchObject({ source: "other_device" });
+    const unknown = await decideMsg(
+      s,
+      CONN_C,
+      { ...approval, approvalId: "01a1fd71-be41-71e7-809a-4bb1e56800ff" },
+      "approved",
+    );
+    expect(reply(s, CONN_C, unknown)?.p).toEqual({ reason: "not_found" });
+    await until(() => ended(s, CONN_A));
+    await s.d.running;
+    expect(s.h.runs).toHaveLength(1);
+  });
+
+  test("T7 source: decided at the terminal, a page's decision hears other_device", async () => {
+    const s = await setup();
+    installSample(
+      s.h.paths.scripts,
+      "push",
+      sampleScript({
+        name: "push",
+        tarsLines: [
+          'name = "push"',
+          'summary = "推播"',
+          'domains = ["api.example.com"]',
+          'effects = "external-write"',
+          'args = "--city <名稱>"',
+          'outputs = "一行"',
+          'exit = { 0 = "成功" }',
+        ],
+      }),
+      VERSION,
+    );
+    await s.ready(CONN_A);
+    s.h.frontend.answer = async () => "denied";
+    s.h.fake.reply(
+      tarsCall("tu1", ["script", "run", "push", "--", "--city", "Taipei"]),
+      text("好"),
+    );
+    await s.h.turn("推播");
+    const card = s.h.frontend.approvals[0]!;
+    expect(s.db.query("SELECT decided_via FROM approvals").get()).toEqual({ decided_via: "tty" });
+    const d = await decideMsg(s, CONN_A, { ...card, approvalId: card.id }, "approved");
+    expect(reply(s, CONN_A, d)?.p).toEqual({
+      reason: "already_decided",
+      state: "denied",
+      source: "other_device",
+    });
+  });
+
+  test("hello's pending: a card settled while the page was away gets its result; an unknown id nothing", async () => {
+    const { s, approval } = await waiting();
+    const d = await decideMsg(s, CONN_B, approval, "denied");
+    expect(reply(s, CONN_B, d)?.kind).toBe("ack");
+    await until(() => ended(s, CONN_A));
+    await s.d.running;
+    await s.open(CONN_C);
+    const unknown = "01a1fd71-be41-71e7-809a-4bb1e56800ff";
+    await s.msg(CONN_C, "hello", { pending: [approval.approvalId, unknown] });
+    const at = (s.db.query("SELECT decided_at FROM approvals").get() as { decided_at: number })
+      .decided_at;
+    expect(s.hub.to(CONN_C).map((m) => m.kind)).toEqual(["hello", "status", "approval.resolved"]);
+    expect(s.hub.to(CONN_C, "approval.resolved")[0]?.p).toEqual({
+      approvalId: approval.approvalId,
+      state: "denied",
+      via: "remote",
+      at,
+      source: "other_device",
+    });
     allValid(s);
   });
 });

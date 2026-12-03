@@ -1,4 +1,5 @@
 // A tars process killed with SIGKILL, then started again on the same agent.db (contracts 2, 6, 8).
+import { BACKGROUND_CONTEXT as BG } from "@earendil-works/chord/context";
 import { afterEach, describe, expect, test } from "bun:test";
 import { INTERRUPTED } from "../../../src/features/agent/reconcile.ts";
 import { readItems } from "../../../src/features/agent/store.ts";
@@ -148,6 +149,40 @@ describe("T18 a tool call cut off at each write", () => {
     );
     expect(all(h.db, "SELECT state, decided_via FROM approvals")).toEqual([
       { state: "expired", decided_via: "restart" },
+    ]);
+  });
+});
+
+describe("T18 a cut-off tars run that Pi recovers itself", () => {
+  test("T18 running: Pi's recovery before start()'s aborts does not run the child again (invariant 4)", async () => {
+    fake = startFakeAnthropic();
+    const home = piHome(fake.url);
+    addScript(home, "weather", "read-only");
+    fake.reply(tarsCall("tu1", runArgv("weather")));
+    const child = await runChild(home, fake, { action: "turn", kill: "running" });
+    expect(child).toMatchObject({ signal: "SIGKILL" });
+    fake.reply(text("after"));
+    let h: PiHarness | undefined;
+    h = await piHarness({
+      home: home.home,
+      fake,
+      start: false,
+      engine: {
+        // Pi resumes the left task before tars aborts it: only the tool's replay policy decides.
+        faults: async (at) => {
+          if (at !== "inspect" || h === undefined) return;
+          const pi = h.engine.harness();
+          pi.resume();
+          await pi.waitForIdle(BG);
+        },
+      },
+    });
+    harnesses.push(h);
+    await h.engine.start();
+    expect(h.runs).toHaveLength(0);
+    // A rerun would find no live turn and say so; the model must read the interruption instead.
+    expect(toolResults(h.db, convOf(h))).toMatchObject([
+      { status: "interrupted", text: INTERRUPTED },
     ]);
   });
 });

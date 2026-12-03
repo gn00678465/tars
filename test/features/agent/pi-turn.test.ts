@@ -7,7 +7,13 @@ import { createAssistantMessageEventStream } from "@earendil-works/pi-ai/utils/e
 import type { CoreDeps } from "../../../src/features/agent/core/deps.ts";
 import { guardApi, TARS_ERROR } from "../../../src/features/agent/core/guard.ts";
 import { adjust } from "../../../src/features/agent/ledger.ts";
-import { readItems } from "../../../src/features/agent/store.ts";
+import { prepareSetup } from "../../../src/features/agent/request.ts";
+import {
+  beginTurn,
+  createConversation,
+  newId,
+  readItems,
+} from "../../../src/features/agent/store.ts";
 import { text, type FakeReply } from "../../fakes/anthropic.ts";
 import { writeWikiIndex } from "../wiki/wiki-fixture.ts";
 import {
@@ -16,6 +22,7 @@ import {
   counts,
   ended,
   MODEL_ENTRY,
+  MODEL_ID,
   piHarness,
   type PiHarness,
   type PiHarnessOptions,
@@ -622,5 +629,69 @@ describe("T13 the budget and cost adjust at once", () => {
     expect(Date.now() - started).toBeGreaterThanOrEqual(200);
     expect(out.kind === "rejected" ? out.reason : out.reason).toBe("budget_stopped");
     expect(h.fake.messages()).toHaveLength(0);
+  });
+
+  test("T13 the reservation before each request waits for an adjust that began after the turn", async () => {
+    // The guard alone, so nothing else of the turn writes and waits for the adjust first.
+    const h = await harness();
+    const setup = await prepareSetup(
+      { paths: h.paths, env: h.env, secrets: h.secrets, now: () => h.clock.now(), warn: () => {} },
+      "anthropic",
+      MODEL_ID,
+    );
+    if ("kind" in setup) throw new Error(`no setup: ${setup.kind}`);
+    const convId = newId();
+    const turnId = newId();
+    const at = h.clock.now().getTime();
+    createConversation(h.db, {
+      id: convId,
+      text: "hi",
+      provider: "anthropic",
+      model: MODEL_ID,
+      effort: "low",
+      now: at,
+    });
+    beginTurn(h.db, { id: turnId, convId, kind: "chat", effort: null, now: at });
+    let calls = 0;
+    const inner = () => {
+      calls++;
+      return createAssistantMessageEventStream();
+    };
+    const deps = {
+      db: h.db,
+      log: { log: () => {} },
+      otherSpend: () => ({ period: 0, today: 0, rawToday: 0, rawMonth: 0 }),
+      now: () => h.clock.now(),
+      sleep: async () => {},
+    } as unknown as CoreDeps;
+    let child: Bun.Subprocess<"ignore", "pipe", "inherit"> | undefined;
+    const api = guardApi({ stream: inner, streamSimple: inner } as never, {
+      deps,
+      attribute: async () => {
+        child = Bun.spawn(
+          ["bun", join(import.meta.dir, "pi-adjust-child.ts"), h.paths.agentDb, "99", String(at)],
+          { stdout: "pipe", stderr: "inherit" },
+        );
+        const first = await child.stdout.getReader().read();
+        expect(new TextDecoder().decode(first.value)).toContain("locked");
+        return {
+          turnId,
+          convId,
+          kind: "chat",
+          setup,
+          frontend: h.frontend,
+          thinkingKey: "",
+          keyChanged: false,
+        };
+      },
+    });
+    const model = { api: "anthropic-messages", provider: "anthropic", id: MODEL_ID } as Model<Api>;
+    const result = await api
+      .streamSimple(model, { messages: [] } as never, { sessionId: "s" })
+      .result();
+    await child?.exited;
+    expect(child?.exitCode).toBe(0);
+    expect(result.errorMessage).toBe(`${TARS_ERROR}budget_stopped`);
+    expect(calls).toBe(0);
   });
 });

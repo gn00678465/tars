@@ -56,6 +56,26 @@ export const broadcast = (hub: Hub, m: () => ServerMessage) => {
 
 type Decide = Extract<ClientMessage, { kind: "approval.decide" }>;
 
+type Source = "this" | "other_device";
+
+/**
+ * Contract 7: a decision as one connection sees it, by the connection that made it. Ids change on
+ * reconnect, so the same browser after a reconnect reads other_device: the local end cannot tell
+ * the two apart. A card that ran out has no source.
+ */
+export function sourceOf(
+  state: string,
+  by: { via: string | null; conn?: string | null } | undefined,
+  conn: string,
+): Source | undefined {
+  if (state !== "approved" && state !== "denied") return undefined;
+  return by?.via === "remote" && by.conn === conn ? "this" : "other_device";
+}
+
+/** The protocol has no terminal or auto: tars chat cannot run beside tars serve (the lock). */
+export const wireVia = (via: string | null): "remote" | "timeout" | "abort" | "restart" =>
+  via === "timeout" || via === "abort" || via === "restart" ? via : "remote";
+
 /**
  * A browser's decision, whatever turn is running or none: engine.decide's compare-and-set is the
  * only judge (contract 7), so the ack goes out only after it committed.
@@ -80,8 +100,19 @@ export async function decideApproval(
   switch (out.kind) {
     case "ok":
       return message(hub, "ack", {}, re);
-    case "already_decided":
-      return message(hub, "nack", { reason: "already_decided", state: out.state }, re);
+    case "already_decided": {
+      const source = sourceOf(out.state, out.by, conn);
+      return message(
+        hub,
+        "nack",
+        {
+          reason: "already_decided",
+          state: out.state,
+          ...(source === undefined ? {} : { source }),
+        },
+        re,
+      );
+    }
     default:
       return message(hub, "nack", { reason: out.kind }, re);
   }
@@ -201,19 +232,20 @@ export class RemoteFrontend implements Frontend {
         return;
       case "approval_resolved": {
         if (e.state === "approved") this.setPhase("running_script");
-        const by = e.via === "remote" ? this.hub.lookup.decidedConn(e.approvalId) : undefined;
-        for (const r of this.hub.registry.ready())
+        const by = { via: e.via, conn: this.hub.lookup.decidedConn(e.approvalId) ?? null };
+        for (const r of this.hub.registry.ready()) {
+          const source = sourceOf(e.state, by, r.conn);
           this.hub.send(
             r.conn,
             message(this.hub, "approval.resolved", {
               approvalId: e.approvalId,
               state: e.state,
-              // The protocol has no terminal: tars chat cannot run beside tars serve (the lock).
-              via: e.via === "tty" ? "remote" : e.via,
+              via: wireVia(e.via),
               at: e.at,
-              ...(by === undefined ? {} : { source: by === r.conn ? "this" : "other_device" }),
+              ...(source === undefined ? {} : { source }),
             }),
           );
+        }
         return;
       }
       case "turn_end":

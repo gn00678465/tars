@@ -32,7 +32,15 @@ import { loadSkillIndex } from "../agent/prompt.ts";
 import * as store from "../agent/store.ts";
 import { formMessage } from "../agent/ui-form.ts";
 import type { AccessVerifier, Registry } from "./access.ts";
-import { broadcast, decideApproval, message, RemoteFrontend, type Hub } from "./remote-frontend.ts";
+import {
+  broadcast,
+  decideApproval,
+  message,
+  RemoteFrontend,
+  sourceOf,
+  wireVia,
+  type Hub,
+} from "./remote-frontend.ts";
 import { answerWiki, type WikiRequest } from "./wiki.ts";
 import type { ReasonData, UserItem } from "../agent/types.ts";
 import { convContext } from "./context.ts";
@@ -395,6 +403,23 @@ export class Dispatch {
           approval: wireApproval(a),
         }),
       );
+    // Contract 7: the cards the page still shows waiting. One decided after its CAS committed but
+    // before the broadcast (the process ended), or while this page was away, gets its result now.
+    for (const id of m.p.pending ?? []) {
+      const r = approvals.get(this.d.db, id);
+      if (r === undefined || r.state === "pending") continue;
+      const source = sourceOf(r.state, { via: r.decidedVia, conn: r.decidedConn }, conn);
+      this.d.hub.send(
+        conn,
+        message(this.d.hub, "approval.resolved", {
+          approvalId: id,
+          state: r.state,
+          via: wireVia(r.decidedVia),
+          ...(r.decidedAt === null ? {} : { at: r.decidedAt }),
+          ...(source === undefined ? {} : { source }),
+        }),
+      );
+    }
   }
 
   /**

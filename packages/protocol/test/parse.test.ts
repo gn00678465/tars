@@ -23,6 +23,7 @@ import {
   UI_KEY,
   UI_VALUE,
   type Parsed,
+  PENDING_IDS,
 } from "../src/index.ts";
 import { CLIENT, CONN, context, ID, ITEMS, msg, SERVER, status } from "./fixtures.ts";
 
@@ -71,6 +72,17 @@ describe("limits", () => {
     expect(reason(parseClient(JSON.stringify({ ...CLIENT.hello, id: "x".repeat(65) })))).toBe(
       "bad_message",
     );
+  });
+});
+
+describe("hello's pending", () => {
+  test("up to PENDING_IDS approval ids; more, or one that is not an id, is refused", () => {
+    const hello = (pending: unknown) => JSON.stringify({ ...CLIENT.hello, p: { pending } });
+    expect(reason(parseClient(hello([])))).toBe("ok");
+    expect(reason(parseClient(hello(Array(PENDING_IDS).fill(ID))))).toBe("ok");
+    expect(reason(parseClient(hello(Array(PENDING_IDS + 1).fill(ID))))).toBe("bad_message");
+    expect(reason(parseClient(hello([""])))).toBe("bad_message");
+    expect(reason(parseClient(hello(ID)))).toBe("bad_message");
   });
 });
 

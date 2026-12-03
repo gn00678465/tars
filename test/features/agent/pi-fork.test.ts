@@ -514,4 +514,35 @@ describe("T36 forks of forks keep a linear history", () => {
     expect(plan.take).toEqual([]);
     expect(plan.skip.map((s) => [s.conv.id, s.why])).toEqual([[C0, "fork"]]);
   });
+
+  test("T36 a source whose seq does not start at 1: the copied compaction still points at the child's own row", async () => {
+    const h = await harness();
+    h.fake.reply(text("a"), text("b"), text("the summary"), text("c"), text("d"));
+    const C0 = ended(await h.turn(`one ${LONG("x")}`)).convId;
+    ended(await h.turn(`two ${LONG("y")}`, { convId: C0 }));
+    expect(
+      (await h.engine.compact(C0, { trigger: "manual" }, h.frontend, new AbortController().signal))
+        .kind,
+    ).toBe("compacted");
+    ended(await h.turn("three", { convId: C0 }));
+    // The child numbers from 1 whatever the source's numbers are; here they are off by 10.
+    h.db.run("UPDATE items SET seq = -seq WHERE conv_id = ?", [C0]);
+    h.db.run("UPDATE items SET seq = 10 - seq WHERE conv_id = ?", [C0]);
+    h.db.run(
+      `UPDATE items SET body = json_set(body, '$.firstKeptSeq', json_extract(body, '$.firstKeptSeq') + 10)
+       WHERE conv_id = ? AND kind = 'compaction'`,
+      [C0],
+    );
+    const C1 = ended(await h.turn("in C1", { fork: { convId: C0 } })).convId;
+    const r0 = rows(h, C0);
+    const r1 = rows(h, C1);
+    expect(r1.map((x) => x.seq)).toEqual(r1.map((_, i) => i + 1));
+    const kept = (r: Row[]) =>
+      (JSON.parse(r.find((x) => x.kind === "compaction")?.body ?? "{}") as { firstKeptSeq: number })
+        .firstKeptSeq;
+    const target = r1.find((x) => x.seq === kept(r1));
+    expect(target === undefined ? undefined : same(target)).toEqual(
+      same(r0.find((x) => x.seq === kept(r0)) as Row),
+    );
+  });
 });

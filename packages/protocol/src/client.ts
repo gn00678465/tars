@@ -3,6 +3,7 @@ import { envelope, id, inConv } from "./envelope.ts";
 import {
   COMPACT_FOCUS_CHARS,
   DATA_KEYS,
+  PENDING_IDS,
   TEXT_BYTES,
   UI_CHOICES,
   UI_KEY,
@@ -29,7 +30,8 @@ export type UiContext = z.infer<typeof uiContext>;
 
 /** What a browser sends. */
 export const clientMessage = z.discriminatedUnion("kind", [
-  envelope("hello", empty),
+  /** pending: the cards the page shows waiting, for the local end to say how each ended. */
+  envelope("hello", z.strictObject({ pending: z.array(id).max(PENDING_IDS).optional() })),
   envelope("conv.list", empty),
   inConv("conv.open", z.strictObject({ before: z.number().int().positive().optional() })),
   /**

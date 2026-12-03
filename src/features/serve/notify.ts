@@ -66,12 +66,22 @@ export class Notifier {
     return this.chain;
   }
 
-  private enqueue(kind: NotifyKind, title: string, body: string, gate: () => boolean = () => true) {
+  private enqueue(
+    kind: NotifyKind,
+    title: string,
+    body: string,
+    gate: () => boolean = () => true,
+    required = false,
+  ) {
     const job = this.chain.then(async () => {
       if (!gate()) return this.d.log.log("notify", { notifyKind: kind, state: "skipped" });
-      await this.send(kind, title, body);
+      const sent = await this.send(kind, title, body);
+      if (!sent && required) throw new Error(`notify ${kind} failed`);
     });
-    this.chain = job.then(() => undefined);
+    this.chain = job.then(
+      () => undefined,
+      () => undefined,
+    );
     return job;
   }
 
@@ -97,13 +107,18 @@ export class Notifier {
     return ok;
   }
 
-  /** Waiting for an approval no tool runs, so it goes at once, behind any notification running. */
+  /**
+   * Waiting for an approval no tool runs, so it goes at once, behind any notification running.
+   * A failure rejects: the engine's ApprovalBus sends it again (contract 7).
+   */
   approval(a: ApprovalRecord): Promise<void> {
     if (!this.configured) return Promise.resolve();
     return this.enqueue(
       "approval",
       "TARS 等待核准",
       `執行腳本 ${a.fields.script}（${shortId(a.id)}）`,
+      () => true,
+      true,
     );
   }
 

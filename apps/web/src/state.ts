@@ -662,6 +662,10 @@ function message(s: State, m: ServerMessage, at: number): State {
   }
 }
 
+/** The approvals the page shows waiting, acked or not, for the next hello. */
+export const waitingApprovals = (s: State): string[] =>
+  s.cards.filter((c) => c.resolved === undefined).map((c) => c.approval.approvalId);
+
 export function reduce(s: State, e: Event): State {
   switch (e.type) {
     case "connection": {

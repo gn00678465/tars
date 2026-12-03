@@ -26,6 +26,23 @@ describe("Socket: hello and close codes", () => {
     expect(h.socket.send("conv.list")).toBeDefined();
   });
 
+  test("each hello names the cards still shown waiting, the newest 64 of them", async () => {
+    const h = socketHarness();
+    let waiting: string[] = [];
+    h.socket.pending = () => waiting;
+    h.socket.start();
+    h.last().ready();
+    expect(h.last().messages()[0]).toMatchObject({ kind: "hello", p: {} });
+    waiting = Array.from({ length: 70 }, (_, i) => `a${i}`);
+    h.last().end(4000);
+    await h.advance(0);
+    h.last().onopen?.();
+    expect(h.last().messages()[0]).toMatchObject({
+      kind: "hello",
+      p: { pending: waiting.slice(-64) },
+    });
+  });
+
   test("4000: reconnects at once", async () => {
     const h = await opened();
     h.last().end(4000);

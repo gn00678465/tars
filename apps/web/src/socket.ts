@@ -1,5 +1,6 @@
 import {
   parseServer,
+  PENDING_IDS,
   PROTOCOL_VERSION,
   type ClientKind,
   type NackReason,
@@ -68,6 +69,8 @@ interface Submit {
  */
 export class Socket {
   listener: (e: Event) => void = () => undefined;
+  /** The cards the page shows waiting: each hello asks the local end how they ended (contract 7). */
+  pending: () => readonly string[] = () => [];
   private ws: WebSocketLike | undefined;
   private open = false;
   private attempt = 0;
@@ -218,7 +221,8 @@ export class Socket {
     ws.onopen = () => {
       if (this.ws !== ws) return;
       opened = true;
-      this.helloId = this.send("hello");
+      const pending = this.pending().slice(-PENDING_IDS);
+      this.helloId = this.send("hello", pending.length === 0 ? {} : { pending });
       this.beat(ws);
     };
     ws.onmessage = (e) => {

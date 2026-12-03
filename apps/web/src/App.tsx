@@ -40,6 +40,7 @@ import {
   localNow,
   NACK_TEXT,
   reduce,
+  waitingApprovals,
   runBusy,
   sendBusy,
 } from "./state.ts";
@@ -126,8 +127,14 @@ export function App({ socket, now }: { socket: Socket; now: () => number }) {
   });
   const [tick, setTick] = useState(now);
 
+  const waitingIds = useRef<readonly string[]>([]);
+  useEffect(() => {
+    waitingIds.current = waitingApprovals(state);
+  }, [state]);
+
   useEffect(() => {
     socket.listener = dispatch;
+    socket.pending = () => waitingIds.current;
     socket.start();
     return () => socket.stop();
   }, [socket]);

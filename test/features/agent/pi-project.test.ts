@@ -392,6 +392,8 @@ describe("T35 which turn an entry belongs to", () => {
     await new Promise((r) => setTimeout(r, 50));
     expect(await h.engine.flush(convId)).toEqual([]);
     expect(rows(h, convId)).toEqual(before);
+    // It waits for the start entry: nothing is taken as unattributed.
+    expect(h.log().map((l) => l.event)).not.toContain("projection_unattributed");
   });
 
   test("T35(e) a turn ends after the barrier: pi_projected is the conversation's last entry", async () => {
