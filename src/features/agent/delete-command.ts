@@ -11,6 +11,7 @@ import type { ChatContext } from "./chat.ts";
 import { loadConfig } from "./config.ts";
 import { withReadDb } from "./cost-command.ts";
 import { MIGRATIONS } from "./db.ts";
+import { INSTALLED_PI_VERSION, PI_SCHEMA_VERSION, VERIFIED_PI_VERSION } from "./pi-version.ts";
 import * as store from "./store.ts";
 
 const DAY_MS = 86_400_000;
@@ -45,7 +46,19 @@ const BLOCKED: Record<store.DeleteBlock, string> = {
   child: "有未封存的接續對話",
   wiki: "知識庫還沒同步完；先執行 tars wiki sync",
   wiki_unread: "wiki.db 比這個 tars 新，讀不到知識庫的同步進度；先更新 tars",
+  fork: "有從它分叉出來、內容還在的對話；先刪或等那些對話到期",
+  pi_live: "還有沒結束的工作；等它結束再刪",
 };
+
+/** What deletion cannot reach, said in the preview and again at the end. */
+const COPIES_KEPT =
+  "寫入時複製的檔案系統（btrfs、APFS）、快照與外部備份可能還留有舊資料，這個指令清不到。";
+
+/** Tests only: the Pi release taken as installed, and hooks into the deletion's transaction. */
+export interface DeleteTestDeps {
+  readonly piVersion?: string;
+  readonly hooks?: store.DeleteHooks;
+}
 
 const OFF = [
   "刪除封存對話沒有開啟，什麼都不刪。",
@@ -116,8 +129,9 @@ function previewLines(days: number, p: store.DeletePlan, neverSynced: boolean): 
   if (p.take.length > 0)
     lines.push(
       "刪除：訊息、工具的輸入、核准的指令與參數、標題。無法復原。",
-      "保留：花費紀錄（tars cost 與花費上限不變）、回合、核准與工具呼叫的狀態、雜湊與時間；知識庫不動。",
+      "保留：花費紀錄（tars cost 與花費上限不變）、回合、核准與工具呼叫的狀態、雜湊與時間。知識庫已經整理進去的內容不會刪。",
       ...(neverSynced ? ["知識庫從未同步過；這些對話日後同步時進不了知識庫。"] : []),
+      COPIES_KEPT,
     );
   return lines;
 }
@@ -235,6 +249,7 @@ export async function deleteCommand(
   paths: TarsPaths,
   free: DiskFree = diskFree,
   vacuum: Vacuum = vacuumDb,
+  test: DeleteTestDeps = {},
 ): Promise<number> {
   const { config } = await loadConfig(paths);
   const days = config.chat.delete_archived_after_days;
@@ -243,7 +258,13 @@ export async function deleteCommand(
     return EXIT.ok;
   }
   const cutoff = ctx.now().getTime() - days * DAY_MS;
-  const plan = (db: Database) => () => store.planDeletion(db, cutoff, wikiHold(paths, db));
+  const check = {
+    installed: test.piVersion ?? INSTALLED_PI_VERSION,
+    verified: VERIFIED_PI_VERSION,
+    schemaVersion: PI_SCHEMA_VERSION,
+  };
+  const plan = (db: Database) => (only?: ReadonlySet<string>) =>
+    store.planDeletion(db, cutoff, wikiHold(paths, db), check, only);
 
   const upgrade = willUpgrade(paths);
   const neverSynced = wikiNeverSynced(paths);
@@ -286,7 +307,14 @@ export async function deleteCommand(
       if (o.yes === true) lines.forEach((l) => ctx.io.out(l));
       else if (!(await confirmArchive(ctx, lines))) throw new TarsError("沒有確認，什麼都沒有刪");
       const confirmed = new Set(p.take.map((t) => t.conv.id));
-      const done = store.deleteArchivedContent(db, plan(db), ctx.now().getTime(), days, confirmed);
+      const done = store.deleteArchivedContent(
+        db,
+        plan(db),
+        ctx.now().getTime(),
+        days,
+        confirmed,
+        test.hooks,
+      );
       deletedNow = done.take.length > 0;
       ctx.io.out(deletedNow ? `刪除了 ${done.take.length} 個對話的內容` : "這次沒有刪任何對話");
       const dropped = p.take.filter((t) => !done.take.some((d) => d.conv.id === t.conv.id));
@@ -312,6 +340,7 @@ export async function deleteCommand(
     if (r === undefined) {
       ctx.io.out(LEFT_IN_FREE_SPACE);
       backupLines(paths).forEach((l) => ctx.io.out(l));
+      if (deletedNow) ctx.io.out(COPIES_KEPT);
       return EXIT.ok;
     }
     ctx.io.out("VACUUM：重寫資料庫…");
@@ -335,6 +364,7 @@ export async function deleteCommand(
     const after = (await stat(paths.agentDb)).size;
     ctx.io.out(`資料庫 ${bytesText(r.size)} → ${bytesText(after)}`);
     backupLines(paths).forEach((l) => ctx.io.out(l));
+    if (deletedNow) ctx.io.out(COPIES_KEPT);
     return EXIT.ok;
   });
 }

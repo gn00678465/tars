@@ -1,5 +1,6 @@
 import type { Database } from "bun:sqlite";
 import { chmod } from "node:fs/promises";
+import piPackage from "@earendil-works/pi-durable/package.json" with { type: "json" };
 import type { SqliteStorage } from "@earendil-works/pi-durable/storage/sqlite";
 import { TarsError } from "../../core/exit.ts";
 import { openPiStorage, type PiStorageIo } from "./core/harness.ts";
@@ -71,3 +72,6 @@ export async function openPiChecked(
   recordPiVersion(db);
   return { storage, backup };
 }
+
+/** The release bundled into this tars, read from the package itself at build time. */
+export const INSTALLED_PI_VERSION: string = piPackage.version;

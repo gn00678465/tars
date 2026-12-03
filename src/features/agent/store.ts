@@ -178,18 +178,22 @@ export const unarchiveConversation = (db: Database, id: string): boolean =>
 
 /**
  * Why --delete-archived leaves an archived conversation: a turn or an approval waits; a
- * conversation in use continues it; the knowledge base has still to read it, or its progress
- * cannot be read.
+ * conversation in use continues it; a conversation with content was forked from it; Pi work in it
+ * has not ended; the knowledge base has still to read it, or its progress cannot be read.
  */
-export type DeleteBlock = ArchiveBlock | "child" | "wiki" | "wiki_unread";
+export type DeleteBlock = ArchiveBlock | "child" | "fork" | "pi_live" | "wiki" | "wiki_unread";
 
-/** One conversation whose content goes, and how much: rows and bytes of text. */
+/** One conversation whose content goes, and how much: rows and bytes of text, Pi's included. */
 export interface DeleteTarget {
   readonly conv: Conversation;
   readonly items: number;
   readonly toolCalls: number;
   readonly approvals: number;
   readonly bytes: number;
+  /** Pi's entry rows that go with it. */
+  readonly piEntries: number;
+  /** The Pi conversations that go with it: its own, those it owns, and its orphan forks. */
+  readonly pi: readonly number[];
 }
 
 export interface DeletePlan {
@@ -202,11 +206,180 @@ export interface DeleteDone extends DeletePlan {
   readonly late: readonly DeleteTarget[];
 }
 
+/** Tests only: called inside the deletion's transaction. */
+export interface DeleteHooks {
+  afterPlan?(db: Database): void;
+  afterPiDelete?(db: Database): void;
+}
+
 /** The text a deletion clears: the JSON columns become `{}`, so a reader still parses them. */
 const CLEARED = "'{}'";
 const blob = (column: string) => `COALESCE(SUM(length(CAST(${column} AS BLOB))), 0)`;
 
-function measure(db: Database, conv: Conversation): DeleteTarget {
+// --- Pi's rows. Pi has no deletion API: tars deletes its rows by SQL, only for the release whose
+// tables were checked (PI_FINGERPRINT), and only in a process that holds the lock without Pi open.
+
+/** sqlite_master of the pi_ tables 1.7.0 makes (openPiStorage on a new file), normalised and hashed. */
+export const PI_FINGERPRINT = "32b62d29f912a8ca";
+
+export function piFingerprint(db: Database): string {
+  const rows = db
+    .query(
+      `SELECT type, name, tbl_name, sql FROM sqlite_master
+       WHERE name LIKE 'pi\\_%' ESCAPE '\\' OR tbl_name LIKE 'pi\\_%' ESCAPE '\\' ORDER BY name`,
+    )
+    .all() as { type: string; name: string; tbl_name: string; sql: string | null }[];
+  const text = rows
+    .map((r) => `${r.type}|${r.name}|${r.tbl_name}|${(r.sql ?? "").replace(/\s+/g, " ").trim()}`)
+    .join("\n");
+  return new Bun.CryptoHasher("sha256").update(text).digest("hex").slice(0, 16);
+}
+
+const hasPiTables = (db: Database) =>
+  db
+    .query("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'pi_conversations'")
+    .get() !== null;
+const linksPi = (db: Database) =>
+  hasColumn(db, "pi_conv_id") &&
+  db.query("SELECT 1 FROM conversations WHERE pi_conv_id IS NOT NULL LIMIT 1").get() !== null;
+
+/** What piGuard checks Pi's tables against; tests replace the installed version. */
+export interface PiDeleteCheck {
+  readonly installed: string;
+  readonly verified: string;
+  readonly schemaVersion: number;
+}
+
+/**
+ * Whether Pi's rows may be deleted by SQL here: true when they may, false when there are none to
+ * delete (no Pi tables and nothing links to them). Anything else refuses the whole command.
+ */
+export function piGuard(db: Database, check: PiDeleteCheck): boolean {
+  const refuse = (why: string) =>
+    new TarsError(`Pi 資料表不是已驗證的版本（${why}），沒有刪除任何內容`);
+  if (!hasPiTables(db)) {
+    if (linksPi(db)) throw refuse("有對話連到 Pi，卻沒有 Pi 的資料表");
+    return false;
+  }
+  if (check.installed !== check.verified)
+    throw refuse(`安裝的是 ${check.installed}，驗證過的是 ${check.verified}`);
+  // The fingerprint first: a match means pi_durable_schema is there to read.
+  const fp = piFingerprint(db);
+  if (fp !== PI_FINGERPRINT) throw refuse(`資料表結構 ${fp}`);
+  const v = (db.query("SELECT MAX(version) AS v FROM pi_durable_schema").get() as { v: number }).v;
+  if (v !== check.schemaVersion) throw refuse(`schema 版本 ${v}`);
+  const triggers = db
+    .query(
+      `SELECT COUNT(*) AS n FROM sqlite_master WHERE type = 'trigger'
+       AND (name LIKE 'pi\\_%' ESCAPE '\\' OR tbl_name LIKE 'pi\\_%' ESCAPE '\\')`,
+    )
+    .get() as { n: number };
+  if (triggers.n !== 0) throw refuse("Pi 的資料表上有 trigger");
+  return true;
+}
+
+const ids = (set: Iterable<number>) => JSON.stringify([...set]);
+const IN = "(SELECT value FROM json_each(?))";
+const PARENT = "json_extract(record, '$.parent.conversationId')";
+const C_PARENT = "json_extract(c.record, '$.parent.conversationId')";
+
+/** The tars conversation with content that links to each Pi conversation. */
+function piLinks(
+  db: Database,
+): Map<number, { id: string; forkOf: string | null; forkEntry: number | null }> {
+  const rows = db
+    .query(
+      `SELECT id, pi_conv_id AS pi, fork_of AS forkOf, fork_entry AS forkEntry FROM conversations
+       WHERE pi_conv_id IS NOT NULL AND content_deleted_at IS NULL`,
+    )
+    .all() as { id: string; pi: number; forkOf: string | null; forkEntry: number | null }[];
+  return new Map(rows.map((r) => [r.pi, r]));
+}
+
+/**
+ * Every Pi conversation that goes with the tars one linked to `root`: those owned by one in the set,
+ * and orphan forks of one in the set (no tars link and no entry of their own, left by a crash
+ * between Pi's fork and tars's link), repeated until a round adds none.
+ */
+function piClosure(
+  db: Database,
+  root: number | null,
+  linked: ReadonlyMap<number, unknown>,
+): number[] {
+  if (root === null) return [];
+  const set = new Set([root]);
+  const owned = db.query(`SELECT id FROM pi_conversations WHERE owner_conversation_id IN ${IN}`);
+  const forks = db.query(
+    `SELECT c.id FROM pi_conversations c WHERE ${C_PARENT} IN ${IN}
+     AND NOT EXISTS (SELECT 1 FROM pi_entries e WHERE e.conversation_id = c.id)`,
+  );
+  for (let grew = true; grew;) {
+    grew = false;
+    const found = [
+      ...(owned.all(ids(set)) as { id: number }[]),
+      ...(forks.all(ids(set)) as { id: number }[]).filter((r) => !linked.has(r.id)),
+    ];
+    for (const { id } of found)
+      if (!set.has(id)) {
+        set.add(id);
+        grew = true;
+      }
+  }
+  return [...set];
+}
+
+/**
+ * Forks agree on both sides: each tars fork names the Pi conversation its Pi row forked from, and
+ * each Pi fork is an orphan or a tars fork's. Conversations whose content is gone take no part.
+ */
+function checkForks(db: Database, linked: ReturnType<typeof piLinks>): void {
+  const bad: string[] = [];
+  const parentOf = db.query(
+    `SELECT json_extract(record, '$.parent.conversationId') AS conv,
+       json_extract(record, '$.parent.at') AS at FROM pi_conversations WHERE id = ?`,
+  );
+  const tars = db.query(
+    "SELECT pi_conv_id AS pi, content_deleted_at AS gone FROM conversations WHERE id = ?",
+  );
+  const piOf = (id: string) => tars.get(id) as { pi: number | null; gone: number | null } | null;
+  for (const [pi, x] of linked) {
+    if (x.forkOf === null) continue;
+    const row = parentOf.get(pi) as { conv: number | null; at: number | null } | null;
+    const source = piOf(x.forkOf);
+    if (
+      row === null ||
+      source === null ||
+      source.gone !== null ||
+      row.conv !== source.pi ||
+      row.at !== x.forkEntry
+    )
+      bad.push(`對話 ${x.id}`);
+  }
+  const piForks = db
+    .query(
+      `SELECT c.id, ${C_PARENT} AS conv,
+         json_extract(c.record, '$.parent.at') AS at,
+         EXISTS (SELECT 1 FROM pi_entries e WHERE e.conversation_id = c.id) AS used
+       FROM pi_conversations c WHERE ${C_PARENT} IS NOT NULL`,
+    )
+    .all() as { id: number; conv: number; at: number; used: number }[];
+  for (const y of piForks) {
+    const x = linked.get(y.id);
+    if (x === undefined) {
+      if (y.used !== 0) bad.push(`Pi 對話 ${y.id}`);
+      continue;
+    }
+    const source = x.forkOf === null ? null : piOf(x.forkOf);
+    if (source === null || source.pi !== y.conv || x.forkEntry !== y.at)
+      bad.push(`Pi 對話 ${y.id}`);
+  }
+  if (bad.length > 0)
+    throw new TarsError(
+      `分叉的紀錄在 tars 與 Pi 兩邊不一致，沒有刪除任何內容：${[...new Set(bad)].join("、")}`,
+    );
+}
+
+function measure(db: Database, conv: Conversation, pi: readonly number[]): DeleteTarget {
   const items = db
     .query(`SELECT COUNT(*) AS n, ${blob("body")} AS b FROM items WHERE conv_id = ?`)
     .get(conv.id) as { n: number; b: number };
@@ -216,49 +389,169 @@ function measure(db: Database, conv: Conversation): DeleteTarget {
   const approvals = db
     .query(`SELECT COUNT(*) AS n, ${blob("fields")} AS b FROM approvals WHERE conv_id = ?`)
     .get(conv.id) as { n: number; b: number };
+  const piRows = pi.length === 0 ? { entries: 0, bytes: 0 } : piMeasure(db, pi);
   return {
     conv,
     items: items.n,
     toolCalls: calls.n,
     approvals: approvals.n,
-    bytes: items.b + calls.b + approvals.b + Buffer.byteLength(conv.title),
+    bytes: items.b + calls.b + approvals.b + Buffer.byteLength(conv.title) + piRows.bytes,
+    piEntries: piRows.entries,
+    pi,
+  };
+}
+
+/** The documents a set of Pi conversations owns, directly or through their tasks. */
+const PI_DOCS = `SELECT id FROM pi_documents WHERE (scope_kind = 'conversation' AND owner_id IN ${IN})
+  OR (scope_kind = 'task' AND owner_id IN (SELECT id FROM pi_tasks WHERE conversation_id IN ${IN}))`;
+
+function piMeasure(db: Database, pi: readonly number[]): { entries: number; bytes: number } {
+  const set = ids(pi);
+  const sum = (sql: string, ...p: string[]) => (db.query(sql).get(...p) as { n: number }).n;
+  const rec = (table: string, column: string) =>
+    sum(`SELECT ${blob("record")} AS n FROM ${table} WHERE ${column} IN ${IN}`, set);
+  return {
+    entries: sum(`SELECT COUNT(*) AS n FROM pi_entries WHERE conversation_id IN ${IN}`, set),
+    bytes:
+      rec("pi_entries", "conversation_id") +
+      rec("pi_tasks", "conversation_id") +
+      rec("pi_submissions", "conversation_id") +
+      rec("pi_conversations", "id") +
+      sum(`SELECT ${blob("record")} AS n FROM pi_documents WHERE id IN (${PI_DOCS})`, set, set) +
+      sum(
+        `SELECT ${blob("content")} AS n FROM pi_document_revisions WHERE document_id IN (${PI_DOCS})`,
+        set,
+        set,
+      ),
   };
 }
 
 /**
  * The archived conversations whose content --delete-archived takes now: archived before `cutoff`,
  * not yet cleared, oldest archive first. `wiki` names those the knowledge base still holds back.
- * A database without the version 7 column has none cleared; a database without archiving, none.
+ * `only` limits what may be taken to those (the confirmed ones); the others are left out of both
+ * lists. A database without the version 7 column has none cleared; one without archiving, none.
  */
 export function planDeletion(
   db: Database,
   cutoff: number,
   wiki: (ids: readonly string[]) => ReadonlyMap<string, "wiki" | "wiki_unread">,
+  check: PiDeleteCheck,
+  only?: ReadonlySet<string>,
 ): DeletePlan {
   if (!hasArchivedAt(db)) return { take: [], skip: [] };
+  const pi = piGuard(db, check);
   const old = (
     db
       .query(
         `SELECT * FROM conversations WHERE archived_at IS NOT NULL AND archived_at < ?${withContent(db)}
          ORDER BY archived_at, id`,
       )
-      .all(cutoff) as ConversationRow[]
-  ).map(toConversation);
-  const held = wiki(old.map((c) => c.id));
+      .all(cutoff) as (ConversationRow & { pi_conv_id?: number | null })[]
+  )
+    .filter((r) => only === undefined || only.has(r.id))
+    .map((r) => ({ conv: toConversation(r), pi: r.pi_conv_id ?? null }));
+  const held = wiki(old.map((c) => c.conv.id));
   const child = db.query(
     "SELECT 1 FROM conversations WHERE parent_id = ? AND archived_at IS NULL LIMIT 1",
   );
-  const take: DeleteTarget[] = [];
-  const skip: { conv: Conversation; why: DeleteBlock }[] = [];
-  for (const conv of old) {
-    const why =
-      archiveBlocker(db, conv.id) ??
-      (child.get(conv.id) !== null ? "child" : undefined) ??
-      held.get(conv.id);
-    if (why === undefined) take.push(measure(db, conv));
-    else skip.push({ conv, why });
+  const linked = pi ? piLinks(db) : new Map<number, never>();
+  if (pi) checkForks(db, linked);
+  const closure = new Map(old.map((c) => [c.conv.id, pi ? piClosure(db, c.pi, linked) : []]));
+  const own = (id: string) => closure.get(id) ?? [];
+
+  // Prepared only with Pi's tables there; without them every closure is empty.
+  const piForks = pi
+    ? db.query(`SELECT id FROM pi_conversations WHERE ${PARENT} IN ${IN}`)
+    : undefined;
+  const tarsForks = hasColumn(db, "fork_of")
+    ? db.query("SELECT id FROM conversations WHERE fork_of = ? AND content_deleted_at IS NULL")
+    : undefined;
+  const live =
+    pi &&
+    db.query(
+      `SELECT EXISTS (SELECT 1 FROM pi_tasks WHERE status != 'terminal' AND conversation_id IN ${IN})
+       OR EXISTS (SELECT 1 FROM pi_submissions WHERE status IN ('queued', 'placed')
+         AND conversation_id IN ${IN}) AS n`,
+    );
+  /** fork and pi_live: what this version cannot clear, so named before the knowledge base. */
+  const piBlock = (id: string, take: ReadonlySet<string>): DeleteBlock | undefined => {
+    const set = own(id);
+    if (piForks && set.length > 0) {
+      const going = new Set([...take].flatMap(own));
+      if ((piForks.all(ids(set)) as { id: number }[]).some((r) => !going.has(r.id))) return "fork";
+    }
+    if ((tarsForks?.all(id) as { id: string }[] | undefined)?.some((r) => !take.has(r.id)))
+      return "fork";
+    if (live && set.length > 0 && (live.get(ids(set), ids(set)) as { n: number }).n !== 0)
+      return "pi_live";
+    return undefined;
+  };
+
+  const why = new Map<string, DeleteBlock>();
+  for (const { conv } of old) {
+    const first =
+      archiveBlocker(db, conv.id) ?? (child.get(conv.id) !== null ? "child" : undefined);
+    if (first !== undefined) why.set(conv.id, first);
   }
-  return { take, skip };
+  const take = new Set(old.map((c) => c.conv.id).filter((id) => !why.has(id) && !held.has(id)));
+  // Taking one out can block another (its fork source), so until a round takes none out.
+  for (let shrank = true; shrank;) {
+    shrank = false;
+    for (const id of take) {
+      const block = piBlock(id, take);
+      if (block === undefined) continue;
+      take.delete(id);
+      why.set(id, block);
+      shrank = true;
+    }
+  }
+  for (const [id, w] of held) if (!why.has(id)) why.set(id, piBlock(id, take) ?? w);
+  return {
+    take: old.filter((c) => take.has(c.conv.id)).map((c) => measure(db, c.conv, own(c.conv.id))),
+    skip: old.flatMap(({ conv }) => {
+      const w = why.get(conv.id);
+      return w === undefined ? [] : [{ conv, why: w }];
+    }),
+  };
+}
+
+/** Every Pi row of the conversations in `set`, the documents of their tasks included. */
+function deletePiRows(db: Database, set: readonly number[]): number {
+  const s = ids(set);
+  db.run(`DELETE FROM pi_document_revisions WHERE document_id IN (${PI_DOCS})`, [s, s]);
+  db.run(`DELETE FROM pi_documents WHERE id IN (${PI_DOCS})`, [s, s]);
+  db.run(`DELETE FROM pi_entries WHERE conversation_id IN ${IN}`, [s]);
+  db.run(`DELETE FROM pi_tasks WHERE conversation_id IN ${IN}`, [s]);
+  db.run(`DELETE FROM pi_submissions WHERE conversation_id IN ${IN}`, [s]);
+  return db.run(`DELETE FROM pi_conversations WHERE id IN ${IN}`, [s]).changes;
+}
+
+/** Before the deletion commits: nothing it leaves points at a Pi conversation that is gone. */
+function auditPi(db: Database, deleted: number, expected: number): void {
+  const fail = (why: string) => {
+    throw new TarsError(`刪除前的檢查沒有通過（${why}），沒有刪除任何內容`);
+  };
+  if (deleted !== expected) fail(`刪了 ${deleted} 個 Pi 對話，應該是 ${expected} 個`);
+  const dangling = db
+    .query(
+      `SELECT c.id FROM pi_conversations c WHERE
+         (${C_PARENT} IS NOT NULL AND NOT EXISTS
+           (SELECT 1 FROM pi_conversations p WHERE p.id = ${C_PARENT}))
+         OR (c.owner_conversation_id IS NOT NULL AND NOT EXISTS
+           (SELECT 1 FROM pi_conversations o WHERE o.id = c.owner_conversation_id))`,
+    )
+    .all() as { id: number }[];
+  if (dangling.length > 0) fail(`Pi 對話 ${dangling.map((d) => d.id).join("、")} 指向已刪的對話`);
+  const lost = db
+    .query(
+      `SELECT c.id FROM conversations c WHERE c.content_deleted_at IS NULL AND (
+         (c.pi_conv_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM pi_conversations p WHERE p.id = c.pi_conv_id))
+         OR (c.fork_of IS NOT NULL AND EXISTS (SELECT 1 FROM conversations f WHERE f.id = c.fork_of
+           AND f.pi_conv_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM pi_conversations p WHERE p.id = f.pi_conv_id))))`,
+    )
+    .all() as { id: string }[];
+  if (lost.length > 0) fail(`對話 ${lost.map((l) => l.id).join("、")} 的 Pi 資料不在了`);
 }
 
 /**
@@ -268,27 +561,33 @@ export function planDeletion(
  * base caught up meanwhile) is `late` and stays too, for a run that shows it. A run killed or failing
  * part way leaves every conversation as it was, and the next run plans the same. Kept for the
  * spend and the audit: the conversation, turn and usage rows, and each tool call's and approval's
- * row with its hash, state and times; gone: the messages (items), the tool input, the approved
- * fields and the title. secure_delete writes zeros over what is freed, so the text does not stay
- * in the file's free pages.
+ * row with its hash, state and times; gone: the messages (items and Pi's rows), the tool input,
+ * the approved fields and the title. secure_delete writes zeros over what is freed, so the text
+ * does not stay in the file's free pages.
  */
 export function deleteArchivedContent(
   db: Database,
-  plan: () => DeletePlan,
+  plan: (only?: ReadonlySet<string>) => DeletePlan,
   at: number,
   days: number,
   confirmed: ReadonlySet<string>,
+  hooks: DeleteHooks = {},
 ): DeleteDone {
   db.exec("PRAGMA secure_delete=ON");
   return db
     .transaction((): DeleteDone => {
       const now = plan();
+      const mine = plan(confirmed);
       const p = {
-        take: now.take.filter((t) => confirmed.has(t.conv.id)),
+        take: mine.take,
         skip: now.skip,
         late: now.take.filter((t) => !confirmed.has(t.conv.id)),
       };
+      hooks.afterPlan?.(db);
       if (p.take.length === 0) return p;
+      const piSet = [...new Set(p.take.flatMap((t) => t.pi))];
+      const piDeleted = piSet.length === 0 ? 0 : deletePiRows(db, piSet);
+      hooks.afterPiDelete?.(db);
       for (const { conv } of p.take) {
         db.run("DELETE FROM items WHERE conv_id = ?", [conv.id]);
         db.run(`UPDATE tool_calls SET input = ${CLEARED} WHERE conv_id = ?`, [conv.id]);
@@ -306,12 +605,13 @@ export function deleteArchivedContent(
           at,
           days,
           JSON.stringify(p.take.map((t) => t.conv.id)),
-          sum((t) => t.items),
+          sum((t) => t.items + t.piEntries),
           sum((t) => t.toolCalls),
           sum((t) => t.approvals),
           sum((t) => t.bytes),
         ],
       );
+      if (hasPiTables(db)) auditPi(db, piDeleted, piSet.length);
       return p;
     })
     .immediate();
