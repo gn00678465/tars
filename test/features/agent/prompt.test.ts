@@ -413,10 +413,69 @@ describe("ledger-chat.md (beancount-ledger for tars chat and the web page)", () 
     }
   });
 
+  // fava needs an id on update and delete; a write of unknown outcome blocks later writes until the owner acts.
+  test("id is always sent; write_state_unknown, 500, ambiguous_entry and missing are read before the exit code", () => {
+    const text = ledgerChat();
+    for (const part of [
+      "一律帶 `--id`",
+      "`write_state_unknown`",
+      ".agent-api-write-unknown.json",
+      "`pending`",
+      "`ambiguous_entry`",
+      "`missing`",
+      "原交易已刪除，重記失敗",
+      "被刪交易的 key 不能再用",
+    ])
+      expect(text).toContain(part);
+    expect(text).not.toContain("改帶 `--id`");
+    expect(text).not.toContain("只帶 `--key`");
+
+    const reading = text.slice(text.indexOf("## 讀新增的回應"), text.indexOf("## 查花費"));
+    for (const part of [
+      "`write_state_unknown`",
+      "`write_error`",
+      "先看 stdout JSON 的 `status`、`code`、`message`，再看結束碼",
+      "絕不重送 `add` 或 `buy --write`",
+      "刪掉那個檔案",
+      "重啟 fava",
+    ])
+      expect(reading).toContain(part);
+    const exit1 = reading.split("\n").find((l) => l.startsWith("| 結束碼 1"));
+    expect(exit1).toContain("不含 stdout 已有 `status` 為 `500` 的錯誤");
+  });
+
   test("upstream beancount-ledger/SKILL.md changed: re-read it, sync ledger-chat.md, then set its upstream_sha256 to the new sha256", () => {
     const meta = frontMatter(ledgerChat());
     expect(meta?.upstream_path).toBe("beancount-ledger/SKILL.md");
     const upstream = readFileSync(join(REPO_SKILLS, "beancount-ledger/SKILL.md"));
     expect(meta?.upstream_sha256).toBe(sha256(upstream));
+  });
+});
+
+describe("bookkeeping.md (beancount-ledger for tars claude)", () => {
+  const read = (path: string) => readFileSync(join(REPO_SKILLS, path), "utf8");
+
+  test("pending entries are updated or deleted through beancount-ledger's two sections, by id", () => {
+    const text = read("tars-mode/playbooks/bookkeeping.md");
+    for (const part of [
+      "更新待核准交易",
+      "刪除待核准交易",
+      "SELECT DISTINCT id, entry",
+      "分錄核准",
+    ])
+      expect(text).toContain(part);
+    expect(text).not.toContain("請使用者在 fava 刪除原本那筆");
+    const upstream = read("beancount-ledger/SKILL.md");
+    expect(upstream).toContain("## 更新待核准交易");
+    expect(upstream).toContain("## 刪除待核准交易");
+  });
+
+  test("the route table sends a change or delete of a pending entry to bookkeeping.md", () => {
+    const rows = read("tars-mode/SKILL.md").split("\n");
+    expect(
+      rows.some(
+        (r) => r.includes("改或刪待核准的交易") && r.includes("`playbooks/bookkeeping.md`"),
+      ),
+    ).toBe(true);
   });
 });
