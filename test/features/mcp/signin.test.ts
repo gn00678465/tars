@@ -93,9 +93,18 @@ describe("T71 web sign-in", () => {
     expect(done).toMatchObject({ kind: "failed", code: "expired" });
   });
 
-  test("T71(g) the same response a second time is state", async () => {
+  test("T71(g) the same response a second time is state, whether the first failed or not", async () => {
     w = await mcpWorld();
-    const out = await startWeb(w);
+    const first = await startWeb(w);
+    const iss = { ...(await authorize(first.authorizationUrl)), iss: "https://evil.example" };
+    const refused = { code: iss.code, state: iss.state, iss: iss.iss };
+    expect(await w.service.signInComplete(refused)).toMatchObject({ kind: "failed", code: "auth" });
+    expect(await w.service.signInComplete(refused)).toMatchObject({
+      kind: "failed",
+      code: "state",
+    });
+    const out = await w.service.signInStart("search", { kind: "web" });
+    if (out.kind !== "redirect") throw new Error(JSON.stringify(out));
     const r = await authorize(out.authorizationUrl);
     const resp = { code: r.code, state: r.state, iss: r.iss };
     expect((await w.service.signInComplete(resp)).kind).toBe("ok");

@@ -59,6 +59,9 @@ const world = async (o: Parameters<typeof mcpWorld>[0] = {}) => {
 };
 
 const since = (t: number) => performance.now() - t;
+/** `p`'s outcome, or "hung" after a second: a guard that stops racing fails the test, not stalls it. */
+const settled = (p: Promise<unknown>) =>
+  Promise.race([p.catch((e: unknown) => e), Bun.sleep(1000).then(() => "hung")]);
 const abortIn = (ms: number) => {
   const c = new AbortController();
   setTimeout(() => c.abort(), ms);
@@ -241,10 +244,9 @@ describe("T95 guardedFetch", () => {
     const never: Lookup = () => new Promise(() => {});
     let t = performance.now();
     const f = createGuardedFetch({ allowOrigins: [], lookup: never, request });
-    expect(f("https://slow.test/", { signal: abortIn(50) })).rejects.toMatchObject({
+    expect(await settled(f("https://slow.test/", { signal: abortIn(50) }))).toMatchObject({
       name: "AbortError",
     });
-    await f("https://slow.test/", { signal: abortIn(50) }).catch(() => {});
     expect(since(t)).toBeLessThan(200);
     t = performance.now();
     const g = createGuardedFetch({
@@ -253,9 +255,7 @@ describe("T95 guardedFetch", () => {
       request,
       limits: { lookupMs: 100 },
     });
-    expect(await g("https://slow.test/").catch((e: unknown) => e)).toBeInstanceOf(
-      McpNetworkTimeoutError,
-    );
+    expect(await settled(g("https://slow.test/"))).toBeInstanceOf(McpNetworkTimeoutError);
     expect(since(t)).toBeLessThan(300);
     const late: Lookup = () => Bun.sleep(100).then(() => [{ address: "127.0.0.1", family: 4 }]);
     const h = createGuardedFetch({
@@ -264,9 +264,7 @@ describe("T95 guardedFetch", () => {
       request,
       isAllowedAddress: () => true,
     });
-    expect(
-      await h("https://late.test/", { signal: abortIn(50) }).catch((e: unknown) => e),
-    ).toMatchObject({
+    expect(await settled(h("https://late.test/", { signal: abortIn(50) }))).toMatchObject({
       name: "AbortError",
     });
     await Bun.sleep(250);
@@ -278,11 +276,9 @@ describe("T95 guardedFetch", () => {
       request,
       isAllowedAddress: () => (c.abort(), true),
     });
-    expect(await k("https://x.test/", { signal: c.signal }).catch((e: unknown) => e)).toMatchObject(
-      {
-        name: "AbortError",
-      },
-    );
+    expect(await settled(k("https://x.test/", { signal: c.signal }))).toMatchObject({
+      name: "AbortError",
+    });
     expect(requests).toBe(0);
   });
 

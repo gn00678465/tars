@@ -5,7 +5,8 @@
 //   bun test/features/agent/delete-archived.mutants.ts A E F3   only these
 //
 // Each patch replaces text that must occur exactly once; a patch that no longer applies is
-// reported as stale, not as caught. The files are restored after each version, also on Ctrl-C.
+// reported as stale, not as caught; mutant-kit.ts judges the counts. The files are restored after
+// each version, also on Ctrl-C.
 // It refuses to run with uncommitted changes in a file it patches.
 //
 // Upgrade checklist for Pi's rows (P1-P20; tars deletes them by SQL, for one checked release):
@@ -17,7 +18,9 @@
 //   run that sees harness.conversation(id) return undefined does only the tars step.
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { baseLine, baseProblem, bunTest, mutantLine, summaryLine, verdict } from "./mutant-kit.ts";
 
+const RUNNER = "delete-archived";
 const REPO = join(import.meta.dirname, "../../..");
 const STORE = "src/features/agent/store.ts";
 const COMMAND = "src/features/agent/delete-command.ts";
@@ -574,13 +577,13 @@ const MUTANTS: readonly Mutant[] = [
   },
 ];
 
-function sh(cmd: readonly string[]): { code: number; out: string } {
-  const p = Bun.spawnSync([...cmd], { cwd: REPO, stdout: "pipe", stderr: "pipe" });
-  return { code: p.exitCode, out: p.stdout.toString() + p.stderr.toString() };
-}
+const runTests = (m: Pick<Mutant, "tests">) => bunTest(REPO, [...TESTS, ...(m.tests ?? [])]);
 
-const files = [...new Set(MUTANTS.map((m) => m.file))];
-const dirty = sh(["git", "status", "--porcelain", "--", ...files]).out.trim();
+const only = process.argv.slice(2);
+const chosen = MUTANTS.filter((m) => only.length === 0 || only.includes(m.id));
+const files = [...new Set(chosen.map((m) => m.file))];
+const git = Bun.spawnSync(["git", "status", "--porcelain", "--", ...files], { cwd: REPO });
+const dirty = git.stdout.toString().trim();
 if (dirty !== "") {
   console.error(`先提交或還原這些檔案再跑（跑完會還原成提交的內容）：\n${dirty}`);
   process.exit(2);
@@ -592,45 +595,43 @@ process.on("SIGINT", () => {
   process.exit(130);
 });
 
-const base = sh(["bun", "test", ...TESTS]);
-if (base.code !== 0) {
-  console.error("沒改過的程式測試就沒過，先修好：\n" + base.out.slice(-2000));
-  process.exit(1);
+// Every set of test files must load and pass on the committed code.
+let broken = false;
+for (const key of new Set(chosen.map((m) => (m.tests ?? []).join("\0")))) {
+  const tests = key === "" ? [] : key.split("\0");
+  const r = runTests({ tests });
+  console.log(baseLine(RUNNER, ["tests", ...tests].join("+"), r));
+  const problem = baseProblem(r);
+  if (problem !== undefined) {
+    console.error(
+      `沒改過的程式上 ${[...TESTS, ...tests].join(" ")}：${problem}\n${r.out.slice(-2000)}`,
+    );
+    broken = true;
+  }
 }
 
-const only = process.argv.slice(2);
-const rows: string[] = [];
-let missed = 0;
-for (const m of MUTANTS.filter((x) => only.length === 0 || only.includes(x.id))) {
-  const text = original.get(m.file) as string;
-  let patched = text;
+let ok = 0;
+for (const m of broken ? [] : chosen) {
+  let patched = original.get(m.file) as string;
   let stale = "";
   for (const [from, to] of m.patch) {
     const n = patched.split(from).length - 1;
     if (n !== 1) stale = `patch 對到 ${n} 處`;
     else patched = patched.replace(from, () => to);
   }
-  let result: string;
-  if (stale !== "") result = `STALE（${stale}）`;
-  else {
-    try {
-      writeFileSync(join(REPO, m.file), patched);
-      const r = sh(["bun", "test", ...TESTS, ...(m.tests ?? [])]);
-      const failed = r.out.split("\n").filter((l) => l.startsWith("(fail)"));
-      result =
-        r.code !== 0
-          ? `抓到（${failed.length} 條：${failed[0]?.replace(/^\(fail\) /, "").slice(0, 70) ?? "不是測試失敗，結束碼 " + r.code}）`
-          : m.accepted !== undefined
-            ? `沒抓到，可接受：${m.accepted}`
-            : "沒抓到";
-    } finally {
-      restore();
-    }
+  if (stale !== "") {
+    console.log(`${mutantLine(RUNNER, m.id, "stale")} (${stale})`);
+    continue;
   }
-  if (result === "沒抓到" || result.startsWith("STALE")) missed += 1;
-  rows.push(`| ${m.id} | ${m.name} | ${result} |`);
-  console.log(rows.at(-1));
+  try {
+    writeFileSync(join(REPO, m.file), patched);
+    const r = runTests(m);
+    const v = verdict(r, undefined, m.accepted);
+    if (v === "killed" || v === "accepted") ok += 1;
+    console.log(mutantLine(RUNNER, m.id, v, r));
+  } finally {
+    restore();
+  }
 }
-console.log(`\n| 代號 | 壞版本 | 結果 |\n|---|---|---|\n${rows.join("\n")}`);
-console.log(`\n${missed === 0 ? "每個該抓的都抓到了" : `${missed} 個該抓的沒抓到或 patch 過期`}`);
-process.exitCode = missed === 0 ? 0 : 1;
+if (!broken) console.log(summaryLine(RUNNER, chosen.length, ok));
+process.exitCode = !broken && ok === chosen.length ? 0 : 1;

@@ -69,6 +69,8 @@ describe("T74 cards", () => {
       };
     });
     const turn = e.turn([WRITE]);
+    // A failed assertion below leaves the card waiting, and closing the harness rejects the turn.
+    turn.catch(() => {});
     const card = await shown;
     const f = fieldsOf(card);
     const row = rowIn(e);
@@ -196,6 +198,18 @@ describe("T75 between the decision and the call", () => {
     expect(e.results(out.convId)[0]).toEqual({ text: CHANGED, status: "refused" });
     expect(e.calls()).toEqual([{ name: "mcp_call", state: "refused" }]);
     expect(e.fake.calls()).toBe(0);
+  });
+
+  test("(e) removed while the call is in flight: its connection closes, interrupted", async () => {
+    const e = await mcpEngine();
+    const held = e.fake.hold("tools/call");
+    const turn = e.turn([READ]);
+    await held.arrived;
+    await e.h.mcp.remove("search");
+    held();
+    const out = await turn;
+    expect(e.results(out.convId)[0]?.status).toBe("interrupted");
+    expect(e.calls()).toEqual([{ name: "mcp_call", state: "interrupted" }]);
   });
 
   test("(f) unlinked and signed in again while the card waits: refused, changed", async () => {
