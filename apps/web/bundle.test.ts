@@ -160,7 +160,7 @@ test("a chunk A2UI shares with the first load holds neither A2UI nor its zod 3",
   }
 });
 
-test("the Plugin page comes only by import(): its add dialog's button is in no first-load file", () => {
+test("T90 the Plugin page comes only by import(): its add dialog's button is in no first-load file", () => {
   const BUTTON = "建立並前往授權";
   for (const src of firstLoad()) expect(js.get(src)?.includes(BUTTON), src).toBe(false);
   expect(later().some((src) => js.get(src)?.includes(BUTTON))).toBe(true);

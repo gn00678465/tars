@@ -642,8 +642,8 @@ describe("the gate", () => {
   });
 });
 
-// T91: the search cases (M4 D13), against the case's fake search server.
-describe("the search cases", () => {
+// The search cases (M4 D13), against the case's fake search server.
+describe("T91 the search cases", () => {
   const mcpCall = (id: string, tool: string, args: unknown) =>
     toolUse(id, "mcp_call", { server: "search", tool, arguments: args });
   const search = (id: string, query: string) => mcpCall(id, "web_search", { query });
