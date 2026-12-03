@@ -125,23 +125,10 @@ describe("PREAMBLE", () => {
     expect(PREAMBLE).toContain("tars claude");
   });
 
-  test("lists every allowlisted tars subcommand and the three tools", () => {
-    for (const line of [
-      "script search",
-      "script list",
-      "script show",
-      "script run",
-      "secret list",
-      "cost [--json]",
-      "models list",
-      "wiki search <查詢> [--also <詞>]… [--since <日期>] [--until <日期>] [--limit <n>] [--json]",
-      "wiki list [<分類>] [--json]",
-      "wiki show <分類>/<名稱> [--json]",
-      "wiki source <對話>/<回合> [--json]",
-      "wiki status",
-    ])
-      expect(PREAMBLE).toContain(line);
+  test("names the four tools and leaves their use to the tool descriptions (T41)", () => {
     for (const tool of TOOL_SPECS) expect(PREAMBLE).toContain(tool.name);
+    expect(PREAMBLE).toContain("用法寫在各自的工具說明裡");
+    expect(PREAMBLE).not.toContain("script search <字>");
   });
 
   test("bookkeeping is offered here through fava-ledger; the other local-only flows are not", () => {
@@ -173,7 +160,9 @@ describe("PREAMBLE", () => {
 
   test("「我之前說過什麼」is answered from MEMORY.md here; changing memory is said to need tars claude", () => {
     const line = PREAMBLE.split("\n").find((l) => l.includes("我之前說過什麼")) ?? "";
-    expect(line).toContain("直接從下面的 MEMORY.md 回答，不載入 memory skill");
+    expect(line).toContain("直接從 MEMORY.md 回答，不載入 memory skill");
+    // MEMORY.md rides on the conversation's first message now, not the system prompt.
+    expect(PREAMBLE).toContain("MEMORY.md 是你對擁有者的記憶，在對話開頭的 <tars-context> 裡");
     expect(line).toContain("要在 tars claude 裡做");
   });
 
@@ -194,31 +183,24 @@ describe("PREAMBLE", () => {
 describe("buildSystem", () => {
   test("does not depend on what <data>/wiki holds", async () => {
     const paths = isolatedPaths();
-    const skills = [{ name: "a", description: "first", localOnly: false }];
-    const before = buildSystem(BOOT, skills);
+    const before = buildSystem(BOOT);
     mkdirSync(join(paths.wiki, "people"), { recursive: true });
     writeFileSync(
       paths.wikiIndex,
       "# 知識庫索引\n\n## people（1 頁）\n- [[people/x]] 王小明｜｜2026-11-19\n",
     );
     writeFileSync(join(paths.wiki, "people", "x.md"), "王小明\n");
-    expect(buildSystem(BOOT, skills)).toEqual(before);
+    expect(buildSystem(BOOT)).toEqual(before);
     expect(JSON.stringify(before)).not.toContain("王小明");
   });
 
-  test("block 1 is the preamble and the index, uncached; then each boot file as its block, cached", () => {
-    const skills = [
-      { name: "a", description: "first", localOnly: false },
-      { name: "b", description: "second", localOnly: false },
-    ];
-    const system = buildSystem(BOOT, skills);
-    expect(system).toHaveLength(3);
-    expect(system[0]).toEqual({
-      text: `${PREAMBLE}\n\n可用的 skills：\na：first\nb：second`,
-      cache: false,
-    });
-    expect(system[1]).toEqual({ text: composeBootBlock(BOOT.files[0]!), cache: true });
-    expect(system[2]).toEqual({ text: composeBootBlock(BOOT.files[1]!), cache: true });
+  test("block 1 is the preamble, uncached; block 2 SOUL.md, cached; no MEMORY.md, no skills", () => {
+    const system = buildSystem(BOOT);
+    expect(system).toEqual([
+      { text: PREAMBLE, cache: false },
+      { text: composeBootBlock(BOOT.files[0]!), cache: true },
+    ]);
+    expect(JSON.stringify(system)).not.toContain("memory text");
   });
 
   test("composeBootPrompt is the boot blocks joined, byte for byte", () => {
@@ -304,7 +286,7 @@ describe("ledger-chat.md (beancount-ledger for tars chat and the web page)", () 
       "先用 wiki 的帳戶對應頁",
       "wiki 頁已經能決定 `source` 與 `target` 時，不要讀帳戶清單",
       "用 `accounts` 讀一次帳戶清單，同一個對話讀過就沿用。不要用 `query` 查帳戶",
-      "不要另外查今天的日期：在這一次查詢裡用 `today()`",
+      "日期用最後一個 `<tars-time>` 的日期，不要另外查今天的日期，也不要在查詢裡用 `today()`",
       "這一筆總共兩張核准卡：查重複與 `add`。要讀帳戶清單時最多三張",
     ])
       expect(text).toContain(part);

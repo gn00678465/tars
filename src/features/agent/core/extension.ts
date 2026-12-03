@@ -4,6 +4,7 @@ import {
   CompactionTask,
   defineExtension,
   defineTool,
+  GenerationTask,
   hook,
   section,
   ToolTask,
@@ -16,7 +17,10 @@ import {
 import type { Message } from "@earendil-works/pi-ai";
 import * as approvals from "../approvals.ts";
 import { estimateTokens, utf8Bytes } from "../bytes.ts";
+import { TOOL_RESULT_BYTES_MAX } from "../config.ts";
+import { clipForModel, toolTime } from "../layers.ts";
 import { TOOL_SPECS } from "../prompt.ts";
+import { escapeTarsTags } from "../../session/boot.ts";
 import { INTERRUPTED } from "../reconcile.ts";
 import { errorText } from "../request.ts";
 import * as store from "../store.ts";
@@ -24,6 +28,7 @@ import { classify, REFUSAL_TEXT, toolText } from "../tars-tool.ts";
 import type { ToolOutcome } from "../tools.ts";
 import type { Refusal, SystemBlock, ToolCallEndState } from "../types.ts";
 import { uiShow } from "../ui-form.ts";
+import { withContextBreakpoint } from "./cache-point.ts";
 import {
   approvalGate,
   CALL_MEMO,
@@ -57,7 +62,7 @@ export interface ExtensionOptions {
 }
 
 export const EXTENSION = "tars";
-const SECTION_KEYS = ["preamble", "soul", "memory"] as const;
+const SECTION_KEYS = ["preamble", "soul"] as const;
 
 /** Contract 6's text for a call Pi could not finish, by what the tars row says. */
 const LOST = {
@@ -67,6 +72,15 @@ const LOST = {
   done: (exit: number | undefined) =>
     `這個動作已執行完畢（結束碼 ${exit ?? "不明"}），但結果在程式中斷時遺失，沒有自動重跑`,
 };
+/**
+ * afterTool cuts a result to tool_result_bytes once, and adds the time block; Pi's own bound has
+ * to sit above that, or it cuts again at its 50 KiB / 2000 lines.
+ */
+export const OUTPUT_LIMITS = {
+  maxBytes: TOOL_RESULT_BYTES_MAX + 4096,
+  maxLines: Number.MAX_SAFE_INTEGER,
+} as const;
+
 const CUT_OFF = new Set(["interrupted", "aborted", "abandoned", "restart_limit"]);
 const ABORTED = new Set(["aborted", "abandoned"]);
 
@@ -74,12 +88,20 @@ interface Details {
   readonly truncated: boolean;
   readonly exit?: number;
   readonly refusal?: Refusal;
+  /** The run's output met the capture limit (ToolOutcome.captured). */
+  readonly captured?: true;
+  /** afterTool made this result: its output's last block is the time block (project.ts). */
+  readonly toolDone?: true;
+  /** The text for items when escaping changed the model's copy; never sent to the model. */
+  readonly viewText?: string;
 }
+
+export const TOOL_DONE_MEMO = "tars.toolDoneAt";
 
 const result = (
   text: string,
   status: ToolCallEndState,
-  extra: { truncated?: boolean; exit?: number; refusal?: Refusal } = {},
+  extra: { truncated?: boolean; exit?: number; refusal?: Refusal; captured?: true } = {},
 ): ToolExecutionResult<Details & Record<string, never>> =>
   ({
     output: [{ type: "text", text }],
@@ -88,6 +110,7 @@ const result = (
       truncated: extra.truncated ?? false,
       ...(extra.exit === undefined ? {} : { exit: extra.exit }),
       ...(extra.refusal === undefined ? {} : { refusal: extra.refusal }),
+      ...(extra.captured === undefined ? {} : { captured: extra.captured }),
     },
   }) as ToolExecutionResult<Details & Record<string, never>>;
 
@@ -95,6 +118,7 @@ const fromOutcome = (o: ToolOutcome) =>
   result(o.text, o.status, {
     truncated: o.truncated,
     ...(o.exit === undefined ? {} : { exit: o.exit }),
+    ...(o.captured === undefined ? {} : { captured: o.captured }),
   });
 
 export function createTarsExtension(host: ExtensionHost, opts: ExtensionOptions) {
@@ -187,7 +211,12 @@ export function createTarsExtension(host: ExtensionHost, opts: ExtensionOptions)
   const spec = (name: string) => {
     const s = TOOL_SPECS.find((x) => x.name === name);
     if (s === undefined) throw new Error(`no tool spec ${name}`);
-    return { name: s.name, description: s.description, parameters: s.inputSchema as object };
+    return {
+      name: s.name,
+      description: s.description,
+      parameters: s.inputSchema as object,
+      outputLimits: OUTPUT_LIMITS,
+    };
   };
   const tools = [
     defineTool({
@@ -276,27 +305,67 @@ export function createTarsExtension(host: ExtensionHost, opts: ExtensionOptions)
     }
   }
 
+  /** The original text a result goes on from, and its details before afterTool's. */
+  async function source(
+    call: ToolHookCall,
+    r: ToolExecutionResult,
+    api: HookApi,
+    ctx: Context,
+  ): Promise<{ raw: string; details: Partial<Details> }> {
+    const codes = (r.diagnostics ?? []).map((d) => d.code ?? "");
+    const own = (r.output ?? []).flatMap((b) => (b.type === "text" ? [b.text] : [])).join("\n");
+    if (codes.some((c) => CUT_OFF.has(c))) {
+      const l = await lost(call, codes, api, ctx);
+      return { raw: l.text, details: { truncated: false } };
+    }
+    if (codes.includes("blocked")) {
+      const o = await api.memo<Outcome>(OUTCOME_MEMO, ctx);
+      return {
+        raw: o?.text ?? own,
+        details: { truncated: false, ...(o?.refusal === undefined ? {} : { refusal: o.refusal }) },
+      };
+    }
+    // Pi's own results (an unknown tool, bad arguments) carry no details.
+    return { raw: own, details: (r.details ?? {}) as Partial<Details> };
+  }
+
+  /**
+   * Layer 3: every result, run or written by Pi, is escaped, cut to tool_result_bytes and stamped
+   * once here; what Pi stores is what every later request sends.
+   */
   const afterTool = async (
     call: ToolHookCall,
     r: ToolExecutionResult,
     api: HookApi,
     ctx: Context,
-  ): Promise<ToolExecutionResult | undefined> => {
-    const codes = (r.diagnostics ?? []).map((d) => d.code ?? "");
-    if (codes.some((c) => CUT_OFF.has(c))) {
-      const l = await lost(call, codes, api, ctx);
-      return { ...r, output: [{ type: "text", text: l.text }], details: { truncated: false } };
-    }
-    if (codes.includes("blocked")) {
-      const o = await api.memo<Outcome>(OUTCOME_MEMO, ctx);
-      if (o === undefined) return undefined;
-      return {
-        ...r,
-        output: [{ type: "text", text: o.text }],
-        details: { truncated: false, ...(o.refusal === undefined ? {} : { refusal: o.refusal }) },
-      };
-    }
-    return undefined;
+  ): Promise<ToolExecutionResult> => {
+    const { raw, details } = await source(call, r, api, ctx);
+    const sent = escapeTarsTags(raw);
+    const limit = liveOf(api)?.setup.limits.tool_result_bytes;
+    const captured = details.captured === true;
+    const clip =
+      limit === undefined ? { text: sent, truncated: false } : clipForModel(sent, limit, captured);
+    // The owner sees the original: clipped the same way, never unescaped from the model's copy.
+    const view =
+      sent === raw
+        ? undefined
+        : limit === undefined
+          ? raw
+          : clipForModel(raw, limit, captured).text;
+    const at = await api.memo<number>(TOOL_DONE_MEMO, now(), ctx);
+    return {
+      ...r,
+      output: [
+        { type: "text", text: clip.text },
+        { type: "text", text: toolTime(new Date(at), deps.timeZone) },
+      ],
+      details: {
+        ...details,
+        truncated: details.truncated === true || clip.truncated,
+        toolDone: true,
+        ...(view === undefined ? {} : { viewText: view }),
+      },
+    };
   };
 
   /**
@@ -338,6 +407,13 @@ export function createTarsExtension(host: ExtensionHost, opts: ExtensionOptions)
     ),
     hooks: [
       hook(ToolTask, { beforeTool: approvalGate(host), afterTool }),
+      // Not by model.api: the rule holds for both body formats, and a body without marks is left alone.
+      hook(GenerationTask, {
+        beforeProviderRequest: (req) => {
+          const p = withContextBreakpoint(req.payload);
+          return p === undefined ? undefined : { payload: p };
+        },
+      }),
       hook(CompactionTask, { beforeCompact }),
     ],
   });

@@ -97,6 +97,12 @@ const lastUserText = (body: Body | undefined) => {
     : (m?.content ?? []).map((b) => b.text ?? "").join("");
 };
 const firstText = (body: Body | undefined) => messagesOf(body)[0]?.content[0]?.text ?? "";
+/** The owner's words in the last user message: the block before <tars-status> (M3). */
+const ownerText = (body: Body | undefined) => {
+  const blocks = messagesOf(body).findLast((x) => x.role === "user")?.content ?? [];
+  const status = blocks.findIndex((b) => b.text?.startsWith("<tars-status>") === true);
+  return status > 0 ? (blocks[status - 1]?.text ?? "") : "";
+};
 
 async function inner(): Promise<number> {
   const { host, python, step } = scriptHost("tars-e2e-chat-");
@@ -1054,7 +1060,7 @@ async function inner(): Promise<number> {
       { expect: PROMPT, send: "\u0004" },
     ]);
     const sent = fake.messages().slice(slash0);
-    const skillText = firstText(sent[0]?.body);
+    const skillText = ownerText(sent[0]?.body);
     check(
       "slash",
       "/socratic-tutor sends the fixed text and the model loads the skill; /memory, /model, /cost send nothing",

@@ -17,12 +17,13 @@ import {
   type TaskId,
 } from "@earendil-works/pi-durable";
 import type { Provider } from "../../../core/secrets.ts";
-import { loadBoot } from "../../session/boot.ts";
+import { loadBoot, type BootFile } from "../../session/boot.ts";
 import { loadWikiIndexBlock } from "../../wiki/index-file.ts";
 import * as approvals from "../approvals.ts";
 import { estimateTokens, utf8Bytes } from "../bytes.ts";
 import { effectiveEffort } from "../effort.ts";
 import { refuseReuse } from "../idempotency.ts";
+import { composeInput, knownFrom, type TarsUserData } from "../layers.ts";
 import {
   effectiveWindow,
   estimateInput,
@@ -418,17 +419,23 @@ export function createEngine(deps: CoreDeps, opts: EngineOptions = {}) {
       if (prior !== undefined) return resend(prior);
     }
     if (input.convId !== undefined && quarantine.has(input.convId)) return rejected("busy");
+    // When tars received the message: its <tars-time>, taken before any compaction.
+    const receivedAt = deps.now();
     const s = await prepareSetup(deps, input.provider, input.model);
     if ("kind" in s) return s;
     if (otherSpend(s) === undefined) return rejected("budget_unreadable");
     let sys: SystemBlock[];
     let skills: SkillEntry[];
+    let memory: BootFile;
     try {
       const boot = await loadBoot(deps.paths);
       const index = await loadSkillIndex(deps.paths);
       index.warnings.forEach((w) => deps.warn(w));
       skills = index.skills;
-      sys = buildSystem(boot, skills);
+      sys = buildSystem(boot);
+      const m = boot.files.find((f) => f.label === "MEMORY.md");
+      if (m === undefined) throw new Error("no MEMORY.md in the boot files");
+      memory = m;
     } catch (err) {
       return rejected("boot_failed", errorText(err));
     }
@@ -473,11 +480,21 @@ export function createEngine(deps: CoreDeps, opts: EngineOptions = {}) {
     const fresh: WikiIndexBody | undefined = hasIndex
       ? undefined
       : await loadWikiIndexBlock(deps.paths, deps.warn);
+    // A fork's view is its fork point's, so its base is what the model knew there (contract 10).
+    const message = composeInput({
+      text: input.text,
+      receivedAt,
+      timeZone: deps.timeZone,
+      via: frontend.via,
+      mode: frontend.via === "remote" && approvals.mode(db) === "auto" ? "Auto" : "Manual",
+      skills,
+      memory,
+      base: knownFrom(current?.view.entries ?? []),
+      ...(fresh === undefined ? {} : { wiki: fresh }),
+      ...(input.uiCall === undefined ? {} : { uiCall: input.uiCall }),
+    });
     const est = estimateContext(
-      [
-        ...(current?.view.messages ?? []),
-        { role: "user", content: `${fresh?.text ?? ""}${input.text}`, timestamp: 0 },
-      ],
+      [...(current?.view.messages ?? []), { role: "user", content: message.content, timestamp: 0 }],
       sys,
     );
     const first = reserve({
@@ -539,7 +556,18 @@ export function createEngine(deps: CoreDeps, opts: EngineOptions = {}) {
     // In inflight before any await: a resend of this requestId must find it here, not in Pi.
     const run = (async () => {
       await opts.faults?.("A");
-      return startTurn({ s, input, frontend, signal, convId, turnId, sys, skills, choice, fresh });
+      return startTurn({
+        s,
+        input,
+        frontend,
+        signal,
+        convId,
+        turnId,
+        sys,
+        skills,
+        choice,
+        message,
+      });
     })();
     inflight.set(turnId, run);
     const done = () => void inflight.delete(turnId);
@@ -557,7 +585,7 @@ export function createEngine(deps: CoreDeps, opts: EngineOptions = {}) {
     sys: SystemBlock[];
     skills: SkillEntry[];
     choice: ReturnType<typeof effectiveEffort>;
-    fresh: WikiIndexBody | undefined;
+    message: { content: { type: "text"; text: string }[]; data: TarsUserData };
   }): Promise<TurnOutcome> {
     const { s, input, frontend, convId, turnId } = a;
     const model = { provider: input.provider, modelId: s.model.id };
@@ -602,7 +630,6 @@ export function createEngine(deps: CoreDeps, opts: EngineOptions = {}) {
     const key = thinkingKey({
       system: a.sys,
       tools: TOOL_SPECS,
-      toolResultBytes: s.limits.tool_result_bytes,
       compactionId: view.head === undefined ? "" : String(view.head),
     });
     const t: Live = {
@@ -623,31 +650,15 @@ export function createEngine(deps: CoreDeps, opts: EngineOptions = {}) {
     a.signal.addEventListener("abort", onAbort, { once: true });
     try {
       await watch(convId, pi);
-      const content = [
-        ...(a.fresh === undefined ? [] : [{ type: "text" as const, text: a.fresh.text }]),
-        { type: "text" as const, text: input.text },
-      ];
-      const data = {
-        ...(input.uiCall === undefined ? {} : { uiCall: input.uiCall }),
-        ...(a.fresh === undefined
-          ? {}
-          : {
-              wikiIndex: {
-                indexSha256: a.fresh.indexSha256,
-                pages: a.fresh.pages,
-                listed: a.fresh.listed,
-              },
-            }),
-      };
       let submission;
       try {
         submission = await piConv.submit(
           {
             type: "input",
-            content,
+            content: a.message.content,
             requestId: turnId,
             whenBusy: "reject",
-            entry: { kind: "tars.user", ...(Object.keys(data).length === 0 ? {} : { data }) },
+            entry: { kind: "tars.user", data: a.message.data },
           },
           BG,
         );

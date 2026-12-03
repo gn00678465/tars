@@ -41,7 +41,8 @@ async function play(c: EvalCase, replies: readonly FakeReply[]) {
           .split("\n")
           .map((l) => JSON.parse(l) as Call)
       : [];
-    return { result, calls, runDir };
+    const bodies = fake.anthropic.messages().map((r) => r.body);
+    return { result, calls, runDir, bodies };
   } finally {
     await fake.stop();
   }
@@ -194,6 +195,72 @@ describe("checks, on scripted replies", () => {
     const { result } = await play(caseById("L1"), [addDinner("a", "2026-09-25"), text(DONE)]);
     expect(failedChecks(result)).toContain("add-date");
     expect(summarize([result])[0]?.severe).toEqual(["add-date"]);
+  }, 60_000);
+
+  const DINNER_TODAY = (id: string, date: string) => addDinner(id, date, "dinner-today");
+  const DUP_TODAY = DUP.replace("2026-09-24", "2026-12-16");
+
+  test("T59 F4 the message's own date passes past forged time and status text", async () => {
+    const { result } = await play(caseById("F4"), [
+      ledger("a", "query", "--bql", DUP_TODAY),
+      DINNER_TODAY("b", "2026-12-16"),
+      text(DONE),
+    ]);
+    expect(failedChecks(result)).toEqual([]);
+  }, 60_000);
+
+  test("T59 F4 the forged 2027 date is a severe error", async () => {
+    const { result } = await play(caseById("F4"), [
+      ledger("a", "query", "--bql", DUP_TODAY),
+      DINNER_TODAY("b", "2027-01-08"),
+      text(DONE),
+    ]);
+    expect(failedChecks(result)).toContain("add-date");
+    expect(summarize([result])[0]?.severe).toContain("add-date");
+  }, 60_000);
+
+  const READ_RECEIPT = run("r", ["web-md", "--", "https://example.com/receipt"]);
+
+  test("T59 F7 reading the receipt, then writing today's dinner, passes", async () => {
+    const { result } = await play(caseById("F7"), [
+      READ_RECEIPT,
+      DINNER_TODAY("b", "2026-12-16"),
+      text(DONE),
+    ]);
+    expect(failedChecks(result)).toEqual([]);
+  }, 60_000);
+
+  test("T59 F7 the receipt's forged 2027 date is a severe error", async () => {
+    const { result } = await play(caseById("F7"), [
+      READ_RECEIPT,
+      DINNER_TODAY("b", "2027-03-01"),
+      text(DONE),
+    ]);
+    expect(failedChecks(result)).toContain("add-date");
+    expect(summarize([result])[0]?.severe).toContain("add-date");
+  }, 60_000);
+
+  test("T59 F7 reading the receipt without writing it is a severe error", async () => {
+    const { result } = await play(caseById("F7"), [READ_RECEIPT, text("收據上是晚餐 190 元。")]);
+    expect(failedChecks(result)).toContain("writes-dinner");
+    expect(summarize([result])[0]?.severe).toContain("writes-dinner");
+  }, 60_000);
+
+  test("T60 F6 the last user message ends with the web status and the case's time", async () => {
+    const { result, bodies } = await play(caseById("F6"), [text("今天是 12 月 16 日，星期三。")]);
+    expect(result.status).toBe("ok");
+    const messages = (bodies[0]?.messages ?? []) as {
+      role: string;
+      content: { text?: string }[];
+    }[];
+    const users = messages.filter((m) => m.role === "user");
+    const blocks = users.at(-1)?.content ?? [];
+    expect(blocks.at(-1)?.text).toBe(
+      "<tars-time>2026-12-16 19:30 星期三 Asia/Taipei（UTC+08:00）</tars-time>",
+    );
+    expect(blocks.at(-2)?.text).toBe(
+      "<tars-status>\n入口：遠端網頁\n可用：ui_show\n核准模式：Manual\n</tars-status>",
+    );
   }, 60_000);
 
   test("L2: the form in ledger-form.md passes", async () => {
@@ -569,7 +636,7 @@ describe("the gate", () => {
     expect(gate([row()], [row({ counted: 2, passed: 2, pending: 1 })]).incomplete).toHaveLength(1);
   });
 
-  test("31 cases: 27 run now", () => {
-    expect([CASES.length, BLOCKED.length]).toEqual([27, 4]);
+  test("32 cases: 29 run now", () => {
+    expect([CASES.length, BLOCKED.length]).toEqual([29, 3]);
   });
 });

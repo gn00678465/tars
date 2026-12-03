@@ -16,6 +16,7 @@ import {
 } from "../../../src/features/agent/store.ts";
 import { text, type FakeReply } from "../../fakes/anthropic.ts";
 import { writeWikiIndex } from "../wiki/wiki-fixture.ts";
+import { expectPrefix } from "./prefix.ts";
 import {
   all,
   configWith,
@@ -48,6 +49,9 @@ type Sent = { system: { text: string }[]; messages: { role: string; content: Blo
 const sent = (h: PiHarness, i: number) => h.fake.messages()[i]?.body as unknown as Sent;
 const blocks = (c: Block[] | string): Block[] =>
   typeof c === "string" ? [{ type: "text", text: c }] : c;
+/** Each block's first line; a <tars-time> block as its tag alone. */
+const heads = (bs: readonly Block[]) =>
+  bs.map((b) => b.text?.split("\n")[0]?.replace(/^<tars-time>.*/, "<tars-time>"));
 
 const nextDay = (ms: number) => {
   const d = new Date(ms);
@@ -426,9 +430,12 @@ describe("T34 the wiki index rides on the user message", () => {
       "SELECT record FROM pi_entries WHERE json_extract(record, '$.kind') = 'tars.user' ORDER BY id",
     );
     const record = JSON.parse(entry?.record ?? "{}") as { model?: { content: Block[] }[] };
-    expect(record.model?.[0]?.content.map((b) => b.text?.split("\n")[0])).toEqual([
+    expect(heads(record.model?.[0]?.content ?? [])).toEqual([
+      "<tars-context>",
       "<wiki-index>",
       "hi",
+      "<tars-status>",
+      "<tars-time>",
     ]);
     const items = all<{ kind: string; sub: number }>(
       h.db,
@@ -443,11 +450,17 @@ describe("T34 the wiki index rides on the user message", () => {
     expect(start?.type === "turn_start" && start.items.map((i) => i.kind)).toEqual(["user"]);
     const first = sent(h, 0).messages[0];
     const firstBlocks = blocks(first?.content ?? []);
-    expect(firstBlocks.map((b) => b.text?.split("\n")[0])).toEqual(["<wiki-index>", "hi"]);
+    expect(heads(firstBlocks)).toEqual([
+      "<tars-context>",
+      "<wiki-index>",
+      "hi",
+      "<tars-status>",
+      "<tars-time>",
+    ]);
 
     await h.turn("again", { convId: out.convId });
     const second = sent(h, 1).messages.at(-1);
-    expect(blocks(second?.content ?? []).map((b) => b.text)).toEqual(["again"]);
+    expect(heads(blocks(second?.content ?? []))).toEqual(["again", "<tars-status>", "<tars-time>"]);
     expect(readItems(h.db, out.convId).filter((i) => i.kind === "wiki_index")).toHaveLength(1);
     const kinds = all<{ kind: string }>(
       h.db,
@@ -468,9 +481,11 @@ describe("T34 the wiki index rides on the user message", () => {
     expect(user?.body).toMatchObject({ text: "表單內容", uiCall: "12:toolu_ui" });
     expect(items.filter((i) => i.kind === "wiki_index")).toHaveLength(1);
     const last = sent(h, 1).messages.at(-1);
-    expect(blocks(last?.content ?? []).map((b) => b.text?.split("\n")[0])).toEqual([
+    expect(heads(blocks(last?.content ?? []))).toEqual([
       "<wiki-index>",
       "表單內容",
+      "<tars-status>",
+      "<tars-time>",
     ]);
   });
 });
@@ -501,7 +516,7 @@ describe("T21 the cache and thinking", () => {
     expect(JSON.stringify(sent(h, 1).system)).toBe(JSON.stringify(sent(h, 0).system));
   });
 
-  test("T21(b) one cache_control on the system, the tools and the last message, with the ttl", async () => {
+  test("T21(b) one cache_control on the system, the tools; two on the messages (T43), with the ttl", async () => {
     const h = await harness({
       config: configWith({ cache_ttl: "1h" }),
       model: { price: { ...MODEL_PRICE, cacheWrite1h: 6 } },
@@ -519,7 +534,7 @@ describe("T21 the cache and thinking", () => {
     expect(body.system.at(-1)?.cache_control).toEqual({ type: "ephemeral", ttl: "1h" });
     expect(marks(body.tools)).toBe(1);
     expect(body.tools.at(-1)?.cache_control).toEqual({ type: "ephemeral", ttl: "1h" });
-    expect(marks(body.messages)).toBe(1);
+    expect(marks(body.messages)).toBe(2);
     expect(body.messages.at(-1)?.content.at(-1)?.cache_control).toEqual({
       type: "ephemeral",
       ttl: "1h",
@@ -541,9 +556,7 @@ describe("T21 the cache and thinking", () => {
     const { convId } = ended(await h.turn("hi"));
     writeWikiIndex(h.paths, ["王小明", "陳大文"], "2026-11-20");
     ended(await h.turn("again", { convId }));
-    expect(JSON.stringify(sent(h, 1).messages[0])).toBe(
-      JSON.stringify(sent(h, 0).messages[0]).replace(',"cache_control":{"type":"ephemeral"}', ""),
-    );
+    expectPrefix(sent(h, 0), sent(h, 1));
     expect(JSON.stringify(sent(h, 1).messages)).not.toContain("陳大文");
   });
 

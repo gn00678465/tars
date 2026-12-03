@@ -170,6 +170,8 @@ export interface PiHarnessOptions {
   readonly home?: string;
   /** Another harness's fake API; this one does not stop it. */
   readonly fake?: FakeAnthropic;
+  /** CoreDeps.timeZone; Asia/Taipei by default. */
+  readonly timeZone?: string;
 }
 
 export interface PiHome {
@@ -326,6 +328,7 @@ export async function piHarness(opts: PiHarnessOptions = {}): Promise<PiHarness>
       return h.runTars(argv, timeoutMs, o);
     },
     readLocal: (name, input, ctx) => runTool(name, input, ctx),
+    timeZone: opts.timeZone ?? "Asia/Taipei",
     now: () => clock.now(),
     setTimer,
   });

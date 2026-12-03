@@ -12,6 +12,8 @@ export interface ToolOutcome {
   readonly text: string;
   readonly truncated: boolean;
   readonly exit?: number;
+  /** 行程輸出碰到 `OUTPUT_LIMIT` 擷取上限，原始長度不明。 */
+  readonly captured?: true;
 }
 
 const DEFAULT_LIMIT = 400;

@@ -44,6 +44,8 @@ export interface CoreDeps {
     input: unknown,
     ctx: ReadToolContext,
   ): Promise<ToolOutcome>;
+  /** `<tars-time>` 的時區：tars 本機端的 IANA 名稱。 */
+  readonly timeZone: string;
   /** The one clock: approval deadlines, budget days, Pi's sleeps, the start wait. */
   now(): Date;
   /** Timers for Pi and the engine; a test gives fake ones. */

@@ -69,6 +69,7 @@ export async function openEngine(
           onSpawn: (pid, start) => o.onSpawn?.(pid, start),
         }),
       readLocal: (name, input, c) => runTool(name, input, c),
+      timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
       now: () => ctx.now(),
       setTimer: (ms, fire) => {
         const handle = setTimeout(fire, ms);
