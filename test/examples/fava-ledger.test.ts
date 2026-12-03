@@ -120,6 +120,25 @@ const UPDATE = [
   "2026-09-24",
 ];
 const IDEM = "0123456789abcdef0123456789abcdef";
+const ADD = ["add", ...FIELDS, "--date", "2026-09-24", "--key", "dinner-190"];
+const BUY = [
+  "buy",
+  "--commodity",
+  "TW0050",
+  "--units",
+  "10",
+  "--price",
+  "150",
+  "--fee",
+  "20",
+  "--holdings",
+  "Assets:TW:Broker",
+  "--settlement",
+  "Assets:TW:Bank",
+  "--key",
+  "b1",
+  "--write",
+];
 
 describe("fava-ledger metadata", () => {
   test("parses: external-write on fava, with a card for each new subcommand", () => {
@@ -184,6 +203,8 @@ describe.skipIf(noPython)("fava-ledger update", () => {
   test("payee, tags, meta, time and --dry-run go into the body", async () => {
     const r = await run([
       "update",
+      "--id",
+      "abc123",
       "--key",
       "dinner-190",
       ...FIELDS,
@@ -208,34 +229,33 @@ describe.skipIf(noPython)("fava-ledger update", () => {
       tags: ["trip"],
       meta: { note: "朋友" },
       dry_run: true,
+      id: "abc123",
       key: "dinner-190",
     });
   });
 
-  test("only --key: no id; only --id: no key, even with an idempotency key set", async () => {
-    await run(["update", "--key", "dinner-190", ...FIELDS, "--date", "2026-09-24"]);
+  test("only --id: no key, even with an idempotency key set", async () => {
     await run(["update", "--id", "abc123", ...FIELDS, "--date", "2026-09-24"], {
       TARS_IDEMPOTENCY_KEY: IDEM,
     });
-    const [byKey, byId] = seen.map((s) => s.body as Record<string, unknown>);
-    expect(byKey).toMatchObject({ key: "dinner-190" });
-    expect(byKey).not.toHaveProperty("id");
+    const byId = seen[0]?.body as Record<string, unknown>;
     expect(byId).toMatchObject({ id: "abc123" });
     expect(byId).not.toHaveProperty("key");
     expect(JSON.stringify(seen)).not.toContain(IDEM);
   });
 
+  const LOCATED = ["update", "--id", "abc123", "--key", "k"];
   test.each([
-    ["no date or time", ["update", "--key", "k", ...FIELDS]],
-    ["an empty date", ["update", "--key", "k", ...FIELDS, "--date", ""]],
+    ["no date or time", [...LOCATED, ...FIELDS]],
+    ["an empty date", [...LOCATED, ...FIELDS, "--date", ""]],
     ["neither --id nor --key", ["update", ...FIELDS, "--date", "2026-09-24"]],
+    ["only --key, no --id", ["update", "--key", "k", ...FIELDS, "--date", "2026-09-24"]],
+    ["an empty --id", ["update", "--id", "", "--key", "k", ...FIELDS, "--date", "2026-09-24"]],
     ["both --date and --time", [...UPDATE, "--time", "2026-09-24T19:00:00+08:00"]],
     [
       "a bad amount",
       [
-        "update",
-        "--key",
-        "k",
+        ...LOCATED,
         ...FIELDS.slice(0, 4),
         "--amount",
         "-1",
@@ -245,35 +265,60 @@ describe.skipIf(noPython)("fava-ledger update", () => {
         "2026-09-24",
       ],
     ],
-    ["a date that does not exist", ["update", "--key", "k", ...FIELDS, "--date", "2026-02-30"]],
-    ["a bad --id", ["update", "--id", "a b", ...FIELDS, "--date", "2026-09-24"]],
-    ["a bad --key", ["update", "--key", "a b", ...FIELDS, "--date", "2026-09-24"]],
+    ["a date that does not exist", [...LOCATED, ...FIELDS, "--date", "2026-02-30"]],
+    ["a bad --id", ["update", "--id", "a b", "--key", "k", ...FIELDS, "--date", "2026-09-24"]],
+    [
+      "a bad --key",
+      ["update", "--id", "abc123", "--key", "a b", ...FIELDS, "--date", "2026-09-24"],
+    ],
   ])("%s: usage error, nothing sent, before the key is read", async (_, args) => {
     const r = await run(args, { TARS_SECRET: "" });
     expect(r.exitCode).toBe(2);
     expect(seen).toEqual([]);
   });
+
+  // fava answers 422 missing without an id; the message says where the id comes from.
+  test.each([
+    ["update", ["update", "--key", "k", ...FIELDS, "--date", "2026-09-24"]],
+    ["delete", ["delete", "--key", "k"]],
+  ])("%s with only --key says to read the id with query", async (_, args) => {
+    const r = await run(args as string[], { TARS_SECRET: "" });
+    expect(r.exitCode).toBe(2);
+    expect(r.stderr).toContain("--id");
+    expect(r.stderr).toContain("SELECT DISTINCT id, entry");
+    expect(r.stderr).not.toContain("spending");
+  });
 });
 
 describe.skipIf(noPython)("fava-ledger delete", () => {
-  test("--key alone: the body is only the key", async () => {
+  test("--id and --key: the body is exactly the id and the key", async () => {
     answers = [{ status: 200, json: { deleted: true } }];
-    const r = await run(["delete", "--key", "dinner-190"], { TARS_IDEMPOTENCY_KEY: IDEM });
+    const r = await run(["delete", "--id", "abc123", "--key", "dinner-190"], {
+      TARS_IDEMPOTENCY_KEY: IDEM,
+    });
     expect(r.exitCode).toBe(0);
     expect(seen).toEqual([
       {
         method: "POST",
         path: "/beancount/extension/AgentApi/delete",
         auth: "Bearer k",
-        body: { key: "dinner-190" },
+        body: { id: "abc123", key: "dinner-190" },
       },
     ]);
     expect(printed(r.stdout)).toEqual({ status: 200, body: { deleted: true } });
   });
 
+  test("--id alone: the body is exactly the id", async () => {
+    const r = await run(["delete", "--id", "abc123"], { TARS_IDEMPOTENCY_KEY: IDEM });
+    expect(r.exitCode).toBe(0);
+    expect(seen.map((s) => s.body)).toEqual([{ id: "abc123" }]);
+  });
+
   test.each([
     ["neither --id nor --key", ["delete"]],
-    ["--dry-run", ["delete", "--key", "k", "--dry-run"]],
+    ["only --key", ["delete", "--key", "k"]],
+    ["an empty --id", ["delete", "--id", "", "--key", "k"]],
+    ["--dry-run", ["delete", "--id", "abc123", "--key", "k", "--dry-run"]],
     ["a bad --id", ["delete", "--id", "x/y"]],
   ])("%s: usage error, nothing sent", async (_, args) => {
     const r = await run(args, { TARS_SECRET: "" });
@@ -334,9 +379,47 @@ describe.skipIf(noPython)("fava-ledger errors", () => {
     expect(seen).toHaveLength(1);
   });
 
+  // A 500 write_error may have written: add and buy --write keep their key, but are still sent once.
+  test.each([
+    ["add", ADD],
+    ["buy --write", BUY],
+  ])(
+    "%s: a 500 write_error prints status, code and message, exit 1, sent once",
+    async (_, args) => {
+      const error = { code: "write_error", message: "x.beancount 可能改了一半，不要重送" };
+      answers = [{ status: 500, json: { error } }];
+      const r = await run(args);
+      expect(r.exitCode).toBe(1);
+      expect(printed(r.stdout)).toEqual({ status: 500, ...error });
+      expect(seen).toHaveLength(1);
+    },
+  );
+
+  test("delete's ambiguous_entry carries the outer id and entry, exit 4", async () => {
+    answers = [
+      {
+        status: 409,
+        json: {
+          error: { field: "id", code: "ambiguous_entry", message: "m", candidates: [] },
+          id: "abc",
+          entry: '2026-09-24 ! "晚餐"',
+        },
+      },
+    ];
+    const r = await run(["delete", "--id", "abc"]);
+    expect(r.exitCode).toBe(4);
+    expect(printed(r.stdout)).toMatchObject({
+      status: 409,
+      code: "ambiguous_entry",
+      id: "abc",
+      entry: '2026-09-24 ! "晚餐"',
+    });
+    expect(seen).toHaveLength(1);
+  });
+
   test.each([
     ["update", UPDATE],
-    ["delete", ["delete", "--key", "k"]],
+    ["delete", ["delete", "--id", "abc123", "--key", "k"]],
   ])("%s: one 503, then the same body again", async (_, args) => {
     answers = [{ status: 503, json: { error: { code: "busy" } } }];
     const r = await run(args as string[]);
@@ -347,7 +430,7 @@ describe.skipIf(noPython)("fava-ledger errors", () => {
 
   test.each([
     ["update", UPDATE],
-    ["delete", ["delete", "--key", "k"]],
+    ["delete", ["delete", "--id", "abc123", "--key", "k"]],
   ])("%s: a dropped connection is sent once and reported unknown", async (_, args) => {
     const r = await run(args as string[], {}, dropper.port);
     expect(r.exitCode).toBe(1);
@@ -362,7 +445,7 @@ describe.skipIf(noPython)("fava-ledger errors", () => {
 
   test.each([
     ["update", UPDATE],
-    ["delete", ["delete", "--key", "k"]],
+    ["delete", ["delete", "--id", "abc123", "--key", "k"]],
   ])("%s: a 200 that is not JSON may have written, so it is reported unknown", async (_, args) => {
     answers = [{ status: 200, raw: "<html>proxy</html>" }];
     const r = await run(args as string[]);
@@ -375,28 +458,8 @@ describe.skipIf(noPython)("fava-ledger errors", () => {
 
   // add and buy carry a key, so the chat resends them with the same key; reads change nothing.
   test.each([
-    ["add", ["add", ...FIELDS, "--date", "2026-09-24", "--key", "dinner-190"]],
-    [
-      "buy",
-      [
-        "buy",
-        "--commodity",
-        "TW0050",
-        "--units",
-        "10",
-        "--price",
-        "150",
-        "--fee",
-        "20",
-        "--holdings",
-        "Assets:TW:Broker",
-        "--settlement",
-        "Assets:TW:Bank",
-        "--key",
-        "b1",
-        "--write",
-      ],
-    ],
+    ["add", ADD],
+    ["buy", BUY],
     ["query", ["query", "--bql", "SELECT account"]],
     ["spending", ["spending", "--date", "2026-09-24"]],
     ["accounts", ["accounts"]],
@@ -413,6 +476,87 @@ describe.skipIf(noPython)("fava-ledger errors", () => {
     const r = await run(["query", "--bql", "SELECT account"], {}, dropper.port);
     expect(r.exitCode).toBe(1);
     expect(dropped).toBe(2);
+  });
+});
+
+/** The three bodies of fava's 409 write_state_unknown (extension.py `_unknown`). */
+const PENDING = [
+  { op: "update", key: "k", target_file: "x", id: "abc", at: "2026-09-24T19:00:00+08:00" },
+];
+const UNKNOWN: readonly (readonly [string, Record<string, unknown>])[] = [
+  [
+    "listed in the state file",
+    {
+      error: {
+        field: "",
+        code: "write_state_unknown",
+        message:
+          "…/.agent-api-write-unknown.json lists it. Ask the owner to … delete that file or the item in it.",
+        candidates: [],
+      },
+      pending: PENDING,
+    },
+  ],
+  [
+    "kept only in fava's memory",
+    {
+      error: {
+        field: "",
+        code: "write_state_unknown",
+        message:
+          "… failed to record it. Ask the owner to check the ledger in fava, fix it, and restart fava.",
+        candidates: [],
+      },
+      pending: PENDING,
+    },
+  ],
+  [
+    "a state file that cannot be read",
+    {
+      error: {
+        field: "",
+        code: "write_state_unknown",
+        message: "… cannot be read. Ask the owner to … delete that file.",
+        candidates: [],
+      },
+    },
+  ],
+];
+
+describe.skipIf(noPython)("fava-ledger write_state_unknown", () => {
+  const cases = (["update", "delete", "add"] as const).flatMap((cmd) =>
+    UNKNOWN.map(([shape, json]) => [cmd, shape, json] as const),
+  );
+  const ARGS = { update: UPDATE, delete: ["delete", "--id", "abc123", "--key", "k"], add: ADD };
+
+  test.each(cases)("%s, %s: printed as fava sent it, exit 4, sent once", async (cmd, _, json) => {
+    answers = [{ status: 409, json }];
+    const r = await run(ARGS[cmd]);
+    expect(r.exitCode).toBe(4);
+    expect(seen).toHaveLength(1);
+    const error = json["error"] as Record<string, unknown>;
+    const out = printed(r.stdout);
+    expect(out).toEqual({
+      status: 409,
+      ...error,
+      ...("pending" in json ? { pending: json["pending"] } : {}),
+    });
+    if (!("pending" in json)) expect(r.stdout).not.toContain('"pending"');
+  });
+
+  // The cross-day hint is about key_conflict only: on write_state_unknown it would send the owner the wrong way.
+  test("add with the idempotency key: the hint follows key_conflict, not write_state_unknown", async () => {
+    const add = ["add", ...FIELDS, "--date", "2026-09-24"];
+    answers = [
+      { status: 409, json: { error: { field: "key", code: "key_conflict", message: "m" } } },
+    ];
+    const conflict = await run(add, { TARS_IDEMPOTENCY_KEY: IDEM });
+    expect(conflict.exitCode).toBe(4);
+    expect(conflict.stderr).toContain("去重鍵");
+    answers = [{ status: 409, json: UNKNOWN[0]?.[1] }];
+    const unknown = await run(add, { TARS_IDEMPOTENCY_KEY: IDEM });
+    expect(unknown.exitCode).toBe(4);
+    expect(unknown.stderr).not.toContain("去重鍵");
   });
 });
 
