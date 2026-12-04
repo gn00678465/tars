@@ -43,9 +43,14 @@ async function load() {
     receive(server(kind, p, { re: asked(re)?.id ?? "" }));
   const click = (title: string) =>
     act(async () =>
-      [...r.root.querySelectorAll<HTMLButtonElement>(".conv-item")]
-        .find((b) => b.querySelector(".conv-title")?.textContent === title)
+      [...r.root.querySelectorAll<HTMLButtonElement>(".side-bar .conv")]
+        .find((b) => b.querySelector("b")?.textContent === title)
         ?.click(),
+    );
+  /** The sidebar's navigation: 新對話, Knowledge. */
+  const nav = (name: string) =>
+    [...r.root.querySelectorAll<HTMLButtonElement>('nav[aria-label="主要導覽"] button')].find(
+      (b) => b.textContent === name,
     );
   const snapshot = (c: string, text: string) =>
     receive(
@@ -59,8 +64,8 @@ async function load() {
         { conv: c },
       ),
     );
-  const here = () => r.root.querySelector(".conv-item.active .conv-title")?.textContent;
-  return { h, ...r, receive, sent, asked, answer, click, snapshot, here };
+  const here = () => r.root.querySelector(".side-bar .conv.on b")?.textContent;
+  return { h, ...r, receive, sent, asked, answer, click, nav, snapshot, here };
 }
 
 test("in a conversation, a reload comes back to it: conv.open goes after the hello", async () => {
@@ -142,7 +147,7 @@ test("the phone's track comes back too, shown once something is searched", async
     Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set?.call(box, "備份");
     box.dispatchEvent(new Event("input", { bubbles: true }));
   });
-  expect(p.root.querySelector(".mobile-track-tab.active")?.textContent).toContain("原始對話");
+  expect(p.root.querySelector(".mobile-track-tab.active")?.textContent).toContain("對話紀錄");
   p.unmount();
 });
 
@@ -167,7 +172,7 @@ for (const [why, reason] of [
 /** The knowledge base open on the list's first page. */
 async function wikiOpen(p: Awaited<ReturnType<typeof load>>) {
   await p.answer("wiki.status.result", STATUS);
-  await act(async () => button(p.root, "知識庫 4").click());
+  await act(async () => p.nav("Knowledge")?.click());
   await p.answer("wiki.list.result", LIST);
   await p.answer("wiki.page.result", PAGE);
 }
@@ -176,7 +181,7 @@ test("on a knowledge base page, a reload comes back to it once wiki.status answe
   const first = await load();
   await wikiOpen(first);
   await act(async () =>
-    [...first.root.querySelectorAll<HTMLButtonElement>(".conv-list .conv-item")]
+    [...first.root.querySelectorAll<HTMLButtonElement>(".side-bar .wiki-page-list button")]
       .find((b) => b.textContent?.includes("王小明"))
       ?.click(),
   );
@@ -214,7 +219,7 @@ test("an older local end (wiki.status bad_message) after a reload on the knowled
   const p = await load();
   await p.answer("nack", { reason: "bad_message" }, "wiki.status");
   expect(p.root.querySelector(".wiki-workspace")).toBeNull();
-  expect(p.root.querySelector(".sidebar-mode-tabs")).toBeNull();
+  expect(p.nav("Knowledge")).toBeUndefined();
   expect(p.asked("wiki.page")).toBeUndefined();
   expect(sessionStorage.getItem(KEY)).toBeNull();
   p.unmount();
@@ -241,11 +246,10 @@ test("the kept page is missing now: 這一頁讀不到, asked once, and not kept
   p.unmount();
 });
 
-test("back on the conversations tab, a reload opens the conversations", async () => {
+test("back to the conversations by 新對話, a reload opens the conversations", async () => {
   const first = await load();
   await wikiOpen(first);
-  // The sidebar's tab: with no conversation open the top bar has no 返回對話.
-  await act(async () => button(first.root, "對話").click());
+  await act(async () => first.nav("新對話")?.click());
   expect(first.root.querySelector(".wiki-workspace")).toBeNull();
   expect(sessionStorage.getItem(KEY)).toBeNull();
   first.unmount();
@@ -267,7 +271,24 @@ test("a conversation open under the knowledge base: both come back", async () =>
   await p.snapshot(A, "甲的問題");
   await p.answer("wiki.status.result", STATUS);
   expect(p.root.querySelector(".wiki-workspace")).not.toBeNull();
-  await act(async () => button(p.root, "返回對話").click());
+  // A message sent from under the knowledge base goes to the conversation that came back, and
+  // the page goes back to its thread.
+  await act(async () => {
+    const area = p.root.querySelector("textarea") as HTMLTextAreaElement;
+    // oxlint-disable-next-line typescript/unbound-method
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")?.set?.call(
+      area,
+      "再問",
+    );
+    area.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  await act(async () =>
+    p.root
+      .querySelector("textarea")
+      ?.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })),
+  );
+  expect(p.asked("turn.submit")?.conv).toBe(A);
+  expect(p.root.querySelector(".wiki-workspace")).toBeNull();
   expect(p.here()).toBe("甲");
   expect(p.root.textContent).toContain("甲的問題");
   p.unmount();

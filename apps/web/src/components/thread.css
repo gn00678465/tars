@@ -1,0 +1,488 @@
+/* ---------------------------------------------------------------------------------------------
+ * The thread (Thread.tsx, Markdown.tsx): $D/prototype/proto.css's transcript, with buttons for
+ * its spans. Grey only; warn and ok say a state (State-Only Color Rule).
+ * ------------------------------------------------------------------------------------------- */
+.msg-group {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding-bottom: 14px;
+}
+
+/* A row of the thread that is a button: it reads as its text, and takes the focus ring. */
+.thread :where(.turn, .proc, .record, .usage, .older, .me .more) {
+  font: inherit;
+  text-align: left;
+  border: 0;
+  background: none;
+  color: inherit;
+  padding: 0;
+}
+.thread button:where(.turn, .proc, .record, .usage, .older, .me .more) {
+  cursor: pointer;
+  border-radius: var(--r-sm);
+}
+.thread button:where(.turn, .proc, .record, .usage, .older, .me .more):focus-visible {
+  outline: none;
+  box-shadow: var(--ring);
+}
+.thread svg {
+  flex: none;
+}
+
+.older-row {
+  display: flex;
+  justify-content: center;
+}
+.older {
+  font-size: 12px;
+  color: var(--fg-3);
+  padding: 2px 10px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: none;
+  font-family: var(--mono);
+  cursor: pointer;
+}
+.older:hover {
+  color: var(--fg-2);
+  border-color: var(--line-strong);
+}
+.older:focus-visible {
+  outline: none;
+  box-shadow: var(--ring);
+}
+
+/* The owner's message. */
+.me {
+  align-self: flex-end;
+  max-width: 86%;
+  background: var(--raised-2);
+  border-radius: var(--r-lg);
+  padding: 8px 12px;
+  color: var(--fg);
+}
+.me .msg-user {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.me.clamp .msg-user {
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.thread .me .more {
+  margin-top: 4px;
+  font-size: 12px;
+  color: var(--fg-3);
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+/* The turn row and the process line. */
+.thread .turn {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  color: var(--fg-2);
+  font-size: 13px;
+  padding-bottom: 8px;
+  border-bottom: 1px solid var(--line);
+  border-radius: 0;
+}
+.turn .mark {
+  width: 18px;
+  height: 18px;
+  border-radius: 5px;
+  border: 1px solid var(--line-strong);
+  display: grid;
+  place-items: center;
+  font-size: 10px;
+  font-weight: 700;
+  color: var(--fg);
+  flex: none;
+}
+.turn .turn-text {
+  flex: 1;
+  min-width: 0;
+}
+.thread .proc {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  color: var(--fg-3);
+  font-size: 13px;
+}
+.proc .what,
+.record .what {
+  flex: 1;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* The timeline: 24px in, a 1px guide on the left; each step's detail 24px further, 12px, faint. */
+.steps {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding-left: 24px;
+}
+.steps::before {
+  content: "";
+  position: absolute;
+  left: 6px;
+  top: 2px;
+  bottom: 2px;
+  width: 1px;
+  background: var(--line-strong);
+}
+.thread .steps .proc {
+  color: var(--fg-2);
+}
+.tool-step {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.tool-step-target {
+  color: var(--fg-3);
+}
+.tool-step-time {
+  font-size: 12px;
+  color: var(--fg-3);
+}
+.tool-step-result {
+  font-size: 12px;
+  white-space: nowrap;
+}
+.tool-step-result.ok {
+  color: var(--ok);
+  display: inline-flex;
+}
+.tool-step-result.warn,
+.tool-step-result.error {
+  color: var(--warn);
+}
+.detail {
+  margin-left: 24px;
+  font-size: 12px;
+  color: var(--fg-3);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+.tool-step-auto {
+  flex-direction: row;
+  align-items: center;
+  gap: 6px;
+}
+.step-pre {
+  font: inherit;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  color: var(--fg-2);
+  background: var(--raised);
+  border: 1px solid var(--line);
+  border-radius: var(--r-sm);
+  padding: 6px 8px;
+  margin: 0;
+}
+.detail .btn {
+  align-self: flex-start;
+}
+
+/* A decision's line, and a call whose result is not known. */
+.record-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.thread .record {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  font-size: 13px;
+  color: var(--fg-2);
+}
+.thread .record.off {
+  color: var(--fg-3);
+}
+.thread .record.uncertain {
+  color: var(--warn);
+}
+.record .num {
+  font-size: 12px;
+  color: var(--fg-3);
+}
+.record.uncertain .num {
+  color: var(--warn);
+}
+.uncertain-box {
+  background: var(--raised);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--r);
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  font-size: 13px;
+}
+.uncertain-box .uhead {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--warn);
+  font-weight: 500;
+}
+.uncertain-box p {
+  font-size: 12.5px;
+  color: var(--fg-2);
+}
+.uncertain-box .uacts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.uncertain-box .btn.slim,
+.turn-continue .btn.slim {
+  font-size: 12.5px;
+}
+.turn-end {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+/* The reply: Markdown as the prototype draws it. */
+.reply {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  color: var(--fg);
+  min-width: 0;
+}
+/* A running turn's reply before its first text: no gap above the Dock. */
+.reply.streaming:empty {
+  display: none;
+}
+.reply p {
+  max-width: 68ch;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.reply strong {
+  font-weight: 600;
+}
+.reply :not(pre) > code {
+  background: var(--raised-2);
+  border-radius: 4px;
+  padding: 0 5px;
+  font-size: 0.9em;
+}
+.reply .md-heading {
+  font-size: 15px;
+  font-weight: 600;
+  line-height: 1.4;
+}
+.reply :is(ul, ol) {
+  padding-left: 1.4em;
+}
+.reply ul {
+  list-style: disc;
+}
+/* A monospace "1. " is wider than the bullet's room: the numbers would stand left of the text column. */
+.reply ol {
+  list-style: decimal;
+  padding-left: 2em;
+}
+.reply blockquote {
+  padding-left: 10px;
+  border-left: 2px solid var(--line-strong);
+  color: var(--fg-2);
+}
+.reply hr {
+  border: 0;
+  border-top: 1px solid var(--line);
+}
+.reply a {
+  color: var(--fg);
+  text-decoration: underline;
+  overflow-wrap: anywhere;
+}
+.reply .md-table {
+  overflow-x: auto;
+}
+.reply .md-table table {
+  border-collapse: collapse;
+  width: 100%;
+  font-size: 13px;
+}
+.reply .md-table :is(th, td) {
+  text-align: left;
+  padding: 6px 10px;
+  border: 0;
+  border-bottom: 1px solid var(--line);
+  white-space: nowrap;
+}
+.reply .md-table th {
+  color: var(--fg-2);
+  font-weight: 500;
+  background: var(--raised);
+}
+.reply .md-table :is(th, td).n {
+  text-align: right;
+}
+.reply .md-table th:has(> .md-sort) {
+  padding: 0;
+}
+.reply .md-sort {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  width: 100%;
+  padding: 6px 10px;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: inherit;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.reply th.n .md-sort {
+  justify-content: flex-end;
+}
+.reply .md-sort:focus-visible {
+  outline: none;
+  box-shadow: var(--ring);
+}
+.reply .md-sort-mark {
+  font-size: 12px;
+  color: var(--fg-3);
+}
+
+/* A fenced block: its language, wrap and copy. */
+.code {
+  border: 1px solid var(--line);
+  border-radius: var(--r);
+  background: var(--raised);
+  overflow: hidden;
+}
+.code .bar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 6px 4px 12px;
+  font-size: 12px;
+  color: var(--fg-3);
+  border-bottom: 1px solid var(--line);
+}
+.code .bar .lang {
+  flex: 1;
+  min-width: 0;
+}
+.code .bar .icon-btn {
+  width: 28px;
+  height: 28px;
+}
+.code .bar .icon-btn[aria-pressed="true"] {
+  color: var(--fg);
+  background: var(--raised-2);
+}
+.code pre {
+  padding: 10px 12px;
+  margin: 0;
+  font: inherit;
+  font-size: 13px;
+  white-space: pre;
+  overflow-x: auto;
+}
+.code pre.wrap {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.code pre:focus-visible {
+  outline: none;
+  box-shadow: inset 0 0 0 2px var(--fg);
+}
+
+/* Under a reply: copy, fork, its time. */
+.acts {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  color: var(--fg-3);
+  font-size: 12px;
+}
+.acts .icon-btn {
+  width: 36px;
+  height: 36px;
+}
+.acts .t {
+  margin-left: 6px;
+}
+
+.usage-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.thread .usage {
+  font-size: 12px;
+  color: var(--fg-3);
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  align-self: flex-start;
+}
+.usage-detail {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  font-size: 12px;
+  color: var(--fg-3);
+  margin-left: 20px;
+}
+
+.spin {
+  animation: thread-spin 1s linear infinite;
+}
+@keyframes thread-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .spin {
+    animation: none;
+  }
+}
+
+/* A phone: the reply's buttons and the code bar's are 44px to a finger (D14.1 第 5 點). */
+@media (max-width: 767px) {
+  .acts .icon-btn {
+    width: 44px;
+    height: 44px;
+    margin: -6px 0;
+  }
+  .acts .icon-btn:first-child {
+    margin-left: -14px;
+  }
+  .code .bar {
+    padding: 0 2px 0 12px;
+    min-height: 44px;
+  }
+  .code .bar .icon-btn {
+    width: 44px;
+    height: 44px;
+  }
+}

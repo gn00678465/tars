@@ -68,8 +68,8 @@ async function page() {
   const rows = () => [...el.querySelectorAll<HTMLElement>(".thread [data-message-id]")];
   const toEnd = () => r.root.querySelector(".thread-to-end") as HTMLButtonElement;
   async function open(conv: string, items: object[], more = false) {
-    const entry = [...r.root.querySelectorAll<HTMLButtonElement>(".conv-item")].find(
-      (b) => b.querySelector(".conv-title")?.textContent === `對話 ${conv}`,
+    const entry = [...r.root.querySelectorAll<HTMLButtonElement>(".side-bar .conv")].find(
+      (b) => b.querySelector("b")?.textContent === `對話 ${conv}`,
     );
     await act(async () => entry?.click());
     await receive(server("conv.snapshot", { epoch: "epoch-1", more, items }, { conv }));
@@ -333,7 +333,7 @@ test("another conversation opened while scrolled up goes to its end; so does a m
   expect(p.el.scrollTop).toBe(p.end());
 });
 
-test("a card that comes while scrolled up: announced, its deny takes the focus and is scrolled to, the thread is not pulled down", async () => {
+test("a card that comes while scrolled up: announced, its deny in the dock takes the focus, the thread is not pulled down", async () => {
   const focused: [Element, FocusOptions | undefined][] = [];
   // Called with .call(this) below.
   // oxlint-disable-next-line typescript/unbound-method
@@ -384,12 +384,13 @@ test("a card that comes while scrolled up: announced, its deny takes the focus a
   await frame();
   const alert = document.querySelector('[role="alert"][aria-live="assertive"]');
   expect(alert?.textContent).toContain("需要核准");
-  const card = p.el.querySelector(".approval-card") as HTMLElement;
-  const deny = card.querySelector(".sg-btn-danger") as HTMLButtonElement;
+  // The card waits in the dock above the composer, outside the thread.
+  expect(p.el.querySelector(".approval")).toBeNull();
+  const card = p.root.querySelector(".dock .approval") as HTMLElement;
+  const deny = card.querySelector(".btn.deny") as HTMLButtonElement;
   expect(document.activeElement).toBe(deny);
-  // Focused without preventScroll: the browser scrolls it into view (tools/visual/scroll.ts
-  // measures that in Chromium).
-  expect(focused.filter(([e]) => e === deny).map(([, o]) => o?.preventScroll)).toEqual([undefined]);
+  // The dock is always in sight above the composer: focused without scrolling anything.
+  expect(focused.filter(([e]) => e === deny).map(([, o]) => o?.preventScroll)).toEqual([true]);
   expect(p.el.scrollTop).toBe(kept);
   // P2's: the workspace stays exposed and announces nothing of its own.
   expect(p.el.closest(".workspace")?.getAttribute("aria-live")).toBe("off");
@@ -444,7 +445,7 @@ test("the knowledge base open: a reply streaming in its conversation does not sc
       .messages()
       .findLast((m) => m.kind === kind)?.id ?? "";
   await p.receive(server("wiki.status.result", STATUS, { re: asked("wiki.status") }));
-  await act(async () => button(p.root, "知識庫 4").click());
+  await act(async () => button(p.root, "Knowledge").click());
   await p.receive(server("wiki.list.result", LIST, { re: asked("wiki.list") }));
   await p.receive(server("wiki.page.result", PAGE, { re: asked("wiki.page") }));
   await frame();
@@ -456,4 +457,62 @@ test("the knowledge base open: a reply streaming in its conversation does not sc
   await p.delta("背景裡的回覆");
   await p.delta("，又一段");
   expect(p.el.scrollTop).toBe(0);
+});
+
+/** The knowledge base opened from the sidebar, scrolled to its end, then 回到對話. */
+async function viaKnowledge(p: Awaited<ReturnType<typeof page>>) {
+  const asked = (kind: string) =>
+    p.h
+      .last()
+      .messages()
+      .findLast((m) => m.kind === kind)?.id ?? "";
+  await p.receive(server("wiki.status.result", STATUS, { re: asked("wiki.status") }));
+  await act(async () => button(p.root, "Knowledge").click());
+  await p.receive(server("wiki.list.result", LIST, { re: asked("wiki.list") }));
+  await p.receive(server("wiki.page.result", PAGE, { re: asked("wiki.page") }));
+  await frame();
+  expect(p.el.getAttribute("aria-label")).toBe("個人知識庫");
+  // Read to the end of the page: the scroll there is the knowledge base's, not the thread's.
+  await act(async () => {
+    p.el.scrollTop = p.end();
+    p.el.dispatchEvent(new Event("scroll"));
+  });
+  await frame();
+  await act(async () => button(p.root, "回到對話").click());
+  await frame();
+  expect(p.el.getAttribute("aria-label")).toBe("訊息");
+}
+
+test("T125 (f) back from the knowledge base, a conversation read halfway is where it was, not followed", async () => {
+  const p = await page();
+  await p.open(A, [
+    ...groups(0, 20),
+    { seq: 99, turn: T, kind: "user", text: "再一題", truncated: false },
+  ]);
+  await p.up(600);
+  const kept = p.el.scrollTop;
+  expect(kept).toBeGreaterThan(0);
+  expect(kept).toBe(p.end() - 600);
+  expect(p.toEnd().getAttribute("data-active")).toBe("true");
+  await viaKnowledge(p);
+  expect(p.el.scrollTop).toBe(kept);
+  expect(p.toEnd().getAttribute("data-active")).toBe("true");
+  // Still let go: what comes is not followed.
+  await p.delta("背景裡的回覆");
+  expect(p.el.scrollTop).toBe(kept);
+});
+
+test("T125 (f) back from the knowledge base, a conversation at its end is still there and followed", async () => {
+  const p = await page();
+  await p.open(A, [
+    ...groups(0, 20),
+    { seq: 99, turn: T, kind: "user", text: "再一題", truncated: false },
+  ]);
+  expect(p.end()).toBeGreaterThan(600);
+  expect(p.el.scrollTop).toBe(p.end());
+  await viaKnowledge(p);
+  expect(p.el.scrollTop).toBe(p.end());
+  expect(p.toEnd().getAttribute("data-active")).toBe("false");
+  await p.delta("回來之後的回覆");
+  expect(p.el.scrollTop).toBe(p.end());
 });

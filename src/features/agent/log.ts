@@ -1,4 +1,4 @@
-import type { ClientKind } from "@tars/protocol";
+import type { ClientKind, VoiceFailure } from "@tars/protocol";
 import { appendFileSync, mkdirSync, renameSync, statSync } from "node:fs";
 import { dirname } from "node:path";
 import type { Provider } from "../../core/secrets.ts";
@@ -21,6 +21,8 @@ export type LogEvent =
   | "retry"
   | "tool"
   | "approval"
+  /** ask_owner's card (M5-D15). */
+  | "question"
   /** tars serve: the page's approval mode switched (M5 story 3). */
   | "approval_mode"
   | "reconcile"
@@ -48,7 +50,9 @@ export type LogEvent =
   | "pi_report"
   | "pi_abort_slow"
   | "pi_abort_slow_orphan"
-  | "quarantine_poll_failed";
+  | "quarantine_poll_failed"
+  /** tars serve: a transcription for the page's microphone. */
+  | "voice";
 
 /**
  * No field takes free text: message bodies, tool input and output, argv, keys and a provider's
@@ -67,6 +71,7 @@ export interface LogFields {
     | "final"
     | "estimated"
     | "voided"
+    | "answered"
     | LinkState
     | "open"
     | "rejected"
@@ -97,7 +102,7 @@ export interface LogFields {
   readonly auto?: true;
   readonly basis?: string;
   readonly mode?: "manual" | "auto";
-  readonly notifyKind?: "approval" | "connect" | "replaced";
+  readonly notifyKind?: "approval" | "question" | "connect" | "replaced";
   /** Where a tars serve handler failed: the link frame, and the browser message's kind. */
   readonly frame?: "open" | "close" | "msg";
   readonly kind?: ClientKind;
@@ -118,6 +123,8 @@ export interface LogFields {
   readonly signalResult?: "delivered" | "duplicate" | "invalid" | "closed" | "not_found";
   /** A Pi report's kind: one of Pi's own words. */
   readonly piKind?: string;
+  /** voice: why it gave no text, or that the provider reported no cost. */
+  readonly voice?: VoiceFailure | "no_cost";
 }
 
 export type LinkState = "connecting" | "connected" | "keyring" | "replaced";

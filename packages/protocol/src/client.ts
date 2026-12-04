@@ -10,6 +10,8 @@ import {
   UI_VALUE,
 } from "./limits.ts";
 import { mcpAdd, mcpServerRequest, mcpSignInComplete } from "./plugin.ts";
+import { questionAnswerRequest } from "./question.ts";
+import { voiceTranscribe } from "./voice.ts";
 import { wireEffort, wireModelRef } from "./wire.ts";
 import { WIKI_PATH, wikiSearchRequest, wikiSourceRequest } from "./wiki.ts";
 
@@ -60,8 +62,16 @@ export const clientMessage = z.discriminatedUnion("kind", [
           .strictObject({ conv: id, entry: z.number().int().nonnegative().optional() })
           .optional(),
         effort: wireEffort.optional(),
+        /**
+         * Full access for the conversation this turn starts (M5-D2): only a new one, a fork
+         * included, and only for it; never a default. Offered only when status has access.
+         */
+        fullAccess: z.literal(true).optional(),
       })
       .refine((p) => p.fork === undefined || p.model !== undefined, "fork needs model"),
+  ).refine(
+    (m) => m.conv === undefined || m.p.fullAccess === undefined,
+    "fullAccess needs a new conversation",
   ),
   inConv("turn.abort", empty),
   /**
@@ -87,12 +97,40 @@ export const clientMessage = z.discriminatedUnion("kind", [
   ),
   envelope(
     "approval.decide",
-    z.strictObject({
-      approvalId: id,
-      decision: z.enum(["approved", "denied"]),
-      hash: z.string().length(64),
-    }),
+    z
+      .strictObject({
+        approvalId: id,
+        decision: z.enum(["approved", "denied"]),
+        hash: z.string().length(64),
+        /**
+         * Approve this one and, in this conversation, the same script version and subcommand, or
+         * the same MCP server, tool and definitions, from now on (M5-D9). Only with approved; the
+         * local end decides whether the card may take it.
+         */
+        scope: z.literal("conversation").optional(),
+      })
+      .refine((p) => p.scope === undefined || p.decision === "approved", "scope needs approved"),
   ),
+  /**
+   * Full access for an existing conversation, on or off (M5-D2); answered by ack and a
+   * conv.access to every page. Offered only when status has access.
+   */
+  inConv("conv.access.set", z.strictObject({ full: z.boolean() })),
+  /** Takes back one of the conversation's allow-for-this-conversation rules, or all of them. */
+  inConv("conv.allow.revoke", z.strictObject({ ruleId: z.union([id, z.literal("all")]) })),
+  /** The owner's answers to a question card (M5-D15), one per question in order. */
+  envelope("question.answer", questionAnswerRequest),
+  /**
+   * The page's waiting cards past hello.pending's room: the local end sends how each ended that
+   * has, then ack. Sent in turn, the next after the ack; only when status has access.
+   */
+  envelope("pending.check", z.strictObject({ ids: z.array(id).min(1).max(PENDING_IDS) })),
+  /**
+   * One recording to turn into text, answered by voice.result with re = this id; conv is where
+   * the page was, for the books only. A local end older than it answers bad_message, so the page
+   * offers the microphone only when status says voice.
+   */
+  envelope("voice.transcribe", voiceTranscribe),
   /**
    * Switches the page's approval mode (M5 story 3), one for every device; the local end keeps it
    * and says it in status. A local end older than it answers bad_message, so the page offers the

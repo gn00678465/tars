@@ -9,6 +9,7 @@ import type { ModelEntry } from "../../../src/features/agent/catalog.ts";
 import { CONFIG_TEMPLATE } from "../../../src/features/agent/config.ts";
 import type { CoreDeps, RunTarsOptions } from "../../../src/features/agent/core/deps.ts";
 import type { Frontend } from "../../../src/features/agent/frontend.ts";
+import type { QuestionRecord } from "../../../src/features/agent/questions.ts";
 import {
   createEngine,
   type Engine,
@@ -95,6 +96,9 @@ export interface PiFrontend extends Frontend {
   show: (r: ApprovalRecord) => Promise<void>;
   /** What push does; resolves by default. */
   pushFn: (r: ApprovalRecord) => Promise<void>;
+  /** ask_owner's cards as shown, and what showQuestion does after recording one. */
+  readonly asked: QuestionRecord[];
+  ask: (q: QuestionRecord) => Promise<void>;
 }
 
 export function piFrontend(via: "tty" | "remote" = "tty"): PiFrontend {
@@ -111,6 +115,12 @@ export function piFrontend(via: "tty" | "remote" = "tty"): PiFrontend {
       ),
     show: async () => {},
     pushFn: async () => {},
+    asked: [],
+    ask: async () => {},
+    showQuestion: async (q) => {
+      fe.asked.push(q);
+      await fe.ask(q);
+    },
     emit: (e) => void events.push(e),
     showApproval: async (r) => {
       fe.shown.push(r);
@@ -315,12 +325,17 @@ export async function piHarness(opts: PiHarnessOptions = {}): Promise<PiHarness>
         return [];
       }
     },
-    turn: (text, more = {}, signal = new AbortController().signal) =>
-      h.engine.runTurn(
+    turn: (text, more = {}, signal = new AbortController().signal) => {
+      const turn = h.engine.runTurn(
         { provider: "anthropic", model: MODEL_ID, effort: "low", text, ...more },
         frontend,
         signal,
-      ),
+      );
+      // A test that fails before awaiting its turn leaves it to the teardown, which closes Pi
+      // under it: that rejection is not the test's error (mutant-kit counts it as a broken file).
+      turn.catch(() => undefined);
+      return turn;
+    },
     async restart(o) {
       await h.engine.close();
       await h.mcp.close();

@@ -255,6 +255,68 @@ CREATE TABLE mcp_servers (
   CHECK (status = 'needs_auth' OR pinned_tools_sha256 IS NOT NULL)
 );
 `,
+  // M5: a transcription (voice.transcribe) is billed with no turn: a new conversation has none
+  // yet. SQLite cannot drop NOT NULL in place, so usage is rebuilt with every row and id as it
+  // was. The id sequence is carried over: an adjustment's usage_upto covers rows by id, and a
+  // reused id would count as covered. openWritable checks the counts, each provider's cost and
+  // the foreign keys before committing.
+  `
+CREATE TABLE usage_v12 (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  turn_id TEXT REFERENCES turns(id),
+  conv_id TEXT NOT NULL,
+  step INTEGER NOT NULL,
+  attempt INTEGER NOT NULL,
+  provider TEXT NOT NULL,
+  model TEXT NOT NULL,
+  state TEXT NOT NULL,
+  reserved_usd REAL NOT NULL,
+  max_tokens INTEGER NOT NULL,
+  uncached_input_tokens INTEGER NOT NULL DEFAULT 0,
+  cache_read_tokens INTEGER NOT NULL DEFAULT 0,
+  cache_write_tokens INTEGER NOT NULL DEFAULT 0,
+  output_tokens INTEGER NOT NULL DEFAULT 0,
+  thinking_tokens INTEGER NOT NULL DEFAULT 0,
+  cost_usd REAL NOT NULL,
+  cost_source TEXT NOT NULL,
+  price TEXT NOT NULL,
+  at INTEGER NOT NULL,
+  day TEXT NOT NULL,
+  month TEXT NOT NULL,
+  UNIQUE (turn_id, step, attempt)
+);
+INSERT INTO usage_v12 (id, turn_id, conv_id, step, attempt, provider, model, state, reserved_usd,
+    max_tokens, uncached_input_tokens, cache_read_tokens, cache_write_tokens, output_tokens,
+    thinking_tokens, cost_usd, cost_source, price, at, day, month)
+  SELECT id, turn_id, conv_id, step, attempt, provider, model, state, reserved_usd,
+    max_tokens, uncached_input_tokens, cache_read_tokens, cache_write_tokens, output_tokens,
+    thinking_tokens, cost_usd, cost_source, price, at, day, month FROM usage;
+DELETE FROM sqlite_sequence WHERE name = 'usage_v12';
+INSERT INTO sqlite_sequence (name, seq) SELECT 'usage_v12', seq FROM sqlite_sequence WHERE name = 'usage';
+DROP TABLE usage;
+ALTER TABLE usage_v12 RENAME TO usage;
+CREATE INDEX usage_provider_month ON usage (provider, month);
+CREATE INDEX usage_provider_day ON usage (provider, day);
+`,
+  // M5: ask_owner's question cards (questions.ts), one row per call as approvals keeps a card's.
+  `
+CREATE TABLE questions (
+  id TEXT PRIMARY KEY,
+  tool_call_id TEXT NOT NULL UNIQUE REFERENCES tool_calls(id),
+  conv_id TEXT NOT NULL REFERENCES conversations(id),
+  body TEXT NOT NULL,
+  state TEXT NOT NULL CHECK (state IN ('pending','answered','expired','cancelled')),
+  answer TEXT,
+  created_at INTEGER NOT NULL,
+  expires_at INTEGER NOT NULL,
+  decided_at INTEGER,
+  decided_via TEXT,
+  decided_conn TEXT,
+  signaled_at INTEGER,
+  signal_result TEXT
+);
+CREATE INDEX questions_conv ON questions(conv_id);
+`,
 ];
 
 /** The migrations of agent.db that wipe a table's content (Q3); see openSqlite's clears. */
@@ -464,17 +526,24 @@ export interface WritableOptions {
   readonly notice?: (line: string) => void;
 }
 
-/** Tables whose rows an upgrade must not lose or change; all exist since version 1. */
-const COUNTED = ["conversations", "turns", "items", "usage", "approvals"] as const;
+/** Tables whose rows an upgrade must not lose or change; one not made yet counts as empty. */
+const COUNTED = ["conversations", "turns", "items", "usage", "approvals", "questions"] as const;
 
 const countRows = (db: Database, skip: ReadonlySet<string>) => ({
   ...Object.fromEntries(
     COUNTED.filter((t) => !skip.has(t)).map((t) => [
       t,
-      (db.query(`SELECT COUNT(*) AS n FROM ${t}`).get() as { n: number }).n,
+      db.query("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?").get(t) === null
+        ? 0
+        : (db.query(`SELECT COUNT(*) AS n FROM ${t}`).get() as { n: number }).n,
     ]),
   ),
   cost: (db.query("SELECT COALESCE(SUM(cost_usd), 0) AS n FROM usage").get() as { n: number }).n,
+  byProvider: db
+    .query(
+      "SELECT provider, COUNT(*) AS n, SUM(cost_usd) AS cost FROM usage GROUP BY provider ORDER BY provider",
+    )
+    .all(),
 });
 
 /**
@@ -496,6 +565,15 @@ async function backupBeforeUpgrade(db: Database, file: string, from: number): Pr
   }
   return backup;
 }
+
+interface BrokenRef {
+  readonly table: string;
+  readonly rowid: number | null;
+  readonly parent: string;
+  readonly fkid: number;
+}
+const brokenRefs = (db: Database) => db.query("PRAGMA foreign_key_check").all() as BrokenRef[];
+const refKey = (r: BrokenRef) => JSON.stringify([r.table, r.rowid, r.parent, r.fkid]);
 
 async function openWritable(
   file: string,
@@ -526,12 +604,25 @@ async function openWritable(
     const version = schemaVersion(db);
     const skip = new Set(crossed);
     const before = opts.backup === true && version > 0 ? countRows(db, skip) : undefined;
+    // Only an upgrade of agent.db (backup) that runs a migration: wiki.db and a steady open keep
+    // what they had, broken references included.
+    const fkBefore =
+      before === undefined || version >= migrations.length
+        ? undefined
+        : new Set(brokenRefs(db).map(refKey));
     // bun:sqlite refuses a script with no statement; a version bump alone is such a script.
     for (const sql of migrations.slice(version))
       if (sql.replace(/--.*$/gm, "").trim() !== "") db.exec(sql);
     // An upgrade only adds; counts that moved mean it did something else, so it is rolled back.
     if (before !== undefined && JSON.stringify(countRows(db, skip)) !== JSON.stringify(before))
       throw new TarsError("資料庫升級前後的筆數不同，升級已取消");
+    // The rebuilt usage (version 12) must point only at turns that exist; elsewhere only a broken
+    // reference the upgrade made counts, so one an old version left behind does not block it.
+    if (
+      fkBefore !== undefined &&
+      brokenRefs(db).some((r) => r.table === "usage" || !fkBefore.has(refKey(r)))
+    )
+      throw new TarsError("資料庫升級後有失效的參照，升級已取消");
     db.run("INSERT OR REPLACE INTO meta (key, value) VALUES ('schema_version', ?)", [
       String(migrations.length),
     ]);

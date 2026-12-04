@@ -583,6 +583,7 @@ describe("config.toml is out of the model's reach", () => {
       "file_read",
       "tars",
       "ui_show",
+      "ask_owner",
       "mcp_list",
       "mcp_describe",
       "mcp_call",

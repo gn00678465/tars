@@ -66,7 +66,13 @@ describe("T41 the tools", () => {
   });
 
   test("T41(b) the other tools: the order, file_read's example, ui_show's status", () => {
-    expect(TOOL_SPECS.map((t) => t.name)).toEqual(["skill_load", "file_read", "ui_show", "tars"]);
+    expect(TOOL_SPECS.map((t) => t.name)).toEqual([
+      "skill_load",
+      "file_read",
+      "ui_show",
+      "tars",
+      "ask_owner",
+    ]);
     expect(TOOL_SPECS[1]?.description).toEndWith("例如 tars-mode/playbooks/<名稱>.md。");
     expect(TOOL_SPECS[2]?.description).toEndWith(
       "只在遠端網頁能用，這次能不能用看最後一個 <tars-status>。",
@@ -117,10 +123,22 @@ describe("T41 the tools", () => {
 
   test("T41(g) every tool's Pi output limit is above tool_result_bytes's ceiling", () => {
     const ext = createTarsExtension(
-      { deps: {} as never, bus: {} as never, liveTurn: () => undefined, system: () => [] },
+      {
+        deps: {} as never,
+        bus: {} as never,
+        grants: {} as never,
+        liveTurn: () => undefined,
+        system: () => [],
+      },
       { summary: "pi" },
     );
-    expect(ext.tools?.map((t) => t.name)).toEqual(["skill_load", "file_read", "tars", "ui_show"]);
+    expect(ext.tools?.map((t) => t.name)).toEqual([
+      "skill_load",
+      "file_read",
+      "tars",
+      "ui_show",
+      "ask_owner",
+    ]);
     for (const t of ext.tools ?? [])
       expect(t.outputLimits?.maxBytes ?? 0).toBeGreaterThan(TOOL_RESULT_BYTES_MAX);
   });

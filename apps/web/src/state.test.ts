@@ -1027,3 +1027,117 @@ describe("an A2UI form's ui.submit", () => {
     expect(s.formError).toBeUndefined();
   });
 });
+
+describe("state: M5 questions, access and times", () => {
+  const question = (id: string, conv = CONV) =>
+    server("question.request", {
+      question: {
+        questionId: id,
+        conv,
+        callId: `call-${id}`,
+        title: "選哪一個",
+        questions: [{ question: "Q1", options: [{ label: "A" }, { label: "B" }] }],
+        expiresAt: 600_000,
+      },
+    });
+
+  test("questions and cards are waiting ids in the order they came", () => {
+    const s = run([
+      ...open,
+      question("q-1"),
+      server("approval.request", { approval }),
+      question("q-2"),
+    ]);
+    expect(waitingApprovals(s)).toEqual(["q-1", approval.approvalId, "q-2"]);
+    const r = run(
+      [
+        server("question.resolved", {
+          questionId: "q-1",
+          state: "answered",
+          source: "other_device",
+        }),
+      ],
+      s,
+    );
+    expect(r.questions[0]?.resolved).toEqual({ state: "answered", source: "other_device" });
+    expect(waitingApprovals(r)).toEqual([approval.approvalId, "q-2"]);
+  });
+
+  test("T119 (h) an answer nacked already_decided ends the card; bad_message keeps it with a note", () => {
+    const s = run([...open, question("q-1"), { type: "answering", questionId: "q-1", id: "m-1" }]);
+    expect(s.questions[0]?.answering).toBe("m-1");
+    const late = run(
+      [
+        server(
+          "nack",
+          { reason: "already_decided", state: "answered", source: "other_device" },
+          { re: "m-1" },
+        ),
+      ],
+      s,
+    );
+    expect(late.questions[0]?.resolved).toEqual({ state: "answered", source: "other_device" });
+    const bad = run([server("nack", { reason: "bad_message" }, { re: "m-1" })], s);
+    expect(bad.questions[0]?.resolved).toBeUndefined();
+    expect(bad.questions[0]?.answering).toBeUndefined();
+    expect(bad.questions[0]?.error).toBeDefined();
+  });
+
+  test("T126 (e) a scope the local end refused (not_allowed): the card waits, with the warn line", () => {
+    const s = run([
+      ...open,
+      server("approval.request", { approval }),
+      {
+        type: "deciding",
+        approvalId: approval.approvalId,
+        id: "m-1",
+        choice: "approved",
+        scope: "conversation",
+      },
+      server("nack", { reason: "not_allowed" }, { re: "m-1" }),
+    ]);
+    const card = s.cards[0];
+    expect(card?.deciding).toBeUndefined();
+    expect(card?.choice).toBeUndefined();
+    expect(card?.resolved).toBeUndefined();
+    expect(card?.error).toBe("沒有套用「此對話皆允許」，這張卡仍待核准。");
+    expect(waitingApprovals(s)).toEqual([approval.approvalId]);
+  });
+
+  test("conv.access is kept per conversation", () => {
+    const s = run([
+      ...open,
+      server("conv.access", {
+        conv: CONV,
+        full: true,
+        allows: [{ id: "r-1", label: "push send" }],
+      }),
+      server("conv.access", { conv: "conv-2", full: false, allows: [] }),
+    ]);
+    expect(s.access[CONV]).toEqual({ full: true, allows: [{ id: "r-1", label: "push send" }] });
+    expect(s.access["conv-2"]?.full).toBe(false);
+  });
+
+  test("T115 a turn's times from the snapshot and from its turn messages; thinking is placed", () => {
+    const s = run([
+      ...open,
+      server(
+        "conv.snapshot",
+        {
+          epoch: "e1",
+          items: [item(0)],
+          more: false,
+          turns: [{ turn: "turn-0", startedAt: 1000, endedAt: 43_000, state: "completed" }],
+        },
+        { conv: CONV },
+      ),
+      server("turn", { turn: TURN, state: "started", at: 50_000 }, { conv: CONV }),
+      server("turn.phase", { turn: TURN, phase: "thinking" }, { conv: CONV }),
+      server("turn.phase", { turn: TURN, phase: "thinking" }, { conv: CONV }),
+      server("turn", { turn: TURN, state: "completed", at: 62_000 }, { conv: CONV }),
+    ]);
+    expect(s.turnTimes["turn-0"]).toEqual({ startedAt: 1000, endedAt: 43_000, state: "completed" });
+    expect(s.turnTimes[TURN]).toEqual({ startedAt: 50_000, endedAt: 62_000, state: "completed" });
+    expect(s.thoughts).toEqual([{ turn: TURN, after: 0 }]);
+  });
+});

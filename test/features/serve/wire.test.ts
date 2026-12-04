@@ -195,7 +195,12 @@ describe("toWire: the allow-list", () => {
       count: 2,
       firstKeptSeq: 1,
     });
-    const l = { ...lookup, compaction: () => ({ costUsd: 0.004, at: 1_800_000_000_000 }) };
+    // M5-D7: every item's at is its row's created_at, a compaction's included.
+    const l = {
+      ...lookup,
+      compaction: () => ({ costUsd: 0.004, at: 1 }),
+      itemAt: () => 1_800_000_000_000,
+    };
     expect(wire(it("compaction", { ...body, keptTokens: 5 }), l)).toMatchObject({
       at: 1_800_000_000_000,
       costUsd: 0.004,

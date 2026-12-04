@@ -13,6 +13,7 @@ import {
   type PluginEvent,
   type PluginState,
 } from "./plugin/state.ts";
+import type { VoiceReply } from "./voice/useVoice.ts";
 import type {
   NackReason,
   Phase,
@@ -23,6 +24,7 @@ import type {
   WireConv,
   WireItem,
   WireModel,
+  WireQuestion,
   WireStatus,
 } from "@tars/protocol";
 
@@ -71,6 +73,46 @@ export interface Card {
   readonly after?: number;
   /** The page's clock when the ack came: a result long in coming is said to be missing. */
   readonly ackedAt?: number;
+  /** The decision being sent also allows the same action for this conversation (M5-D9). */
+  readonly scope?: "conversation";
+  /** Its place among the cards and questions as they came: hello.pending's order. */
+  readonly arrived?: number;
+}
+
+/** A question card (M5-D15): what the model asks, and how it ended. */
+export interface QuestionCard {
+  readonly question: WireQuestion;
+  /** The id of this page's question.answer, while its ack is awaited. */
+  readonly answering?: string;
+  /** This page's answer was acked; the result follows. */
+  readonly acked?: boolean;
+  readonly resolved?: {
+    readonly state: "answered" | "expired" | "cancelled";
+    /** Which connection answered, when the local end says. */
+    readonly source?: "this" | "other_device";
+    readonly at?: number;
+  };
+  readonly error?: string;
+  readonly arrived: number;
+}
+
+/** A conversation's full access and allow-for-this-conversation rules (conv.access). */
+export interface Access {
+  readonly full: boolean;
+  readonly allows: readonly { readonly id: string; readonly label: string }[];
+}
+
+/** A turn's times by the local end's clock (epoch ms), from the snapshot and the turn messages. */
+export interface TurnTime {
+  readonly startedAt?: number;
+  readonly endedAt?: number;
+  readonly state?: string;
+}
+
+/** Where a running turn thought: after the item with this seq (-1: before any). Not kept. */
+export interface Thought {
+  readonly turn: string;
+  readonly after: number;
 }
 
 export interface State {
@@ -141,6 +183,18 @@ export interface State {
   /** A conversation followed without its items: the page asks for its snapshot. */
   readonly load?: string;
   readonly cards: readonly Card[];
+  readonly questions: readonly QuestionCard[];
+  /** How many cards and questions came so far: the next one's `arrived`. */
+  readonly arrivals: number;
+  /** Each conversation's full access and rules, as the local end last said (conv.access). */
+  readonly access: Readonly<Record<string, Access>>;
+  /** The open conversation's turns' times. */
+  readonly turnTimes: Readonly<Record<string, TurnTime>>;
+  /** The open conversation's thinking, while the page saw it. */
+  readonly thoughts: readonly Thought[];
+  /** The last answer to this page's voice.transcribe, and the id of the one on its way. */
+  readonly voice?: VoiceReply;
+  readonly voiceSent?: string;
   readonly notices: readonly Notice[];
   readonly error?: string;
   readonly wiki: WikiState;
@@ -219,7 +273,12 @@ export type Event =
       readonly approvalId: string;
       readonly id: string;
       readonly choice?: "approved" | "denied";
+      readonly scope?: "conversation";
     }
+  /** voice.transcribe went: its nack is the hook's answer too. */
+  | { readonly type: "voice_sent"; readonly id: string }
+  /** question.answer went (its id), or could not be sent at all (no id). */
+  | { readonly type: "answering"; readonly questionId: string; readonly id?: string }
   /** approval.decide could not be sent at all: the card says so instead of waiting. */
   | { readonly type: "decide_failed"; readonly approvalId: string }
   /** conv.archive went (its id), or could not be sent at all (no id). */
@@ -243,6 +302,11 @@ export const initial: State = {
   items: [],
   more: false,
   cards: [],
+  questions: [],
+  arrivals: 0,
+  access: {},
+  turnTimes: {},
+  thoughts: [],
   notices: [],
   wiki: wikiInitial,
   plugin: pluginInitial,
@@ -257,6 +321,9 @@ export interface Notice {
 }
 
 const LOST = "連線曾中斷，決定可能沒有送達；可以再按一次";
+/** A scope the local end did not take (M5-D9): the card waits, as it was. */
+export const SCOPE_REFUSED = "沒有套用「此對話皆允許」，這張卡仍待核准。";
+const ANSWER_REFUSED = "本機端沒有接受這個回答，請重新選擇";
 
 /**
  * The nacks that say no send of this card was taken. hash_mismatch: the card's hash never
@@ -398,17 +465,70 @@ function message(s: State, m: ServerMessage, at: number): State {
     case "mcp.list.result":
     case "mcp.result":
       return s;
+    case "voice.result":
+      return m.re === undefined ? s : { ...s, voice: { re: m.re, result: m.p } };
+    case "conv.access":
+      return {
+        ...s,
+        access: { ...s.access, [m.p.conv]: { full: m.p.full, allows: m.p.allows } },
+      };
+    case "question.request": {
+      const q = m.p.question;
+      const old = s.questions.find((x) => x.question.questionId === q.questionId);
+      if (old === undefined)
+        return {
+          ...s,
+          arrivals: s.arrivals + 1,
+          questions: [...s.questions, { question: q, arrived: s.arrivals }],
+        };
+      if (old.resolved !== undefined) return s;
+      const kept: QuestionCard =
+        old.acked === true
+          ? { ...old, question: q }
+          : { ...withoutKeys(old, "answering"), question: q };
+      return { ...s, questions: s.questions.map((x) => (x === old ? kept : x)) };
+    }
+    case "question.resolved":
+      return {
+        ...s,
+        questions: s.questions.map((x) =>
+          x.question.questionId === m.p.questionId && x.resolved === undefined
+            ? withoutKeys(
+                {
+                  ...x,
+                  resolved: {
+                    state: m.p.state,
+                    ...(m.p.source === undefined ? {} : { source: m.p.source }),
+                    ...(m.p.at === undefined ? {} : { at: m.p.at }),
+                  },
+                },
+                "answering",
+                "error",
+              )
+            : x,
+        ),
+      };
     case "status":
       return s.ping !== undefined && m.re === s.ping.id
         ? { ...withoutKeys(s, "ping"), status: m.p, statusAt: at, rtt: at - s.ping.at }
         : { ...s, status: m.p, statusAt: at };
-    case "turn.phase":
+    case "turn.phase": {
       // Only for the started turn shown here; one that ended keeps no phase (no stale line).
-      return here &&
-        s.turn?.state === "started" &&
-        (s.turn.turn === undefined || s.turn.turn === m.p.turn)
-        ? { ...s, turn: { ...s.turn, turn: m.p.turn, phase: m.p.phase } }
-        : s;
+      if (
+        !here ||
+        s.turn?.state !== "started" ||
+        (s.turn.turn !== undefined && s.turn.turn !== m.p.turn)
+      )
+        return s;
+      const phased = { ...s, turn: { ...s.turn, turn: m.p.turn, phase: m.p.phase } };
+      if (m.p.phase !== "thinking") return phased;
+      // Where it thought: after the turn's last item so far. Not stored anywhere (M5-D7).
+      const after = s.items.filter((i) => i.turn === m.p.turn).at(-1)?.seq ?? -1;
+      const last = s.thoughts.at(-1);
+      return last?.turn === m.p.turn && last.after === after
+        ? phased
+        : { ...phased, thoughts: [...s.thoughts, { turn: m.p.turn, after }] };
+    }
     case "compact": {
       if (!here) return s;
       if (m.p.state === "started") return { ...withoutKeys(s, "compactEnd"), compacting: true };
@@ -451,8 +571,28 @@ function message(s: State, m: ServerMessage, at: number): State {
       const first = s.items[0]?.seq;
       const older =
         first !== undefined && m.p.items.length > 0 && m.p.items.every((i) => i.seq < first);
-      if (older) return { ...s, items: [...m.p.items, ...s.items], more: m.p.more };
-      const loaded = withoutKeys({ ...s, items: m.p.items, more: m.p.more }, "running", "load");
+      if (older) {
+        const times = { ...s.turnTimes };
+        for (const t of m.p.turns ?? [])
+          times[t.turn] ??= {
+            startedAt: t.startedAt,
+            ...(t.endedAt === undefined ? {} : { endedAt: t.endedAt }),
+            state: t.state,
+          };
+        return { ...s, items: [...m.p.items, ...s.items], more: m.p.more, turnTimes: times };
+      }
+      const times = { ...s.turnTimes };
+      for (const t of m.p.turns ?? [])
+        times[t.turn] = {
+          startedAt: t.startedAt,
+          ...(t.endedAt === undefined ? {} : { endedAt: t.endedAt }),
+          state: t.state,
+        };
+      const loaded = withoutKeys(
+        { ...s, items: m.p.items, more: m.p.more, turnTimes: times },
+        "running",
+        "load",
+      );
       const base =
         m.p.compacting === true ? { ...loaded, compacting: true as const } : compactOver(loaded);
       const r = m.p.running;
@@ -465,6 +605,9 @@ function message(s: State, m: ServerMessage, at: number): State {
         return {
           ...(s.turn?.state === "started" ? withoutKeys(base, "turn") : base),
           cards: base.cards.filter((c) => c.approval.conv !== m.conv || c.resolved !== undefined),
+          questions: base.questions.filter(
+            (q) => q.question.conv !== m.conv || q.resolved !== undefined,
+          ),
         };
       // A page opened mid-turn: the turn is under way, in the phase the snapshot says.
       const turn =
@@ -496,8 +639,21 @@ function message(s: State, m: ServerMessage, at: number): State {
       // A form's turn that did not start says so under the form, which stays open.
       const form = ours ? s.form : undefined;
       const why = `沒有開始：${reasonText(m.p.reason ?? "")}`;
+      const id = m.p.turn;
+      const was = id === undefined ? undefined : s.turnTimes[id];
+      const times =
+        id === undefined || m.p.at === undefined || (!here && !follow)
+          ? s.turnTimes
+          : {
+              ...s.turnTimes,
+              [id]:
+                m.p.state === "started"
+                  ? { ...was, startedAt: m.p.at, state: "started" }
+                  : { ...was, endedAt: m.p.at, state: m.p.state },
+            };
       const next: State = {
         ...compactOver(ours ? withoutKeys(s, "submitting", "form") : s),
+        turnTimes: times,
         ...(follow ? { conv: m.conv as string } : {}),
         ...(missed ? { load: m.conv as string } : {}),
         turn,
@@ -548,9 +704,10 @@ function message(s: State, m: ServerMessage, at: number): State {
         const last = s.conv === m.p.approval.conv ? s.items.at(-1)?.seq : undefined;
         const card: Card = {
           approval: m.p.approval,
+          arrived: s.arrivals,
           ...(last === undefined ? {} : { after: last }),
         };
-        return { ...s, cards: [...s.cards, card] };
+        return { ...s, arrivals: s.arrivals + 1, cards: [...s.cards, card] };
       }
       if (old.resolved !== undefined) return s;
       const card: Card =
@@ -560,6 +717,9 @@ function message(s: State, m: ServerMessage, at: number): State {
       return { ...s, cards: s.cards.map((c) => (c === old ? card : c)) };
     }
     case "approval.resolved": {
+      // answered is a question's end (the shared enum): never an approval's.
+      const { state } = m.p;
+      if (state === "answered") return s;
       const order = Math.max(0, ...s.cards.map((c) => c.decidedOrder ?? 0)) + 1;
       return {
         ...s,
@@ -569,7 +729,7 @@ function message(s: State, m: ServerMessage, at: number): State {
                 {
                   ...c,
                   resolved: {
-                    state: m.p.state,
+                    state,
                     // The local end says which connection decided; an older one does not, and
                     // a decision this page saw acked is taken as this page's.
                     here:
@@ -641,6 +801,34 @@ function message(s: State, m: ServerMessage, at: number): State {
           compactEnd: { state: "failed", nack: m.p.reason },
         };
       }
+      if (m.kind === "nack" && m.re !== undefined && m.re === s.voiceSent)
+        return { ...s, voice: { re: m.re, nack: m.p.reason } };
+      const asked = s.questions.find((q) => q.answering !== undefined && q.answering === m.re);
+      if (asked !== undefined) {
+        const settled: QuestionCard =
+          m.kind === "ack"
+            ? { ...withoutKeys(asked, "answering", "error"), acked: true }
+            : m.p.reason === "already_decided"
+              ? {
+                  ...withoutKeys(asked, "answering", "error"),
+                  resolved: {
+                    state:
+                      m.p.state === "expired" || m.p.state === "cancelled" ? m.p.state : "answered",
+                    ...(m.p.source === undefined ? {} : { source: m.p.source }),
+                  },
+                }
+              : {
+                  ...withoutKeys(asked, "answering"),
+                  error: m.p.reason === "bad_message" ? ANSWER_REFUSED : nackText(m.p.reason),
+                };
+        return {
+          ...s,
+          ...(m.kind === "nack" && m.p.reason === "auth_expired"
+            ? { connection: "auth_expired" as const }
+            : {}),
+          questions: s.questions.map((q) => (q === asked ? settled : q)),
+        };
+      }
       const card = s.cards.find((c) => c.deciding !== undefined && c.deciding === m.re);
       if (card === undefined) {
         if (m.kind === "nack" && m.p.reason === "auth_expired")
@@ -649,12 +837,15 @@ function message(s: State, m: ServerMessage, at: number): State {
       }
       // Decided elsewhere, and the local end says what: the card shows that result (B2).
       const elsewhere =
-        m.kind === "nack" && m.p.reason === "already_decided" && m.p.state !== undefined
+        m.kind === "nack" &&
+        m.p.reason === "already_decided" &&
+        m.p.state !== undefined &&
+        m.p.state !== "answered"
           ? m.p.state
           : undefined;
       const updated: Card =
         m.kind === "ack"
-          ? { ...withoutKeys(card, "deciding", "error"), acked: true, ackedAt: at }
+          ? { ...withoutKeys(card, "deciding", "error", "scope"), acked: true, ackedAt: at }
           : elsewhere !== undefined
             ? {
                 ...withoutKeys(card, "deciding", "error", "choice", "lost"),
@@ -665,17 +856,21 @@ function message(s: State, m: ServerMessage, at: number): State {
                 },
                 decidedOrder: Math.max(0, ...s.cards.map((c) => c.decidedOrder ?? 0)) + 1,
               }
-            : {
-                ...withoutKeys(
-                  card,
-                  "deciding",
-                  ...(NOT_TAKEN.has(m.p.reason) ? (["choice"] as const) : []),
-                ),
-                error:
-                  m.p.reason === "already_decided"
-                    ? "本機端已收到先前的決定，結果以本機為準；請重新整理確認"
-                    : nackText(m.p.reason),
-              };
+            : card.scope !== undefined && m.p.reason === "not_allowed"
+              ? // The local end took no decision: the card waits for either one again (M5-D9).
+                { ...withoutKeys(card, "deciding", "scope", "choice"), error: SCOPE_REFUSED }
+              : {
+                  ...withoutKeys(
+                    card,
+                    "deciding",
+                    "scope",
+                    ...(NOT_TAKEN.has(m.p.reason) ? (["choice"] as const) : []),
+                  ),
+                  error:
+                    m.p.reason === "already_decided"
+                      ? "本機端已收到先前的決定，結果以本機為準；請重新整理確認"
+                      : nackText(m.p.reason),
+                };
       return {
         ...s,
         ...(m.kind === "nack" && m.p.reason === "auth_expired"
@@ -689,7 +884,16 @@ function message(s: State, m: ServerMessage, at: number): State {
 
 /** The approvals the page shows waiting, acked or not, for the next hello. */
 export const waitingApprovals = (s: State): string[] =>
-  s.cards.filter((c) => c.resolved === undefined).map((c) => c.approval.approvalId);
+  [
+    ...s.cards
+      .filter((c) => c.resolved === undefined)
+      .map((c) => ({ id: c.approval.approvalId, at: c.arrived ?? 0 })),
+    ...s.questions
+      .filter((q) => q.resolved === undefined)
+      .map((q) => ({ id: q.question.questionId, at: q.arrived })),
+  ]
+    .sort((a, b) => a.at - b.at)
+    .map((x) => x.id);
 
 export function reduce(s: State, e: Event): State {
   switch (e.type) {
@@ -713,8 +917,16 @@ export function reduce(s: State, e: Event): State {
           ? {
               cards: s.cards.map((c) =>
                 c.deciding !== undefined && c.acked !== true
-                  ? { ...withoutKeys(c, "deciding"), error: LOST, lost: true }
+                  ? { ...withoutKeys(c, "deciding", "scope"), error: LOST, lost: true }
                   : c,
+              ),
+              questions: s.questions.map((q) =>
+                q.answering !== undefined
+                  ? {
+                      ...withoutKeys(q, "answering"),
+                      error: "連線曾中斷，回答可能沒有送達；可以再答一次",
+                    }
+                  : q,
               ),
             }
           : {}),
@@ -732,7 +944,7 @@ export function reduce(s: State, e: Event): State {
       return { ...s, ping: { id: e.id, at: e.at } };
     case "open_conv": {
       const base = withoutKeys(
-        { ...s, items: [], more: false },
+        { ...s, items: [], more: false, turnTimes: {}, thoughts: [] },
         "running",
         "turn",
         "error",
@@ -804,11 +1016,25 @@ export function reduce(s: State, e: Event): State {
         cards: s.cards.map((c) =>
           c.approval.approvalId === e.approvalId
             ? {
-                ...withoutKeys(c, "error"),
+                ...withoutKeys(c, "error", "scope"),
                 deciding: e.id,
                 ...(c.choice === undefined && e.choice !== undefined ? { choice: e.choice } : {}),
+                ...(e.scope === undefined ? {} : { scope: e.scope }),
               }
             : c,
+        ),
+      };
+    case "voice_sent":
+      return { ...s, voiceSent: e.id };
+    case "answering":
+      return {
+        ...s,
+        questions: s.questions.map((q) =>
+          q.question.questionId === e.questionId
+            ? e.id === undefined
+              ? { ...withoutKeys(q, "answering"), error: "連線中斷，回答沒有送出" }
+              : { ...withoutKeys(q, "error"), answering: e.id }
+            : q,
         ),
       };
   }

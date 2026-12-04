@@ -218,6 +218,49 @@ export const TOOL_SPECS: readonly ToolSpec[] = [
       additionalProperties: false,
     },
   },
+  // Frozen with the rest of layer 0 (M5-D15): any change to its bytes is a layer-0 change.
+  {
+    name: "ask_owner",
+    description:
+      "在遠端網頁的輸入框上方顯示一張提問卡，問擁有者 1 到 3 題，每題 2 到 4 個選項，可複選、可自填、可略過；擁有者回答後才回傳結果。只在缺少擁有者的偏好或決定、而且無法從對話與資料判斷時使用，不要用它代替動作核准。只在遠端網頁能用，這次能不能用看最後一個 <tars-status>。",
+    inputSchema: {
+      type: "object",
+      properties: {
+        title: { type: "string", description: "一行說明在問什麼，例如：確認行程偏好" },
+        questions: {
+          type: "array",
+          minItems: 1,
+          maxItems: 3,
+          items: {
+            type: "object",
+            properties: {
+              question: { type: "string" },
+              multiple: { type: "boolean", description: "可複選；預設 false" },
+              options: {
+                type: "array",
+                minItems: 2,
+                maxItems: 4,
+                items: {
+                  type: "object",
+                  properties: {
+                    label: { type: "string" },
+                    description: { type: "string" },
+                    recommended: { type: "boolean" },
+                  },
+                  required: ["label"],
+                  additionalProperties: false,
+                },
+              },
+            },
+            required: ["question", "options"],
+            additionalProperties: false,
+          },
+        },
+      },
+      required: ["title", "questions"],
+      additionalProperties: false,
+    },
+  },
 ];
 
 /**
@@ -395,6 +438,7 @@ async function run(rest: readonly string[], ctx: ClassifyContext): Promise<Class
       return refuse((err as Error).message);
     }
   }
+  const dangerous = dangerousCall(meta.dangerous, args);
   const only = meta.domains.length === 1 ? meta.domains[0] : undefined;
   // A wildcard domain is anyone's subdomain, so it is as open as any host (r64).
   const free =
@@ -402,7 +446,7 @@ async function run(rest: readonly string[], ctx: ClassifyContext): Promise<Class
     only?.kind === "host" &&
     !only.host.startsWith("*.") &&
     realOut === undefined;
-  if (free) return { kind: "allow", canonicalArgv, timeoutMs };
+  if (free && !dangerous) return { kind: "allow", canonicalArgv, timeoutMs };
   const doing = actionText(meta.cards, args);
   const fields = {
     action: "run_script",
@@ -418,12 +462,23 @@ async function run(rest: readonly string[], ctx: ClassifyContext): Promise<Class
     ),
     secret: meta.secret ?? null,
     argv: canonicalArgv,
+    ...(dangerous ? { dangerous: true as const } : {}),
   } as const;
   // The same rule from tars chat: the card is one shape whichever device decides it.
   const problem = approvalProblem(fields);
   if (problem !== undefined)
     return refuse(`核准卡的 ${problem} 超出網頁的上限，沒有建立核准。請減少參數或縮短內容`);
   return { kind: "approve", canonicalArgv, timeoutMs, fields };
+}
+
+/**
+ * The subcommand is argv's first word after --. A script with dangerous subcommands and no word
+ * to compare, or one that starts with -, counts as dangerous: it cannot be told apart (M5-D8).
+ */
+export function dangerousCall(listed: readonly string[], args: readonly string[]): boolean {
+  if (listed.length === 0) return false;
+  const sub = args[0];
+  return sub === undefined || sub.startsWith("-") || listed.includes(sub);
 }
 
 /**

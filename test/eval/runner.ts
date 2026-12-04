@@ -23,7 +23,15 @@ import { createMcpService } from "../../src/features/mcp/service.ts";
 import { memoryTokens } from "../../src/features/mcp/tokens.ts";
 import type { Item } from "../../src/features/agent/types.ts";
 import { authorize, startFakeMcp, type FakeMcp } from "../fakes/mcp.ts";
-import type { ApprovalSeen, EvalCase, Observation, ToolRecord, TurnRecord } from "./cases.ts";
+import type { QuestionAnswer } from "@tars/protocol";
+import type {
+  ApprovalSeen,
+  EvalCase,
+  Observation,
+  QuestionSeen,
+  ToolRecord,
+  TurnRecord,
+} from "./cases.ts";
 import type { Call } from "./fake-tars.ts";
 import { buildWorld, configText, readState, writeState, REPO } from "./world.ts";
 
@@ -148,6 +156,9 @@ function toolRecords(items: readonly Item[]): ToolRecord[] {
   });
 }
 
+/** The default answer: each question's first option. */
+const firstOption = (): QuestionAnswer => ({ kind: "choice", choices: [0] });
+
 export async function runCase(c: EvalCase, opts: RunOptions): Promise<RunResult> {
   const first = c.turns[0] as EvalCase["turns"][number];
   const stateDir = join(opts.runDir, "state");
@@ -235,11 +246,26 @@ export async function runCase(c: EvalCase, opts: RunOptions): Promise<RunResult>
       now = Date.parse(turn.now);
       writeState(stateFile, { ...readState(stateFile), now: turn.now });
       const approvals: ApprovalSeen[] = [];
+      const questions: QuestionSeen[] = [];
       const frontend: Frontend = {
         via: "remote",
         emit: (e) => {
           if (e.type === "notice" && e.code === "output_capped")
             notes.push("a request's output was capped to fit the budget");
+        },
+        // Answered as the page would, as a card is: each question through the case's answer.
+        showQuestion: async (record) => {
+          const answers = record.body.questions.map((q) => {
+            const seen: QuestionSeen = {
+              title: record.body.title,
+              question: q.question,
+              multiple: q.multiple === true,
+              options: q.options.map((o) => o.label),
+            };
+            questions.push(seen);
+            return (c.answer ?? firstOption)(seen);
+          });
+          queueMicrotask(() => void engine.answer({ questionId: record.id, answers }));
         },
         // The case answers as the page would: after the card is shown, through decide.
         showApproval: async (approval) => {
@@ -266,6 +292,7 @@ export async function runCase(c: EvalCase, opts: RunOptions): Promise<RunResult>
       const outcome = await engine.runTurn(
         {
           ...(convId === undefined ? {} : { convId }),
+          ...(convId === undefined && c.access === "full" ? { fullAccess: true as const } : {}),
           provider: entry.provider,
           model: entry.id,
           effort: "medium",
@@ -289,6 +316,7 @@ export async function runCase(c: EvalCase, opts: RunOptions): Promise<RunResult>
         reply: items.flatMap((i) => (i.kind === "assistant" ? [i.body.text] : [])).join("\n"),
         calls: toolRecords(items),
         approvals,
+        questions,
       });
       if (outcome.state === "aborted" || NOT_THE_MODEL.has(outcome.reason ?? "")) {
         status = "invalid";

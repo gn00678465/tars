@@ -23,11 +23,12 @@ test("T93 THIRD_PARTY_NOTICES.md names pi-mcp, its dependencies and the MCP Type
     expect(section).toContain(part);
 });
 
-test("T93 GLOSSARY.md: four ways to run unasked, and the three M4 terms", () => {
+test("T93 GLOSSARY.md: the MCP way to run unasked, and the three M4 terms", () => {
   const glossary = readFileSync(join(REPO, "GLOSSARY.md"), "utf8");
   const unasked = glossary.slice(glossary.indexOf("**免核准**"));
-  const entry = unasked.slice(0, unasked.indexOf("\n\n", unasked.indexOf("\n") + 1));
-  expect(entry).toContain("有四條路徑");
+  // M5 made the entry a list of six (T135); it ends where the next section starts.
+  const entry = unasked.slice(0, unasked.indexOf("\n## "));
+  expect(entry).toContain("有六條路徑");
   expect(entry).toContain("readOnlyHint: true");
   expect(entry).toContain("destructiveHint: true");
   for (const term of ["**Plugin（內建）**", "**Remote MCP server**", "**釘選**"])

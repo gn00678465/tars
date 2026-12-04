@@ -67,7 +67,7 @@ async function waiting() {
     );
   };
   await connect();
-  await act(async () => r.root.querySelector<HTMLButtonElement>(".conv-item")?.click());
+  await act(async () => r.root.querySelector<HTMLButtonElement>(".side-bar .conv")?.click());
   const user = { seq: 1, turn: T, kind: "user", text: "存這頁", truncated: false };
   await receive(
     server(
@@ -82,15 +82,17 @@ async function waiting() {
     ),
   );
   await receive(request);
-  /** What is on screen that says the turn or the card is still live. */
+  /**
+   * What is on screen that says the turn or the card is still live: a running turn's process
+   * line (only a live one is spoken), 停止, and the card in the dock with its deny.
+   */
   const live = () => {
-    const card = r.root.querySelector<HTMLElement>(".approval-card");
-    const deny = card?.querySelector<HTMLButtonElement>(".sg-btn-danger");
+    const card = r.root.querySelector<HTMLElement>(".dock .approval");
+    const deny = card?.querySelector<HTMLButtonElement>(".btn.deny");
     return {
-      status: r.root.querySelector(".turn-status")?.textContent ?? null,
+      status: r.root.querySelector(".proc.summary .what[aria-live]")?.textContent ?? null,
       stop: [...r.root.querySelectorAll("button")].some((b) => b.textContent === "停止"),
-      card:
-        card === null ? null : (card.querySelector(".approval-state, .sg-tag")?.textContent ?? ""),
+      card: card === null ? null : (card.querySelector(".tags .tag:last-child")?.textContent ?? ""),
       deny: deny === null || deny === undefined ? null : !deny.disabled,
     };
   };
@@ -99,7 +101,12 @@ async function waiting() {
 
 test("the precondition: a turn waiting on a card, with 停止", async () => {
   const p = await waiting();
-  expect(p.live()).toMatchObject({ status: "等待核准", stop: true, deny: true });
+  expect(p.live()).toMatchObject({
+    status: expect.stringContaining("等待核准"),
+    stop: true,
+    card: "待核准",
+    deny: true,
+  });
   p.unmount();
 });
 
@@ -134,7 +141,7 @@ test.each([
         { conv: A },
       ),
     );
-    expect(p.live()).toMatchObject({ status: null, stop: false, deny: null });
+    expect(p.live()).toMatchObject({ status: null, stop: false, card: null, deny: null });
     p.unmount();
   },
 );
@@ -174,7 +181,17 @@ test("one sent and not yet started stays 送出中 through a snapshot without ru
       { conv: A },
     ),
   );
-  expect(p.live().status).not.toBeNull();
+  expect(busy()).not.toContain("送出中");
+  expect(p.live().stop).toBe(true);
+  // The turn's row comes with its message, which the local end sends as the turn starts.
+  await p.receive(
+    server(
+      "item",
+      { item: { seq: 3, turn: "turn-00000002", kind: "user", text: "再試一次", truncated: false } },
+      { conv: A },
+    ),
+  );
+  expect(p.live().status).toContain("正在處理");
   p.unmount();
 });
 
@@ -196,11 +213,12 @@ test("a snapshot without running leaves a decided card, and another conversation
     server("approval.resolved", { approvalId: APPROVAL, state: "denied", via: "remote" }),
   );
   await p.receive(without([p.user, call]));
-  const cards = [...p.root.querySelectorAll(".approval-card")].map(
-    (c) => c.querySelector(".approval-head .sg-tag")?.textContent,
-  );
-  expect(cards).toHaveLength(2);
-  expect(cards.some((t) => t === "待核准")).toBe(true);
-  expect(p.root.textContent).toContain("other-script");
+  // The decided card is its record line in the thread; the other one still waits in the dock.
+  const records = [...p.root.querySelectorAll(".record .what")].map((e) => e.textContent);
+  expect(records.some((t) => t?.startsWith("已拒絕，未執行"))).toBe(true);
+  const cards = [...p.root.querySelectorAll(".dock .approval")];
+  expect(cards).toHaveLength(1);
+  expect(p.live().card).toBe("待核准");
+  expect(cards[0]?.textContent).toContain("other-script");
   p.unmount();
 });

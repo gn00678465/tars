@@ -3,20 +3,21 @@
 // and capped; short of the rest it eases back to 0; past it, let go, it settles at the rest and
 // the indicator's box and text do not move from 放開重新整理 to 重新整理中…, then the page
 // reloads, in a conversation and on the knowledge base, and comes back to the same conversation or
-// page; a finger dragging a scrolled thread
-// scrolls it both ways, as before. From the top edge (the bar and the conversation's header,
-// data-pull-edge) a pull is taken wherever the thread is: at its end in a conversation, scrolled
-// down on the knowledge base; the indicator where a pull at the thread's top puts it; the bar's
-// buttons still open what they open on a tap, and a drag from one takes nothing. With each of P2's overlays open (overlays.ts), at phone width
-// and at desktop width with touch (an iPad), a pull does not reload. A card announced in the middle
-// of a pull is still in the accessibility tree beside the bar. At desktop width a mouse drag does
-// nothing. It fails on any CSP violation or page error (zod's eval probe left out, as csp.ts).
+// page; a finger dragging a scrolled thread scrolls it both ways, as before. From the top edge
+// (M5's top bar, header.top-bar with data-pull-edge: the conversation's name is in it, M5 has no
+// header of its own under it) a pull is taken wherever the thread is: at its end in a
+// conversation, scrolled down on the knowledge base; the indicator where a pull at the thread's
+// top puts it; the bar's buttons still open what they open on a tap, and a drag from one takes
+// nothing. With each overlay open (overlays.ts, M5's), at phone width and at desktop width with
+// touch (an iPad), a pull does not reload. A card announced in the middle of a pull is still in
+// the accessibility tree beside the bar. At desktop width a mouse drag does nothing. It fails on
+// any CSP violation or page error (zod's eval probe left out, as csp.ts).
 //   node tools/visual/pull.ts
 // Needs Chromium (CHROMIUM, default /usr/bin/chromium). Writes to .visual/pull/.
 import { join, resolve } from "node:path";
 import { type CDPSession, chromium, type Page } from "playwright-core";
 import { buildTree, COLLECT, serve, type Violation, zodProbe } from "./page.ts";
-import { OVERLAYS, WIDTHS, sceneOf } from "./overlays.ts";
+import { conv, drawer, OVERLAYS, WIDTHS, sceneOf } from "./overlays.ts";
 import { NOW } from "./scenes.ts";
 
 const web = resolve(import.meta.dirname, "../..");
@@ -47,6 +48,17 @@ async function violations(page: Page, where: string) {
   if (probes > 1) failures.push(`${where}: zod's probe ${probes} times, not once`);
 }
 
+/** The conversation the scene "對話進行中…" lists, finished, and words of its reply. */
+const TALK = "咖啡烘焙紀錄整理";
+const REPLY = "已比對 12 批紀錄";
+/** M5's top bar: the pull's edge. */
+const BAR = "header.top-bar";
+/** Opens TALK from the drawer. */
+const openTalk = async (page: Page) => {
+  await page.locator(drawer).click();
+  await page.locator(conv(TALK)).first().click();
+  await page.locator(`text=${REPLY}`).waitFor();
+};
 /** A finger's way past the rest (56 px of page at 0.5 of the finger). */
 const FULL = 140;
 const scroller = (page: Page) => page.locator(".thread-scroll");
@@ -123,7 +135,7 @@ const LAYOUT = () => {
     return r === undefined ? null : { x: r.x, y: r.y, w: r.width, h: r.height };
   };
   return {
-    topbar: box(".topbar"),
+    topbar: box("header.top-bar"),
     thread: box(".thread-scroll"),
     dock: box(".composer-dock"),
     bar: box(".pull-indicator"),
@@ -168,8 +180,8 @@ async function phone(scene: number, open: (page: Page) => Promise<void>, where: 
   await page.clock.setFixedTime(NOW);
   await page.goto(`${url}/?scene=${scene}`, { waitUntil: "load" });
   await open(page);
-  // main's .conv-header-bar is 14 px wider than a phone (P2): a click can leave the workspace
-  // scrolled sideways, and the thread with it. Not this tool's to check; put back.
+  // A click can leave the workspace scrolled sideways, and the thread with it (M4 P2). Not this
+  // tool's to check; put back.
   await page.evaluate(() => document.querySelector(".workspace")?.scrollTo(0, 0));
   // A Sheet closed a moment ago fades its backdrop over the thread: wait for the thread to be
   // where it stays and the one a finger at its top touches.
@@ -194,15 +206,7 @@ try {
   // A conversation: scroll, a short pull, then a full one.
   {
     const where = "對話";
-    const p = await phone(
-      sceneOf("對話進行中"),
-      async (page) => {
-        await page.locator('[aria-label="展開對話列表"]').click();
-        await page.locator(".conv-list >> text=整理 NAS 備份腳本").first().click();
-        await page.locator(".tool-step-summary").first().click();
-      },
-      where,
-    );
+    const p = await phone(sceneOf("對話進行中"), openTalk, where);
     const { page, cdp, x, top, box } = p;
     // No scene's thread is taller than a phone: plain lines at its end make it one, and the page
     // goes to the end as it follows a thread.
@@ -295,7 +299,7 @@ try {
     await page.waitForTimeout(90);
     const busy = await layout(page);
     const end = await page.evaluate(() => {
-      const effect = document.querySelector(".topbar")?.getAnimations()[0]?.effect;
+      const effect = document.querySelector("header.top-bar")?.getAnimations()[0]?.effect;
       return String(
         effect instanceof KeyframeEffect ? effect.getKeyframes().at(-1)?.transform : "",
       );
@@ -326,23 +330,20 @@ try {
       `${where}：三態指示盒 y／高 ${boxes.map(([b]) => `${b?.y}/${b?.h}`).join("、")}，文字 y／高／x ${boxes.map(([, t]) => `${t?.y}/${t?.h}/${t?.x.toFixed(1)}`).join("、")}（單行 20 px）`,
     );
     check((await reloaded) && p.loads() === 2, `${where}：重新載入（載入 ${p.loads()} 次）`);
-    // Back in the same conversation (kept.ts): its rows, not the empty state.
+    // Back in the same conversation (kept.ts): its name in the bar and its reply, not the empty
+    // state.
     const back = await page
-      .waitForFunction(
-        () => document.querySelector(".thread .tool-step-summary") !== null,
-        undefined,
-        {
-          timeout: 5_000,
-        },
-      )
+      .locator(`text=${REPLY}`)
+      .waitFor({ timeout: 5_000 })
       .then(
         () => true,
         () => false,
       );
     const kept = await page.evaluate(() => sessionStorage.getItem("tars.page"));
+    const title = await page.locator(`${BAR} .title b`).textContent();
     check(
-      back && (await page.locator(".empty-state").count()) === 0,
-      `${where}：重新載入後還在同一個對話（${kept}）`,
+      back && title === TALK && (await page.locator(".empty-state").count()) === 0,
+      `${where}：重新載入後還在同一個對話「${title}」（${kept}）`,
     );
     await page.waitForTimeout(300);
     await violations(page, `${where}（重新載入後）`);
@@ -352,14 +353,7 @@ try {
   // The top edge, the thread at its end: the reason for the edge (2026-11-25).
   {
     const where = "上緣";
-    const p = await phone(
-      sceneOf("對話進行中"),
-      async (page) => {
-        await page.locator('[aria-label="展開對話列表"]').click();
-        await page.locator(".conv-list >> text=整理 NAS 備份腳本").first().click();
-      },
-      where,
-    );
+    const p = await phone(sceneOf("對話進行中"), openTalk, where);
     const { page, cdp } = p;
     await scroller(page).evaluate((el) => {
       const inner = el.querySelector(".thread-inner");
@@ -372,11 +366,13 @@ try {
     });
     await page.waitForTimeout(400);
     const end = await scrollTop(page);
-    const bar0 = await grip(page, ".topbar");
-    const head = await grip(page, ".conv-header-bar");
+    const bar0 = await grip(page, BAR);
+    const edges = await page
+      .locator("[data-pull-edge]")
+      .evaluateAll((es) => es.map((e) => `${e.tagName.toLowerCase()}.${e.className}`));
     check(
-      end > 0 && bar0.width >= 44 && head.width >= 44,
-      `${where}：對話捲到底（scrollTop ${end}）；頂列可抓 ${bar0.width} px 寬、標頭 ${head.width} px 寬`,
+      end > 0 && bar0.width >= 44 && edges.join() === "header.top-bar",
+      `${where}：對話捲到底（scrollTop ${end}）；上緣 ${edges.join("、")}，頂列可抓 ${bar0.width} px 寬`,
     );
 
     // A drag on a button of the bar takes nothing, and opens nothing.
@@ -415,9 +411,9 @@ try {
       `${where}：點狀態鈕：click ${clicks} 次，狀態面板開 ${sheet} 個，沒有重新載入`,
     );
 
-    // From the header, short of the rest: the page follows and eases back, the thread stays.
+    // From the bar, short of the rest: the page follows and eases back, the thread stays.
     const still = await layout(page);
-    await hold(cdp, head.x, head.y, head.y + 60);
+    await hold(cdp, bar0.x, bar0.y, bar0.y + 60);
     const half = await layout(page);
     await lift(cdp);
     await page.waitForTimeout(500);
@@ -430,7 +426,7 @@ try {
         rested.pull === "idle" &&
         (await scrollTop(page)) === end &&
         p.loads() === 1,
-      `${where}：從標頭拉 60 px：下移 ${down(still, half, "topbar")} px（${half.pull}），放開回 ${down(still, rested, "topbar")} px，對話串仍在 ${await scrollTop(page)}`,
+      `${where}：從頂列拉 60 px：下移 ${down(still, half, "topbar")} px（${half.pull}），放開回 ${down(still, rested, "topbar")} px，對話串仍在 ${await scrollTop(page)}`,
     );
 
     // From the bar, past the rest: the same indicator, and the reload.
@@ -463,7 +459,12 @@ try {
     const where = "知識庫";
     const p = await phone(
       sceneOf("知識庫的一頁"),
-      (page) => page.locator('button:has-text("個人知識庫")').click(),
+      async (page) => {
+        await page.locator(drawer).click();
+        await page.locator('nav[aria-label="主要導覽"] button:has-text("Knowledge")').click();
+        await page.locator('.wiki-side >> text="NAS 備份腳本"').click();
+        await page.locator(".wiki-workspace .wiki-page-title").waitFor();
+      },
       where,
     );
     await violations(p.page, where);
@@ -508,7 +509,7 @@ try {
     });
     await p.page.waitForTimeout(400);
     const deep = await scrollTop(p.page);
-    const g = await grip(p.page, ".topbar");
+    const g = await grip(p.page, BAR);
     const again = p.page.waitForEvent("load", { timeout: 5000 }).then(
       () => true,
       () => false,
@@ -555,13 +556,22 @@ try {
           await page.locator(o.from).first().click();
           await page.waitForTimeout(400);
         }
+        // On a phone the drawer stays open on Knowledge's list: a page is picked there first, as a
+        // finger would, and the drawer shuts.
+        if (o.name === "wiki source" && width === "phone") {
+          await page.locator('.wiki-side >> text="NAS 備份腳本"').click();
+          await page.waitForTimeout(400);
+        }
         await page
           .locator(`${o.button[width] as string} >> visible=true`)
           .first()
           .click();
         await page.waitForTimeout(500);
         await page.evaluate(() => document.querySelector(".workspace")?.scrollTo(0, 0));
-        const box = await scroller(page).boundingBox();
+        // M5's MCP page has no thread: the finger lands on the workspace in its place.
+        const under =
+          (await scroller(page).count()) > 0 ? scroller(page) : page.locator(".workspace");
+        const box = await under.boundingBox();
         if (box === null || box.x < 0) throw new Error(`the thread is at ${box?.x}`);
         const [x, y] = [box.x + 6, box.y + 40];
         const seen = await page.evaluate(
@@ -569,7 +579,9 @@ try {
             const at = document.elementFromPoint(x as number, y as number);
             return {
               open: document.querySelectorAll(`[data-slot="${slot}"][data-open]`).length,
-              marked: document.querySelector(".thread-scroll")?.closest("[data-base-ui-inert]")?.id,
+              marked: (
+                document.querySelector(".thread-scroll") ?? document.querySelector(".workspace")
+              )?.closest("[data-base-ui-inert]")?.id,
               under:
                 at === null
                   ? "nothing"
@@ -587,7 +599,7 @@ try {
         );
         // From the top edge, where the bar is: no more taken than from the thread.
         const edge = await page.evaluate(() => {
-          const r = document.querySelector(".topbar")?.getBoundingClientRect();
+          const r = document.querySelector("header.top-bar")?.getBoundingClientRect();
           return r === undefined ? null : { x: r.x + r.width / 2, y: r.y + r.height / 2 };
         });
         // A popover or a menu closes on a press outside it, the drag on the thread's: open again.
@@ -618,14 +630,7 @@ try {
   // A card announced while a pull is held: the alert and the bar are two regions, both read.
   {
     const where = "公告";
-    const p = await phone(
-      sceneOf("對話進行中"),
-      async (page) => {
-        await page.locator('[aria-label="展開對話列表"]').click();
-        await page.locator(".conv-list >> text=整理 NAS 備份腳本").first().click();
-      },
-      where,
-    );
+    const p = await phone(sceneOf("對話進行中"), openTalk, where);
     const { page, cdp, x, top } = p;
     let seen = { alert: "", bar: "", tree: [] as string[] };
     await drag(cdp, x, top, top + 40, async () => {
@@ -699,7 +704,8 @@ try {
     page.on("load", () => loads++);
     await page.clock.setFixedTime(NOW);
     await page.goto(`${url}/?scene=${sceneOf("對話進行中")}`, { waitUntil: "load" });
-    await page.locator(".conv-list >> text=整理 NAS 備份腳本").first().click();
+    await page.locator(conv(TALK)).first().click();
+    await page.locator(`text=${REPLY}`).waitFor();
     await scroller(page).evaluate((el) => el.scrollTo(0, 0));
     const box = await scroller(page).boundingBox();
     if (box === null) throw new Error("桌面: no thread");

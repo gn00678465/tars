@@ -12,6 +12,8 @@ import { canonicalJson } from "../../../core/canonical-json.ts";
 import { mcpReasons } from "../../mcp/policy.ts";
 import { loadConfig } from "../config.ts";
 import * as approvals from "../approvals.ts";
+import { checkQuestion } from "../question.ts";
+import * as questions from "../questions.ts";
 import { reusedFields, runKey, type RunKey } from "../idempotency.ts";
 import { limitReached } from "../ledger.ts";
 import type { LogFields } from "../log.ts";
@@ -22,6 +24,7 @@ import { classify, REFUSAL_TEXT, type Classified, type ClassifyContext } from ".
 import type { ApprovalState, BudgetReason, McpFields, Refusal } from "../types.ts";
 import type { Frontend } from "../frontend.ts";
 import type { CancelTimer, CoreDeps } from "./deps.ts";
+import { subOf, type Grants } from "./grants.ts";
 import type { GuardTurn } from "./guard.ts";
 import { callKey } from "./project.ts";
 
@@ -33,6 +36,18 @@ export const ApprovalWake = defineSignal({
   schema: { type: "object" } as const,
 });
 
+/** Wakes a gate sleeping on a question card; the questions row decides (M5-D15). */
+export const QuestionWake = defineSignal({
+  name: "tars.question",
+  version: 1,
+  schema: { type: "object" } as const,
+});
+
+type Wake = ReturnType<typeof ApprovalWake.key> | ReturnType<typeof QuestionWake.key>;
+
+/** auto_basis of a run full access let through: not an approval id, never Auto's basis. */
+export const FULL_ACCESS = "full_access";
+
 export const TEXT = {
   skipped: "前一個動作沒有執行，這個已略過",
   interrupted: "中斷，結果不明",
@@ -42,6 +57,8 @@ export const TEXT = {
   changed: "腳本或路徑在核准後變了，沒有執行",
   nested: "tars 的工具不接受巢狀呼叫，沒有執行",
   noTurn: "這個對話沒有進行中的回合，沒有執行",
+  questionTty: "這個入口不能提問（只在遠端網頁能用），沒有顯示",
+  questionExpired: "擁有者沒有在時限內回答，提問已收回",
 } as const;
 
 /** What a blocked call's result says besides its text; afterTool reads it back (contract 3). */
@@ -60,6 +77,8 @@ export interface GateHost {
   /** The running turn of the tars conversation linked to this Pi conversation, if this process runs it. */
   liveTurn(piConvId: number): LiveTurn | undefined;
   readonly bus: ApprovalBus;
+  /** Full access and allow-for-this-conversation rules; read only for a remote turn (M5-D1). */
+  readonly grants: Grants;
   /** Where a test stops the process inside Pi's hooks and tools (T16b, T18). */
   faults?(at: HookFault): void | Promise<void>;
 }
@@ -171,6 +190,16 @@ function keyOnce(
 const via = (v: string | null): "tty" | "remote" | "timeout" | "abort" | "restart" | "auto" =>
   (v ?? "timeout") as "tty" | "remote" | "timeout" | "abort" | "restart" | "auto";
 
+export function questionResolvedEvent(r: questions.QuestionRecord) {
+  return {
+    type: "question_resolved" as const,
+    questionId: r.id,
+    state: r.state as Exclude<questions.QuestionState, "pending">,
+    via: (r.decidedVia ?? "timeout") as "remote" | "timeout" | "abort" | "restart",
+    at: r.decidedAt ?? 0,
+  };
+}
+
 export function resolvedEvent(r: approvals.DecidedApproval) {
   return {
     type: "approval_resolved" as const,
@@ -195,7 +224,7 @@ export function approvalGate(host: GateHost) {
   ): Promise<
     | {
         block?: string;
-        sleep?: { until?: number; signals?: readonly ReturnType<typeof ApprovalWake.key>[] };
+        sleep?: { until?: number; signals?: readonly Wake[] };
       }
     | undefined
   > => {
@@ -222,7 +251,8 @@ export function approvalGate(host: GateHost) {
       now: deps.now().getTime(),
     });
     await host.faults?.("received");
-    if (call.name !== "tars" && call.name !== "mcp_call") return undefined;
+    if (call.name !== "tars" && call.name !== "mcp_call" && call.name !== "ask_owner")
+      return undefined;
 
     // Pi keeps a block's words only in its diagnostic; afterTool puts them in the result.
     const block = async (text: string, refusal?: Refusal) => {
@@ -233,7 +263,11 @@ export function approvalGate(host: GateHost) {
       );
       return { block: text };
     };
-    const blocked = async (text: string, state: "refused" | "skipped", refusal?: Refusal) => {
+    const blocked = async (
+      text: string,
+      state: "refused" | "skipped" | "failed" | "expired" | "cancelled",
+      refusal?: Refusal,
+    ) => {
       store.settleToolCall(db, id, state, deps.now().getTime());
       deps.log.log("tool", { turn: turnId, state, step: place.step });
       return block(text, refusal);
@@ -258,6 +292,39 @@ export function approvalGate(host: GateHost) {
       store.settleToolCall(db, id, record.state, now);
       return block(TEXT[record.state]);
     };
+
+    /** ask_owner's card, waited on as a card is; not an approval (M5-D15): no budget, mode,
+     * rule or full access reads it. */
+    const questionGate = async () => {
+      if (t.frontend.via !== "remote") return blocked(TEXT.questionTty, "refused", "not_offered");
+      let record = questions.byToolCall(db, id);
+      if (record === undefined) {
+        const body = checkQuestion(call.arguments);
+        if ("problem" in body) return blocked(body.problem, "failed");
+        record = questions.createOnce(db, {
+          toolCallId: id,
+          convId: conv,
+          body,
+          now: deps.now().getTime(),
+          timeoutS: t.setup.limits.approval_timeout_s,
+        });
+        deps.log.log("question", { turn: turnId, state: "pending" });
+      }
+      const now = deps.now().getTime();
+      if (record.state === "pending" && now < record.expiresAt) {
+        host.bus.announceQuestion(record.id);
+        return { sleep: { until: record.expiresAt, signals: [QuestionWake.key(record.id)] } };
+      }
+      if (record.state === "pending") {
+        const r = questions.expire(db, record.id, now);
+        if (r !== undefined) t.frontend.emit(questionResolvedEvent(r));
+        return blocked(TEXT.questionExpired, "expired");
+      }
+      if (record.state === "expired") return blocked(TEXT.questionExpired, "expired");
+      if (record.state === "cancelled") return blocked(TEXT.cancelled, "cancelled");
+      return undefined;
+    };
+    if (call.name === "ask_owner") return questionGate();
 
     if (call.name === "mcp_call") {
       // Budget first and before any connection: over it, no server is asked anything.
@@ -285,6 +352,24 @@ export function approvalGate(host: GateHost) {
             "refused",
             "not_offered",
           );
+        // Full access never reaches here (M4-D7): only a conversation's rule, for a write the
+        // definitions call neither destructive nor changed, and not right after an unknown end.
+        const rule =
+          t.frontend.via === "remote" && approvals.mcpConversationOk(db, conv, decision.fields)
+            ? host.grants.matchMcp(conv, decision.fields)
+            : undefined;
+        if (rule !== undefined) {
+          const basis = `conversation:${rule.sourceApprovalId}`;
+          approvals.createAutoMcp(db, {
+            toolCallId: id,
+            convId: conv,
+            fields: decision.fields,
+            basis,
+            now: deps.now().getTime(),
+          });
+          deps.log.log("approval", { turn: turnId, state: "approved", auto: true, basis });
+          return undefined;
+        }
         record = approvals.createOnce(db, {
           toolCallId: id,
           convId: conv,
@@ -321,10 +406,32 @@ export function approvalGate(host: GateHost) {
     const fields = reused ? reusedFields(first.fields) : first.fields;
     const now = deps.now().getTime();
     let record = approvals.byToolCall(db, id);
+    // After the budget and the run key: a conversation's rule first, then its full access. The
+    // danger list (reused, a dangerous subcommand) always gets a card (M5-D2, D8).
     if (
       record === undefined &&
       !reused &&
       t.frontend.via === "remote" &&
+      fields.dangerous !== true
+    ) {
+      const rule = host.grants.matchScript(conv, fields, subOf(fields.argv));
+      const basis =
+        rule !== undefined
+          ? `conversation:${rule.sourceApprovalId}`
+          : host.grants.full(conv)
+            ? FULL_ACCESS
+            : undefined;
+      if (basis !== undefined) {
+        approvals.createAuto(db, { toolCallId: id, convId: conv, fields, basis, now });
+        deps.log.log("approval", { turn: turnId, state: "approved", auto: true, basis });
+        return undefined;
+      }
+    }
+    if (
+      record === undefined &&
+      !reused &&
+      t.frontend.via === "remote" &&
+      fields.dangerous !== true &&
       approvals.mode(db) === "auto"
     ) {
       const basis =
@@ -439,6 +546,8 @@ const NOTIFY_ATTEMPTS = 4;
 
 export interface ApprovalBus {
   announce(approvalId: string): void;
+  /** The same channels for ask_owner's card (M5-D15). */
+  announceQuestion(questionId: string): void;
   /** The channel's state, for tests. */
   state(approvalId: string, channel: Channel): ChannelState | undefined;
   close(): void;
@@ -453,28 +562,53 @@ export function createApprovalBus(b: {
   const channels = new Map<string, { state: ChannelState; attempts: number }>();
   const timers = new Set<CancelTimer>();
 
-  async function send(id: string, ch: Channel): Promise<void> {
-    const c = channels.get(`${id}:${ch}`);
-    if (c === undefined || c.state !== "idle") return;
+  /** A card's row, how to show it on the channel, and what to emit if it was settled meanwhile. */
+  function card(id: string, ch: Channel, question: boolean) {
+    if (question) {
+      const record = questions.get(db, id);
+      const fe = record === undefined ? undefined : b.frontendOf(record.convId);
+      const fn = ch === "show" ? fe?.showQuestion.bind(fe) : fe?.pushQuestion?.bind(fe);
+      return {
+        pending: record?.state === "pending",
+        fe,
+        run: fn === undefined || record === undefined ? undefined : () => fn(record),
+        settled: () => {
+          const after = questions.get(db, id);
+          return after === undefined || after.state === "pending"
+            ? undefined
+            : questionResolvedEvent(after);
+        },
+      };
+    }
     const record = approvals.get(db, id);
     const fe = record === undefined ? undefined : b.frontendOf(record.convId);
     const fn = ch === "show" ? fe?.showApproval.bind(fe) : fe?.push?.bind(fe);
-    if (
-      record === undefined ||
-      record.state !== "pending" ||
-      fe === undefined ||
-      fn === undefined
-    ) {
+    return {
+      pending: record?.state === "pending",
+      fe,
+      run: fn === undefined || record === undefined ? undefined : () => fn(record),
+      settled: () => {
+        const after = approvals.get(db, id);
+        return after === undefined || after.state === "pending" ? undefined : resolvedEvent(after);
+      },
+    };
+  }
+
+  async function send(id: string, ch: Channel, question: boolean): Promise<void> {
+    const c = channels.get(`${id}:${ch}`);
+    if (c === undefined || c.state !== "idle") return;
+    const k = card(id, ch, question);
+    if (!k.pending || k.fe === undefined || k.run === undefined) {
       c.state = "done";
       return;
     }
     c.state = "sending";
     c.attempts++;
     try {
-      await fn(record);
+      await k.run();
       c.state = "done";
-      const after = approvals.get(db, id);
-      if (after !== undefined && after.state !== "pending") fe.emit(resolvedEvent(after));
+      const after = k.settled();
+      if (after !== undefined) k.fe.emit(after);
     } catch (err) {
       if (c.attempts >= NOTIFY_ATTEMPTS) {
         c.state = "given_up";
@@ -488,22 +622,23 @@ export function createApprovalBus(b: {
       c.state = "idle";
       const cancel = b.deps.setTimer(NOTIFY_WAITS_MS[c.attempts - 1] as number, () => {
         timers.delete(cancel);
-        void send(id, ch);
+        void send(id, ch, question);
       });
       timers.add(cancel);
     }
   }
 
+  const announce = (id: string, question: boolean) =>
+    queueMicrotask(() => {
+      for (const ch of ["show", "push"] as const) {
+        if (channels.has(`${id}:${ch}`)) continue;
+        channels.set(`${id}:${ch}`, { state: "idle", attempts: 0 });
+        void send(id, ch, question);
+      }
+    });
   return {
-    announce(id) {
-      queueMicrotask(() => {
-        for (const ch of ["show", "push"] as const) {
-          if (channels.has(`${id}:${ch}`)) continue;
-          channels.set(`${id}:${ch}`, { state: "idle", attempts: 0 });
-          void send(id, ch);
-        }
-      });
-    },
+    announce: (id) => announce(id, false),
+    announceQuestion: (id) => announce(id, true),
     state: (id, ch) => channels.get(`${id}:${ch}`)?.state,
     close() {
       for (const cancel of timers) cancel();
@@ -525,18 +660,30 @@ export interface SignalOutbox {
 export function createSignalOutbox(o: {
   readonly deps: Pick<CoreDeps, "db" | "log" | "setTimer" | "now">;
   signal(taskId: number, approvalId: string): Promise<string>;
+  /** ask_owner's answers, waking the gate with QuestionWake. */
+  signalQuestion(taskId: number, questionId: string): Promise<string>;
 }): SignalOutbox {
   const { db, log } = o.deps;
   const failures = new Map<string, number>();
   const timers = new Map<string, CancelTimer>();
   let closed = false;
 
+  const rows = () => [
+    ...approvals.unsignaled(db).map((r) => ({ ...r, question: false })),
+    ...questions.unsignaled(db).map((r) => ({ ...r, question: true })),
+  ];
+
   async function flush(): Promise<void> {
-    for (const row of approvals.unsignaled(db)) {
+    for (const row of rows()) {
       if (timers.has(row.id)) continue;
       try {
-        const result = await o.signal(row.taskId, row.id);
-        approvals.markSignaled(db, row.id, o.deps.now().getTime(), result);
+        const result = await (row.question ? o.signalQuestion : o.signal)(row.taskId, row.id);
+        (row.question ? questions.markSignaled : approvals.markSignaled)(
+          db,
+          row.id,
+          o.deps.now().getTime(),
+          result,
+        );
         failures.delete(row.id);
         if (result !== "delivered" && result !== "duplicate")
           log.log("approval_signal", {

@@ -79,7 +79,13 @@ describe("the tables ledger.ts writes keep agent.db's shape", () => {
     const paths = isolatedPaths();
     const agent = await openDb(paths);
     const wiki = await openWikiDb(paths);
-    expect(columns(wiki, "usage")).toEqual(columns(agent, "usage"));
+    // agent.db's turn_id may be NULL since version 12, for a transcription; wiki.db's rows all
+    // have a turn.
+    const loose = (cols: unknown[]) =>
+      cols.map((c) =>
+        (c as { name: string }).name === "turn_id" ? { ...(c as object), notnull: 1 } : c,
+      );
+    expect(columns(wiki, "usage")).toEqual(loose(columns(agent, "usage")));
     expect(indexes(wiki, "usage")).toEqual(indexes(agent, "usage"));
     const turnCols = columns(wiki, "turns");
     for (const name of ["id", "conv_id", "state", "requests", "cost_usd", "ended_at"])

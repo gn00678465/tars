@@ -66,6 +66,29 @@ export class ProviderError extends Error {
   }
 }
 
+export const DATA_POLICY_DETAIL =
+  "OpenRouter 沒有符合資料政策的上游能服務這個模型。換一個模型，或檢查 OpenRouter 帳號的資料政策設定";
+
+const DETAIL_LIMIT = 500;
+const TOKEN_RUN = /[A-Za-z0-9+/=_%]{16,}/g;
+const TOKEN_MARK = /[0-9+/=%]/;
+
+/**
+ * A provider's own complaint, as shown to the owner: it is stored in the error item and shown on
+ * the terminal, and an upstream may echo the request back. Callers pass only the body's
+ * error.message: never metadata.raw, the rest of the body, or a body that is not JSON. Then,
+ * before the cut so it cannot leave part of one, the key as sent goes, and so does any
+ * token-shaped run, which covers the key in encodings no list could name: 16 or more of
+ * [A-Za-z0-9+/=_%] with a digit or one of +/=%. "." and "-" break a run so a model id survives;
+ * a word or an identifier like thought_signature has no mark. A path with a digit, as
+ * /v1beta/openai/chat/completions, goes too. A key the upstream itself cut short enough to leave
+ * no such run stays.
+ */
+export function scrubDetail(message: string, apiKey: string, limit = DETAIL_LIMIT): string {
+  const out = apiKey === "" ? message : message.replaceAll(apiKey, "[金鑰已遮蔽]");
+  return out.replace(TOKEN_RUN, (run) => (TOKEN_MARK.test(run) ? "[已遮蔽]" : run)).slice(0, limit);
+}
+
 export const ANTHROPIC_API = "https://api.anthropic.com";
 /** Kept here rather than in openai-compat.ts so naming them does not load the SDK. */
 export const COMPAT_ENDPOINTS = {

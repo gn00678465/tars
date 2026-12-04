@@ -1,13 +1,8 @@
 import type { WireModel } from "@tars/protocol";
-import { type FocusEvent, type Ref, useEffect, useRef, useState } from "react";
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuTrigger,
-} from "@/components/ui/dropdown-menu";
-import { Popover, PopoverClose, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
+import { useEffect, useRef, useState } from "react";
 import { Icon } from "./Icon.tsx";
 import type { ModelRef, Spend } from "./ModelSheet.tsx";
+import "./composer.css";
 
 /** The local end's levels, lowest first: how a level the model lacks is moved, as it moves it. */
 const ORDER = ["low", "medium", "high", "xhigh", "max"];
@@ -34,6 +29,9 @@ export const effortNote = (level: string): string | undefined => NOTES[level];
 /** A level the page does not know is shown by its name. */
 export const effortName = (level: string) => NAMES[level] ?? level;
 
+/** The level as the toolbar and the slider say it (mobile-08, desktop-01): medium is med. */
+export const effortShort = (level: string) => (level === "medium" ? "med" : level);
+
 /**
  * The level a turn on a model with `levels` goes with, as the local end's effectiveEffort picks
  * it: the one wanted, else the nearest below, else the lowest. None when the model takes none.
@@ -49,30 +47,39 @@ export function clampEffort(
   return below.at(-1) ?? levels[0];
 }
 
-/** A model's levels as the prototype's menu says them: the lowest to the highest. */
-export function effortRange(levels: readonly string[] | undefined): string | undefined {
-  if (levels === undefined) return undefined;
-  const [low, high] = [levels[0], levels.at(-1)];
-  if (low === undefined || high === undefined) return "不支援推理強度";
-  return low === high ? `推理 ${effortName(low)}` : `推理 ${effortName(low)}–${effortName(high)}`;
+const MAKERS = new Set(["Claude", "Anthropic", "OpenAI", "Google"]);
+const VERSION = /^v?\d+(\.\d+)*$/i;
+
+/**
+ * The model button's name (desktop-01): the maker's word in front is left out, as the menu
+ * groups by provider. The phone's (M5-D18) also leaves out a version at the end, so
+ * "Claude Sonnet 5.5" is "Sonnet 5.5" on a desktop and "Sonnet" on a phone; a version inside the
+ * name ("Gemini 4 Hydrogen") stays, as the name would say nothing without it.
+ */
+export function modelName(label: string, compact: boolean): string {
+  const words = label.split(" ").filter((w) => w !== "");
+  if (words.length > 1 && MAKERS.has(words[0] ?? "")) words.shift();
+  if (compact) while (words.length > 1 && VERSION.test(words.at(-1) ?? "")) words.pop();
+  return words.join(" ");
 }
 
 export interface ModelControl {
+  /** The model's label as the local end lists it; the button shortens it. */
   readonly label: string;
   readonly models: readonly WireModel[];
   /** The model the next message goes to. */
   readonly current: ModelRef | undefined;
   readonly spend: (provider: string) => Spend | undefined;
-  /** Under the list: what picking does here (switch, or continue in a new conversation). */
-  readonly note: string;
+  /**
+   * The conversation has content: its model is fixed, the list shows but cannot be picked from;
+   * another model is a fork from a reply (D8 4).
+   */
+  readonly bound: boolean;
   readonly open: boolean;
-  /** On a phone this opens the model sheet instead. */
   readonly onOpen: (open: boolean) => void;
   readonly onChoose: (model: ModelRef) => void;
-  /** Why the model cannot be changed now (offline, a turn running); undefined when it can. */
+  /** Why the model and effort cannot be changed now (the local end out of reach). */
   readonly disabled?: string;
-  /** The model button, which the desktop's model sheet rises from. */
-  readonly trigger?: Ref<HTMLButtonElement>;
 }
 
 export const isModel = (m: WireModel, r: ModelRef | undefined) =>
@@ -87,6 +94,7 @@ export interface EffortControl {
   readonly movedFrom?: string;
   /** Why it cannot be changed now. */
   readonly disabled?: string;
+  /** Opened by /effort: the model menu, with the focus on the slider. */
   readonly open: boolean;
   readonly onOpen: (open: boolean) => void;
   readonly onPick: (level: string) => void;
@@ -94,11 +102,25 @@ export interface EffortControl {
 
 export type ApprovalMode = "manual" | "auto";
 
-export const MODE_TITLE = "核准模式（所有裝置共用）";
+/**
+ * Full access and the allow-for-this-conversation rules (M5-D2, D9): only from a local end whose
+ * status says access.
+ */
+export interface AccessControl {
+  /** On for this conversation (conv.access), or asked for the new one the next message starts. */
+  readonly full: boolean;
+  /** This conversation's rules; none for a new one. */
+  readonly allows: readonly { readonly id: string; readonly label: string }[];
+  /** The conversation's name, for the confirmation; undefined for a new conversation. */
+  readonly title: string | undefined;
+  /** true only after the owner confirmed it; false straight away. */
+  readonly onFull: (full: boolean) => void;
+  readonly onRevoke: (rule: string) => void;
+}
 
 /**
- * The page's approval mode, beside the model and the effort. What it shows is what status says;
- * a pick is sent and shows once status comes back.
+ * The page's approval mode. What it shows is what status says; a pick is sent and shows once
+ * status comes back.
  */
 export interface ModeControl {
   readonly current: ApprovalMode;
@@ -107,6 +129,7 @@ export interface ModeControl {
   readonly open: boolean;
   readonly onOpen: (open: boolean) => void;
   readonly onPick: (mode: ApprovalMode) => void;
+  readonly access?: AccessControl;
 }
 
 const modeName = (m: ApprovalMode) => (m === "auto" ? "Auto" : "Manual");
@@ -116,11 +139,11 @@ let menus: Menus | undefined;
 const loadMenus = () => import("./RunSetupMenus.tsx").then((x) => (menus = x));
 
 /**
- * The slider and the menus, with Base UI's: only an open card or sheet draws them, so they are not
- * in the first load (bundle.test.ts); fetched once the page is up, so they are there when one
- * opens. Drawn from the module itself, not by React.lazy: a lazy part suspends on its first drawing
- * even with its chunk in, and React shows what a Suspense boundary held back no sooner than 300 ms
- * after the fallback, so a card's first opening showed it empty, then grown and out of place.
+ * The menus and the slider, with Base UI's: only an open menu draws them, so they are not in the
+ * first load (bundle.test.ts); fetched once the page is up, so they are there when one opens.
+ * Drawn from the module itself, not by React.lazy: a lazy part suspends on its first drawing even
+ * with its chunk in, and React shows what a Suspense boundary held back no sooner than 300 ms
+ * after the fallback, so a menu's first opening showed it empty, then grown and out of place.
  */
 export function useMenus(): Menus | undefined {
   const [m, setM] = useState(menus);
@@ -134,41 +157,27 @@ export function useMenus(): Menus | undefined {
 const shownEffort = (e: EffortControl | undefined) =>
   e === undefined || e.levels.length === 0 || e.current === undefined ? undefined : e.current;
 
-/** The model and the effort for a screen reader: the bars say it only to the eye. */
+/** The model and the effort for a screen reader. */
 const setupLabel = (model: string, e: EffortControl | undefined) => {
   const level = shownEffort(e);
   if (level === undefined) return `模型 ${model}`;
   const moved =
     e?.movedFrom === undefined
       ? ""
-      : `（這個模型不支援推理 ${effortName(e.movedFrom)}，改用 ${effortName(level)}）`;
-  return `模型 ${model}，推理強度 ${effortName(level)}${moved}`;
+      : `（這個模型不支援推理 ${effortShort(e.movedFrom)}，改用 ${effortShort(level)}）`;
+  return `模型 ${model}，推理強度 ${effortShort(level)}${moved}`;
 };
 
-/** The reference's signal bars: one a level the model takes, lit up to the one picked. */
-function EffortBars(props: { levels: readonly string[]; current: string }) {
-  const lit = props.levels.indexOf(props.current) + 1;
-  return (
-    <span className="effort-bars" aria-hidden="true">
-      {props.levels.map((l, i) => (
-        <i key={l} className={i < lit ? "on" : undefined} />
-      ))}
-    </span>
-  );
-}
-
 /**
- * The composer's run setup, left of the send button: one button for the model and its effort,
- * then the approval mode. On a desktop the first opens a card upward (the model list, then the
- * effort slider) and the mode a menu; a phone gets sheets instead (ModelSheet, ModeSheet), so its
- * buttons are plain.
+ * The composer's toolbar, left: the approval mode, then the model with its effort (desktop-01).
+ * Each opens its menu: a sheet on a phone, a popover over the button elsewhere (Panel). Full
+ * access is asked for each time it is picked (mobile-07b), and shown on the mode button as long
+ * as it is on.
  */
 export function RunSetup(props: {
   compact: boolean;
   model: ModelControl;
   effort: EffortControl | undefined;
-  /** Just picked: says when it applies. */
-  toast: boolean;
   /** Absent from a local end that does not say the mode. */
   mode?: ModeControl;
 }) {
@@ -176,159 +185,100 @@ export function RunSetup(props: {
   const e = props.effort;
   const a = props.mode;
   const menus = useMenus();
-  const chosen = useRef<HTMLButtonElement>(null);
-  const thumb = useRef<HTMLInputElement>(null);
+  const modeButton = useRef<HTMLButtonElement>(null);
+  const modelButton = useRef<HTMLButtonElement>(null);
+  const [confirming, setConfirming] = useState(false);
+  const full = a?.access?.full === true;
   const level = shownEffort(e);
-  const slider = e !== undefined && e.levels.length > 0;
-  const modeDropped = a !== undefined && a.open && !props.compact && a.disabled === undefined;
-  // The shield and the name say it on a phone, where the word 核准 is left out for room; a
-  // screen reader hears the whole of it.
-  const modeSeg =
-    a === undefined
-      ? undefined
-      : {
-          className: "run-seg",
-          disabled: a.disabled !== undefined,
-          title: a.disabled ?? "切換核准模式",
-          "aria-label": `核准模式：${modeName(a.current)}`,
-          children: (
-            <>
-              <Icon name="shield" size={14} />
-              <span className="run-seg-label">核准</span>
-              <span>{modeName(a.current)}</span>
-              <span className="chev-up">
-                <Icon name="chevron" />
-              </span>
-            </>
-          ),
-        };
-  // /effort opens the same card as the button, with the focus on the slider.
-  const fromEffort = e?.open === true && !m.open;
-  const dropped = (m.open || e?.open === true) && !props.compact && m.disabled === undefined;
-  const close = () => {
+  const name = modelName(m.label, props.compact);
+  const modelOpen = (m.open || e?.open === true) && m.disabled === undefined;
+  const closeModel = () => {
     m.onOpen(false);
     e?.onOpen(false);
   };
-  const modelSeg = {
-    className: "run-seg",
-    disabled: m.disabled !== undefined,
-    title: m.disabled ?? "選擇模型與推理強度",
-    "aria-label": setupLabel(m.label, e),
-    children: (
-      <>
-        <span className="run-model">{m.label}</span>
-        {level === undefined || e === undefined ? null : (
-          <>
-            <EffortBars levels={e.levels} current={level} />
-            <span className="run-effort">{effortName(level)}</span>
-          </>
-        )}
-        {e?.movedFrom === undefined || level === undefined ? null : (
-          <span className="status-dot warn" aria-hidden="true" />
-        )}
-        <span className="chev-up">
-          <Icon name="chevron" />
-        </span>
-      </>
-    ),
-  };
   return (
     <>
-      <div
-        className="run-setup"
-        role="group"
-        aria-label={
-          (e === undefined ? "模型" : "模型與推理強度") + (a === undefined ? "" : "、核准模式")
-        }
+      {a === undefined ? null : (
+        <button
+          ref={modeButton}
+          type="button"
+          className={full ? "pill mode warn-active" : "pill mode"}
+          disabled={a.disabled !== undefined}
+          title={a.disabled ?? "切換核准模式"}
+          aria-label={`核准模式：${full ? "全面放行" : modeName(a.current)}`}
+          aria-haspopup="dialog"
+          aria-expanded={a.open}
+          onClick={() => a.onOpen(!a.open)}
+        >
+          {/* The phone leaves the shield out for room (M5-D18). */}
+          {props.compact || full ? null : <Icon name="shield" size={14} />}
+          <span>{full ? "全面放行中" : modeName(a.current)}</span>
+          <Icon name="chevron" size={14} />
+        </button>
+      )}
+      <button
+        ref={modelButton}
+        type="button"
+        className="pill model"
+        disabled={m.disabled !== undefined}
+        title={m.disabled ?? "選擇模型與推理強度"}
+        aria-label={setupLabel(name, e)}
+        aria-haspopup="dialog"
+        aria-expanded={modelOpen}
+        onClick={() => m.onOpen(true)}
       >
-        <div className="model-anchor">
-          {props.compact ? (
-            <button
-              ref={m.trigger}
-              type="button"
-              aria-haspopup="dialog"
-              aria-expanded={m.open}
-              onClick={() => m.onOpen(true)}
-              {...modelSeg}
-            />
-          ) : (
-            // Modal, as the sheets: the page behind takes no presses, and Tab stays in the card.
-            <Popover
-              open={dropped}
-              modal
-              onOpenChange={(o: boolean) => (o ? m.onOpen(true) : close())}
-            >
-              <PopoverTrigger ref={m.trigger} {...modelSeg} />
-              <PopoverContent
-                className="model-popover sg-popover"
-                side="top"
-                align="start"
-                sideOffset={8}
-                aria-label="選擇模型與推理強度"
-                initialFocus={() => (fromEffort ? thumb.current : chosen.current) ?? true}
-              >
-                {menus === undefined ? null : (
-                  <menus.ModelList model={m} chosen={chosen} focus={!fromEffort} />
-                )}
-                <p className="model-menu-note">{m.note}</p>
-                {!slider || e === undefined || menus === undefined ? null : (
-                  <menus.default effort={e} thumb={thumb} focus={fromEffort} />
-                )}
-                {/* Base UI keeps the focus in a popover only with a close part; it shows when
-                    the keyboard reaches it, after the slider. */}
-                <PopoverClose className="model-card-close">關閉</PopoverClose>
-              </PopoverContent>
-            </Popover>
-          )}
-        </div>
-        {a === undefined || modeSeg === undefined ? null : (
-          <div className="mode-anchor">
-            {props.compact ? (
-              <button
-                type="button"
-                aria-haspopup="dialog"
-                aria-expanded={a.open}
-                onClick={() => a.onOpen(!a.open)}
-                {...modeSeg}
-              />
-            ) : (
-              <DropdownMenu open={modeDropped} onOpenChange={a.onOpen}>
-                <DropdownMenuTrigger {...modeSeg} />
-                <DropdownMenuContent
-                  className="model-popover mode-popover sg-popover"
-                  side="top"
-                  align="start"
-                  sideOffset={8}
-                  aria-label={MODE_TITLE}
-                  onFocus={toChecked}
-                >
-                  {menus === undefined ? null : <menus.ModeItems mode={a} />}
-                </DropdownMenuContent>
-              </DropdownMenu>
-            )}
-          </div>
+        <span className="ell">
+          {level === undefined ? name : `${name} · ${effortShort(level)}`}
+        </span>
+        {e?.movedFrom === undefined || level === undefined ? null : (
+          <span className="dot off" aria-hidden="true" />
         )}
-      </div>
-      {/* After the buttons, in the row's room: it comes and goes without moving them. */}
-      <span className="effort-toast" role="status" hidden={!props.toast}>
-        下一則訊息起生效
-      </span>
+        <Icon name="chevron" size={14} />
+      </button>
+      {menus === undefined ? null : (
+        <>
+          {a !== undefined && a.open && a.disabled === undefined ? (
+            <menus.ModeMenu
+              mode={a}
+              phone={props.compact}
+              at={modeButton}
+              onAskFull={() => {
+                a.onOpen(false);
+                setConfirming(true);
+              }}
+            />
+          ) : null}
+          {confirming && a?.access !== undefined ? (
+            <menus.FullAccessConfirm
+              title={a.access.title}
+              phone={props.compact}
+              onConfirm={() => {
+                setConfirming(false);
+                a.access?.onFull(true);
+              }}
+              onClose={() => setConfirming(false)}
+            />
+          ) : null}
+          {modelOpen ? (
+            <menus.ModelMenu
+              models={m.models}
+              current={m.current}
+              spend={m.spend}
+              bound={m.bound}
+              {...(e === undefined ? {} : { effort: e })}
+              toEffort={e?.open === true && !m.open}
+              phone={props.compact}
+              at={modelButton}
+              onChoose={(model) => {
+                closeModel();
+                if (m.current?.provider !== model.provider || m.current.id !== model.id)
+                  m.onChoose(model);
+              }}
+              onClose={closeModel}
+            />
+          ) : null}
+        </>
+      )}
     </>
   );
-}
-
-/**
- * Base UI's menu takes the focus to its first item on opening; the prototype's starts on the
- * chosen one, as a select does. Once per opening: the popup is a new element each time.
- */
-function toChecked(e: FocusEvent<HTMLDivElement>) {
-  const menu = e.currentTarget;
-  // The popup itself may take the focus first; the move is on the first item that does.
-  if (menu.dataset.started !== undefined || e.target.getAttribute("role") !== "menuitemradio")
-    return;
-  menu.dataset.started = "";
-  const chosen = menu.querySelector<HTMLElement>(
-    '[aria-checked="true"]:not([aria-disabled="true"])',
-  );
-  if (chosen !== null && chosen !== e.target) chosen.focus();
 }

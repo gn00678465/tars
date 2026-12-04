@@ -29,12 +29,7 @@ const shown = async (
 ) => {
   let continued = 0;
   const r = await render(
-    <ContinueHints
-      conv={conv}
-      models={models}
-      status={status}
-      onContinue={() => (continued += 1)}
-    />,
+    <ContinueHints conv={conv} models={models} status={status} onFork={() => (continued += 1)} />,
   );
   const notices = [...r.root.querySelectorAll(".task-notice")].map((n) => ({
     tone: noticeTone(n),
@@ -53,21 +48,24 @@ describe("ContinueHints", () => {
     s.unmount();
   });
 
-  test("a model no longer listed is retired; one listed as unusable says why", async () => {
+  test("T116 (e): a model no longer listed is retired, and its button forks from a reply; one listed as unusable says why", async () => {
     const gone = await shown({ provider: "anthropic", model: "old" }, undefined);
     expect(gone.notices).toEqual([
       {
         tone: "task-notice warn",
-        title: "這個模型已停用，請以另一個模型接續",
+        title: "這個模型已停用，請從回覆分叉，改用另一個模型",
         desc: "本機端的模型清單已沒有 old。",
-        action: "選擇接續模型",
+        action: "從回覆分叉",
       },
     ]);
     await gone.click();
     expect(gone.continued()).toBe(1);
+    // The fork is the only way to another model in a conversation with content (D8).
+    expect(document.body.textContent).not.toContain("選擇接續模型");
+    expect(document.body.textContent).not.toContain("以另一個模型接續對話");
     gone.unmount();
     const key = await shown({ provider: "anthropic", model: "b" }, undefined);
-    expect(key.notices[0]?.title).toBe("這個模型目前無法使用，請以另一個模型接續");
+    expect(key.notices[0]?.title).toBe("這個模型目前無法使用，請從回覆分叉，改用另一個模型");
     expect(key.notices[0]?.desc).toContain("沒有 API 金鑰");
     key.unmount();
     // An empty list says nothing about this model.

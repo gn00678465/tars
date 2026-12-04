@@ -1,43 +1,56 @@
-import type { WireConv } from "@tars/protocol";
-import type { ReactNode } from "react";
+import type { WireConv, WireStatus } from "@tars/protocol";
+import { type ReactNode, useId, useState } from "react";
 import { Sheet, SheetContent } from "@/components/ui/sheet";
-import { BrandMark, Icon } from "./Icon.tsx";
-import { listTime } from "./time.ts";
+import { Icon } from "./Icon.tsx";
+import { monthSpendText, REACH_TEXT, type Reach, reachDot } from "./StatusBar.tsx";
+import "./shell.css";
 
 const titleOf = (c: WireConv) => (c.title === "" ? "（沒有標題）" : c.title);
 
+/** What a conversation waits on: an approval wins over a question when both do. */
+export type Waiting = "approval" | "question";
+
+/** The screen the workspace shows, for the navigation's current item. */
+export type SideView = "chat" | "wiki" | "mcp";
+
+const PEND: Record<Waiting, string> = { approval: "待核准", question: "待回答" };
+
 /**
- * The prototype's sidebar (ui_spec 5.1, 5.5): a fixed column on desktop that can fold, a drawer
- * from the left below 1024px (shadcn's sheet: it holds the focus and Esc or a press outside
- * closes it). The open conversation says 目前 in words, not by its shade alone.
+ * The sidebar (mobile-10, desktop-01): a 272px column on desktop that can fold, a drawer from the
+ * left below 1024px (shadcn's sheet: it holds the focus, Esc or a press outside closes it).
+ * Navigation, then the recent conversations or, on the knowledge base, its pages; the foot says
+ * whether the local end is there and this month's spending.
  */
-export function ConversationList(props: {
+export function Sidebar(props: {
   convs: readonly WireConv[];
   /** conv.list.result has arrived at least once. */
   listed: boolean;
-  /** The local end is offline: the list cannot be used. */
+  /** The relay says the local end is offline: the list cannot be used. */
   offline: boolean;
   current: string | undefined;
-  /** Conversations with an approval waiting. */
-  waiting: ReadonlySet<string>;
+  /** Conversations with a card waiting, by id. */
+  waiting: Readonly<Record<string, Waiting>>;
+  view: SideView;
   collapsed: boolean;
-  /** Below 1024px: the list is a drawer, shown only while `drawerOpen`. */
+  /** Below 1024px: the sidebar is a drawer, shown only while `drawerOpen`. */
   compact: boolean;
   drawerOpen: boolean;
-  onOpen: (conv: string | undefined) => void;
+  onOpen: (conv: string) => void;
+  onNew: () => void;
+  /** Knowledge; absent while the local end offers no knowledge base. */
+  onWiki?: () => void;
+  /** MCP 設定; absent until the local end answered plugin.list. */
+  onMcp?: () => void;
+  /** Folds the column, or closes the drawer. */
   onCollapse: () => void;
-  /** The page's clock, for 今天 and 昨天. */
-  now: number;
-  /** A model's short name for an entry: its label without the maker, else its id. */
-  modelName: (provider: string, id: string) => string;
-  /** The local end's certificate, as the prototype's footer tag; absent until it is known. */
-  cert?: { readonly tone: string; readonly text: string };
-  /** 對話／知識庫 under 新對話; absent while the local end offers no knowledge base. */
-  tabs?: ReactNode;
-  /** The knowledge base's pages, in place of the conversations while its tab is on. */
+  reach: Reach;
+  /** 往返延遲 in ms; absent until measured, and then not drawn. */
+  rtt?: number;
+  status: WireStatus | undefined;
+  /** The knowledge base's pages, in place of the conversations while it is shown. */
   wiki?: ReactNode;
-  /** Opens the Plugin page; absent until the local end answered plugin.list. */
-  onPlugin?: () => void;
+  /** With `wiki`: back to the conversation the page had open, or to a new one. */
+  onBack?: () => void;
   /**
    * Archiving, when the local end takes it: why a conversation cannot be archived now (the
    * action is off and says so), or undefined; and the action itself.
@@ -47,127 +60,144 @@ export function ConversationList(props: {
     readonly onArchive: (conv: string) => void;
   };
 }) {
-  // The parent may be past the list's 500: then it is named only as another conversation.
-  const parentTitle = (id: string) => {
-    const parent = props.convs.find((c) => c.id === id);
-    return parent === undefined ? "另一個對話" : titleOf(parent);
-  };
+  const [recentOpen, setRecentOpen] = useState(true);
+  const listId = useId();
+  const name = props.wiki === undefined ? "對話列表" : "知識庫";
+  const item = (on: boolean, sub: boolean) => `nav-item${sub ? " sub" : ""}${on ? " on" : ""}`;
+  const newOn = props.view === "chat" && props.current === undefined;
+  const spend = monthSpendText(props.status);
+  const recent = !props.listed ? (
+    <div className="skeleton" aria-label="載入對話列表中">
+      <span />
+      <span />
+      <span />
+    </div>
+  ) : (
+    props.convs.map((c) => {
+      const here = c.id === props.current;
+      const why = props.archive?.blocked(c.id);
+      const waits = props.waiting[c.id];
+      return (
+        <div
+          className={props.archive === undefined ? "row" : "row has-archive"}
+          role="listitem"
+          key={c.id}
+        >
+          <button
+            className={here ? "conv on" : "conv"}
+            type="button"
+            aria-current={here ? "true" : undefined}
+            title={titleOf(c)}
+            onClick={() => props.onOpen(c.id)}
+          >
+            <b>{titleOf(c)}</b>
+            {waits === undefined ? null : <span className="pend">{PEND[waits]}</span>}
+          </button>
+          {props.archive === undefined ? null : (
+            <button
+              className="icon-btn archive"
+              type="button"
+              aria-label={`封存「${titleOf(c)}」`}
+              title={why ?? "封存"}
+              disabled={why !== undefined}
+              onClick={() => props.archive?.onArchive(c.id)}
+            >
+              <Icon name="archive" size={16} />
+            </button>
+          )}
+        </div>
+      );
+    })
+  );
   const inner = (
     <>
-      <div className="sidebar-header">
-        <div className="brand-mark">
-          <BrandMark />
-          <span>TARS</span>
-        </div>
+      <div className="head">
+        <span className="brand">TARS</span>
         <button
-          className="sg-icon-btn"
+          className="icon-btn"
           type="button"
-          aria-label="收合側邊欄"
-          title="收合側邊欄"
+          aria-label={props.compact ? "關閉選單" : "收合側邊欄"}
           onClick={props.onCollapse}
         >
-          <Icon name="sidebar" size={16} />
+          <Icon name={props.compact ? "close" : "sidebar"} size={props.compact ? 18 : 16} />
         </button>
       </div>
-      <div className="sidebar-actions">
+      <nav className="nav" aria-label="主要導覽">
         <button
-          className="sg-btn new-chat-btn"
+          className={item(newOn, false)}
           type="button"
-          onClick={() => props.onOpen(undefined)}
+          aria-current={newOn ? "page" : undefined}
+          onClick={props.onNew}
         >
-          <Icon name="plus" size={15} />
+          <Icon name="plus" size={16} />
           <span>新對話</span>
         </button>
-        {props.tabs}
-      </div>
-      {/* The knowledge base's view brings its own radio group and list: not inside this one. */}
-      <div
-        className="conv-list"
-        {...(props.wiki === undefined || props.offline
-          ? { role: "list", "aria-label": "歷史對話" }
-          : {})}
-      >
-        {props.offline ? (
-          <div className="conv-offline-box">
-            <strong>本機端離線，無法載入歷史</strong>
-            <span>對話與記憶只存於你的電腦。本機端重新連線後會自動同步。</span>
-          </div>
-        ) : props.wiki !== undefined ? (
-          props.wiki
-        ) : !props.listed ? (
-          <div className="conv-skeleton" aria-label="載入對話列表中">
-            <div className="skeleton-line" />
-            <div className="skeleton-line" />
-            <div className="skeleton-line" />
-          </div>
-        ) : (
-          props.convs.map((c) => {
-            const here = c.id === props.current;
-            const why = props.archive?.blocked(c.id);
-            return (
-              <div
-                className={
-                  props.archive === undefined ? "conv-list-row" : "conv-list-row has-archive"
-                }
-                role="listitem"
-                key={c.id}
-              >
-                <button
-                  className={here ? "conv-item active" : "conv-item"}
-                  type="button"
-                  aria-current={here ? "true" : undefined}
-                  title={titleOf(c)}
-                  onClick={() => props.onOpen(c.id)}
-                >
-                  <div className="conv-title-row">
-                    <span className="conv-title">{titleOf(c)}</span>
-                    {here ? <span className="sg-tag active">目前</span> : null}
-                    {props.waiting.has(c.id) ? <span className="sg-tag wait">待核准</span> : null}
-                  </div>
-                  <div className="conv-meta">
-                    <span>{props.modelName(c.provider, c.model)}</span>
-                    <span className="num">{listTime(c.updatedAt, props.now)}</span>
-                  </div>
-                  {c.forkOf === undefined ? null : (
-                    <div className="conv-meta">
-                      <span>分叉自「{parentTitle(c.forkOf)}」</span>
-                    </div>
-                  )}
-                </button>
-                {props.archive === undefined ? null : (
-                  <button
-                    className="conv-archive-btn"
-                    type="button"
-                    aria-label={`封存「${titleOf(c)}」`}
-                    title={why ?? "封存"}
-                    disabled={why !== undefined}
-                    onClick={() => props.archive?.onArchive(c.id)}
-                  >
-                    <Icon name="archive" size={16} />
-                  </button>
-                )}
-              </div>
-            );
-          })
-        )}
-      </div>
-      {props.onPlugin === undefined ? null : (
-        <div className="sidebar-plugin">
-          <button className="sg-btn sg-btn-ghost" type="button" onClick={props.onPlugin}>
-            <Icon name="layers" size={15} />
-            <span>Plugin</span>
+        {props.onWiki === undefined ? null : (
+          <button
+            className={item(props.view === "wiki", true)}
+            type="button"
+            aria-current={props.view === "wiki" ? "page" : undefined}
+            onClick={props.onWiki}
+          >
+            <Icon name="book" size={16} />
+            <span>Knowledge</span>
           </button>
+        )}
+        {props.onMcp === undefined ? null : (
+          <button
+            className={item(props.view === "mcp", true)}
+            type="button"
+            aria-current={props.view === "mcp" ? "page" : undefined}
+            onClick={props.onMcp}
+          >
+            <Icon name="settings" size={16} />
+            <span>MCP 設定</span>
+          </button>
+        )}
+      </nav>
+      {props.offline ? (
+        <div className="offline-box">
+          <strong>本機端離線，無法載入歷史</strong>
+          <span>對話與記憶只存於你的電腦。本機端重新連線後會自動同步。</span>
         </div>
-      )}
-      {props.cert === undefined ? null : (
-        <div className="sidebar-footer">
-          {/* The page is not told the link host the prototype shows here. */}
-          <span>本機端連線</span>
-          <span className={props.cert.tone === "" ? "sg-tag" : `sg-tag ${props.cert.tone}`}>
-            {props.cert.text}
-          </span>
+      ) : props.wiki !== undefined ? (
+        // The knowledge base's view brings its own radio group and list.
+        <div className="wiki-side">
+          {props.onBack === undefined ? null : (
+            <button className="nav-item sub" type="button" onClick={props.onBack}>
+              <Icon name="back" size={16} />
+              <span>回到對話</span>
+            </button>
+          )}
+          {props.wiki}
         </div>
+      ) : (
+        <>
+          <button
+            className="sec-hd"
+            type="button"
+            aria-expanded={recentOpen}
+            aria-controls={listId}
+            onClick={() => setRecentOpen((o) => !o)}
+          >
+            <span>最近項目</span>
+            <Icon name="chevron" size={14} />
+          </button>
+          <div className="list" id={listId} role="list" aria-label="最近項目" hidden={!recentOpen}>
+            {recent}
+          </div>
+        </>
       )}
+      <div className="foot2">
+        <span>
+          <span className={reachDot(props.reach)} aria-hidden="true" />
+          {REACH_TEXT[props.reach]}
+          {props.reach === "online" && props.rtt !== undefined
+            ? ` · 延遲 ${Math.round(props.rtt)} ms`
+            : null}
+        </span>
+        {spend === undefined ? null : <span>{spend}</span>}
+      </div>
     </>
   );
   if (props.compact)
@@ -178,23 +208,20 @@ export function ConversationList(props: {
           if (!open) props.onCollapse();
         }}
       >
-        {/* Kept in the page closed, off its left edge as before, and inert there: Tab and a
-            screen reader skip it, while its shadow still edges the screen. */}
         <SheetContent
           side="left"
           showCloseButton={false}
-          keepMounted
-          inert={!props.drawerOpen}
-          className={props.drawerOpen ? "sidebar mobile-open" : "sidebar"}
-          aria-label="對話列表"
+          className="side-bar drawer"
+          aria-label={name}
           render={<aside />}
         >
           {inner}
         </SheetContent>
       </Sheet>
     );
+  if (props.collapsed) return null;
   return (
-    <aside className={props.collapsed ? "sidebar collapsed" : "sidebar"} aria-label="對話列表">
+    <aside className="side-bar" aria-label={name}>
       {inner}
     </aside>
   );

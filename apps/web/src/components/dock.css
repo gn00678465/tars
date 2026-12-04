@@ -1,0 +1,678 @@
+/*
+ * The dock above the composer ($D/prototype/proto.css .dock .card … .qfoot): approval and question
+ * cards, the pager, the folded bar. Grey tokens only; warn and ok say a state (State-Only Color).
+ */
+.dock {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}
+.dock .card {
+  background: var(--raised);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--r-lg);
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+}
+/* Raised over the thread on a phone; flat on a desktop (DESIGN.md: Dock 浮起). */
+.dock.phone .card {
+  box-shadow: 0 -6px 24px rgb(0 0 0 / 0.35);
+}
+/* .dock: as specific as the phone's raised shadow above, which would otherwise draw over it. */
+.dock .dock-page:focus-visible {
+  outline: none;
+  box-shadow: var(--ring);
+}
+.dock .approval,
+.dock .question {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+}
+
+/* Pager and origin */
+.dock .pager {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  min-width: 0;
+  min-height: 0;
+  font-size: 12px;
+  color: var(--fg-2);
+  margin: -6px -8px -2px;
+}
+.dock .pager .sp {
+  flex: 1;
+}
+.dock .pager .num {
+  padding: 0 2px;
+  white-space: nowrap;
+}
+.dock .pager .icon-btn {
+  width: 36px;
+  height: 36px;
+}
+.dock .pager .btn {
+  height: 36px;
+  font-size: 12px;
+  padding: 0 10px;
+}
+.dock.phone .pager .icon-btn {
+  width: 44px;
+  height: 44px;
+}
+.dock.phone .pager .btn {
+  height: 44px;
+  padding: 0 12px;
+}
+.dock .pager .icon-btn[data-disabled] {
+  color: var(--fg-3);
+  background: none;
+  cursor: default;
+}
+.dock .label {
+  font-size: 12px;
+  color: var(--fg-3);
+}
+.dock .label.from {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  margin-top: -2px;
+}
+.dock.desk .pager .label.from {
+  margin: 0 0 0 8px;
+}
+
+/* Approval card: head */
+.dock .chead {
+  display: flex;
+  gap: 10px;
+  align-items: flex-start;
+}
+.dock .chead .ic {
+  display: grid;
+  flex: none;
+  color: var(--fg-2);
+  margin-top: 2px;
+}
+.dock .chead .t {
+  flex: 1;
+  min-width: 0;
+}
+.dock .ctitle {
+  font-size: 16px;
+  font-weight: 600;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+.dock .csub {
+  font-size: 12px;
+  color: var(--fg-2);
+  overflow-wrap: anywhere;
+}
+.dock .tags {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 4px;
+}
+.dock .risk {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  white-space: nowrap;
+  color: var(--fg-2);
+}
+.dock .risk::before {
+  content: "";
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: currentColor;
+}
+.dock .risk.hi {
+  color: var(--warn);
+}
+.dock .risk.lo {
+  color: var(--ok);
+}
+
+/*
+ * The body scrolls within a fixed height, so the buttons stay in sight; until its end, a fade at
+ * the bottom says there is more (the one gradient DESIGN.md allows).
+ */
+.dock .cbody {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  max-height: min(300px, 38dvh);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  scrollbar-color: var(--line-strong) transparent;
+}
+.dock .cbody::after {
+  content: "";
+  position: sticky;
+  bottom: 0;
+  display: block;
+  flex: none;
+  height: 32px;
+  margin-top: -32px;
+  background: linear-gradient(transparent, var(--raised));
+  pointer-events: none;
+}
+.dock .cbody.at-end::after {
+  display: none;
+}
+.dock .sum {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.9;
+  color: var(--fg-2);
+  overflow-wrap: anywhere;
+}
+.dock .target-pill {
+  display: inline-block;
+  background: var(--raised-2);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--r-xs);
+  padding: 0 6px;
+  color: var(--fg);
+  font-size: 12px;
+  line-height: 1.6;
+}
+.dock .target-pill.any {
+  border-color: var(--warn);
+  color: var(--warn);
+}
+.dock .toggle {
+  display: inline-flex;
+  align-self: flex-start;
+  align-items: center;
+  gap: 6px;
+  min-height: 32px;
+  padding: 0 4px;
+  margin-left: -4px;
+  border: 0;
+  border-radius: var(--r-sm);
+  background: none;
+  color: var(--fg-2);
+  font: inherit;
+  font-size: 13px;
+  cursor: pointer;
+}
+.dock .toggle svg {
+  transition: rotate 0.15s;
+}
+.dock .toggle[aria-expanded="true"] svg {
+  rotate: 90deg;
+}
+.dock .toggle:focus-visible {
+  outline: none;
+  box-shadow: var(--ring);
+}
+.dock .details {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  font-size: 13px;
+}
+.dock .details[hidden] {
+  display: none;
+}
+.dock .details h4 {
+  margin: 0;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--fg-3);
+}
+.dock .purpose {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.dock .purpose-text {
+  margin: 0;
+  color: var(--fg-2);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.dock ol.argv {
+  list-style: none;
+  counter-reset: a;
+  margin: 0;
+  padding: 4px 0;
+  border: 1px solid var(--line);
+  border-radius: var(--r-sm);
+}
+.dock ol.argv li {
+  counter-increment: a;
+  display: flex;
+  gap: 10px;
+  padding: 3px 10px;
+  border-bottom: 1px solid var(--line);
+}
+.dock ol.argv li:last-child {
+  border-bottom: 0;
+}
+.dock ol.argv li::before {
+  content: counter(a);
+  flex: none;
+  min-width: 1.5ch;
+  text-align: right;
+  color: var(--fg-3);
+}
+.dock ol.argv code {
+  min-width: 0;
+  font: inherit;
+  color: var(--fg);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.dock dl.grid {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 4px 12px;
+  margin: 0;
+}
+.dock dl.grid dt {
+  color: var(--fg-3);
+}
+.dock dl.grid dd {
+  margin: 0;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.dock .reasons {
+  margin: 0;
+  padding-left: 1.2em;
+  color: var(--fg-2);
+}
+.dock .mcp-args {
+  margin: 0;
+  padding: 8px 10px;
+  background: var(--bg);
+  border: 1px solid var(--line);
+  border-radius: var(--r-sm);
+  font: inherit;
+  font-size: 12px;
+  color: var(--fg);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.dock .mcp-args:focus-visible {
+  outline: none;
+  box-shadow: var(--ring);
+}
+
+/* Foot, the time left, the buttons */
+.dock .foot {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 8px;
+  font-size: 12px;
+  color: var(--fg-3);
+}
+.dock .foot .left {
+  color: var(--warn);
+  font-weight: 500;
+}
+.dock .prog {
+  display: block;
+  width: 100%;
+  height: 2px;
+}
+.dock .prog-track {
+  fill: var(--line);
+}
+.dock .prog-fill {
+  fill: var(--warn);
+}
+.dock .btns.phone {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+}
+.dock .btns.desk {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+.dock .btns .btn,
+.dock .btns .split {
+  height: 44px;
+}
+.dock .btns.desk .btn,
+.dock .btns.desk .split {
+  height: 36px;
+}
+.dock .btns.desk .btn {
+  padding: 0 14px;
+}
+.dock .split {
+  display: flex;
+  align-items: stretch;
+  min-width: 0;
+  border-radius: var(--r);
+  overflow: hidden;
+  background: var(--fg);
+  color: var(--ink);
+}
+.dock .split.ext {
+  background: var(--warn);
+  color: var(--warn-ink);
+}
+.dock .split.off {
+  background: var(--raised);
+  color: var(--fg-3);
+  outline: 1px solid var(--line);
+  outline-offset: -1px;
+}
+.dock .split .act {
+  flex: 1;
+  min-width: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0 12px;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: 500 13.5px var(--mono);
+  white-space: nowrap;
+  cursor: pointer;
+}
+.dock .split .caret-btn {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 36px;
+  border: 0;
+  border-left: 1px solid rgb(17 17 17 / 0.22);
+  background: none;
+  color: inherit;
+  cursor: pointer;
+}
+.dock .split.ext .caret-btn {
+  border-left-color: rgb(28 15 11 / 0.22);
+}
+.dock.phone .split .caret-btn {
+  width: 44px;
+}
+.dock .split .act:disabled,
+.dock .split .caret-btn:disabled {
+  cursor: not-allowed;
+}
+/* Inside, since the split clips what is outside it. */
+.dock .split .act:focus-visible,
+.dock .split .caret-btn:focus-visible {
+  outline: none;
+  box-shadow:
+    inset 0 0 0 2px var(--bg),
+    inset 0 0 0 4px var(--fg);
+}
+.dock .card-err {
+  margin: 0;
+  font-size: 12px;
+  color: var(--warn);
+}
+.dock .note {
+  margin: 0;
+}
+
+/* 此對話皆允許: the menu under the caret (a portal, so not under .dock). */
+.split-menu {
+  min-width: 244px;
+  padding: 4px;
+  background: var(--raised-2);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--r);
+  box-shadow: 0 12px 28px rgb(0 0 0 / 0.55);
+}
+.split-menu .sopt {
+  padding: 8px 10px;
+  border-radius: var(--r-sm);
+  cursor: pointer;
+}
+.split-menu .sopt:focus,
+.split-menu .sopt[data-highlighted] {
+  outline: none;
+  background: var(--raised);
+}
+.split-menu .sopt-text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.split-menu .sopt-text b {
+  font-size: 13.5px;
+  font-weight: 500;
+  color: var(--fg);
+}
+.split-menu .sopt-text > span {
+  font-size: 12px;
+  line-height: 1.4;
+  color: var(--fg-2);
+}
+
+/* The other conversations' cards, folded on a phone (mobile-12). */
+.dock-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 44px;
+  padding: 6px 10px 6px 12px;
+  background: var(--raised);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--r);
+  font-size: 13px;
+}
+.dock-bar .dot-w {
+  flex: none;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--warn);
+}
+.dock-bar .what {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--fg-2);
+}
+.dock-bar .what b {
+  color: var(--fg);
+  font-weight: 500;
+}
+.dock-bar .btn.slim {
+  height: 36px;
+  padding: 0 10px;
+  font-size: 12px;
+}
+
+/* Question card (mobile-13) */
+.dock .qhead {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+}
+.dock .qmark {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 22px;
+  height: 22px;
+  margin-top: 2px;
+  border: 1px solid var(--line-strong);
+  border-radius: 50%;
+  background: var(--raised-2);
+  color: var(--fg);
+  font-size: 12px;
+  font-weight: 600;
+}
+.dock .qt {
+  flex: 1;
+  min-width: 0;
+  font-size: 15px;
+  font-weight: 600;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+  border-radius: var(--r-xs);
+}
+.dock .qt:focus {
+  outline: none;
+}
+.dock .qt:focus-visible {
+  box-shadow: var(--ring);
+}
+.dock .qfold {
+  width: 32px;
+  height: 32px;
+  margin: -4px -6px 0 0;
+}
+.dock.phone .qfold {
+  width: 44px;
+  height: 44px;
+  margin: -10px -10px 0 0;
+}
+.dock .qbody {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.dock .qbody[hidden] {
+  display: none;
+}
+.dock .qopts {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.dock .qopt {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  width: 100%;
+  padding: 9px 11px;
+  border: 1px solid var(--line);
+  border-radius: var(--r);
+  background: var(--bg);
+  color: var(--fg);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.dock .qopt.rec {
+  border-color: var(--line-strong);
+  background: var(--raised-2);
+}
+.dock .qopt:hover:not(:disabled) {
+  border-color: var(--fg-3);
+}
+.dock .qopt[aria-pressed="true"] {
+  border-color: var(--fg);
+}
+.dock .qopt:disabled {
+  cursor: not-allowed;
+  color: var(--fg-3);
+}
+.dock .qopt:focus-visible,
+.dock .qfree:focus-visible,
+.dock .qfree-input:focus-visible {
+  outline: none;
+  box-shadow: var(--ring);
+}
+.dock .num-b {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 20px;
+  height: 20px;
+  margin-top: 1px;
+  border: 1px solid var(--line-strong);
+  border-radius: 5px;
+  background: var(--raised-2);
+  color: var(--fg-2);
+  font-size: 12px;
+}
+.dock .qb {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+.dock .qrow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  font-size: 13.5px;
+  font-weight: 500;
+  overflow-wrap: anywhere;
+}
+.dock .qdesc {
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--fg-3);
+  overflow-wrap: anywhere;
+}
+.dock .question .tag.ok {
+  font-size: 12px;
+  padding: 0 6px;
+}
+.dock .qfree {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 9px 11px;
+  border: 1px dashed var(--line-strong);
+  border-radius: var(--r);
+  background: none;
+  color: var(--fg-3);
+  font: inherit;
+  font-size: 13px;
+  text-align: left;
+  cursor: text;
+}
+.dock .qfree-input {
+  width: 100%;
+  padding: 9px 11px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--r);
+  background: var(--bg);
+  color: var(--fg);
+  font: inherit;
+  font-size: 13px;
+}
+/* A phone zooms into a field under 16px. */
+.dock.phone .qfree-input {
+  font-size: 16px;
+}
+.dock .qfoot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12px;
+  color: var(--fg-3);
+}
+.dock .qacts {
+  display: flex;
+  gap: 8px;
+}

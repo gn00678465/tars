@@ -4,7 +4,7 @@ import { act, useEffect, useState } from "react";
 import { afterEach, beforeAll, expect, test } from "vite-plus/test";
 import { render } from "../render.ts";
 import { initial, type State } from "../state.ts";
-import { choose, typeInto, inScroller } from "../testing.ts";
+import { choose, inScroller, press, typeInto } from "../testing.ts";
 import sample from "./ledger-form.sample.json";
 import { Thread as Rows } from "./Thread.tsx";
 import { type FormHooks, toContext } from "./UiForm.tsx";
@@ -95,9 +95,7 @@ async function drawn(root: HTMLElement) {
 }
 
 const draw = async (state: State, forms?: FormHooks) => {
-  const r = await mount(
-    <Thread state={state} after={() => null} {...(forms === undefined ? {} : { forms })} />,
-  );
+  const r = await mount(<Thread state={state} {...(forms === undefined ? {} : { forms })} />);
   await drawn(r.root);
   return r.root;
 };
@@ -149,11 +147,10 @@ function Ticking({ state, forms }: { state: State; forms: FormHooks }) {
   }, []);
   const items = state.items.map((i) => ({ ...i }));
   return (
-    <Thread
-      state={{ ...state, items }}
-      after={() => <span className="tick">{n}</span>}
-      forms={forms}
-    />
+    <>
+      <span className="tick">{n}</span>
+      <Thread state={{ ...state, items }} forms={forms} />
+    </>
   );
 }
 
@@ -342,7 +339,10 @@ test("what cannot be drawn is a line and the plain tool step, with no frame", as
 test("a ui_show the local end failed is only a tool step", async () => {
   const root = await draw(thread({ status: "failed" }), hooks().h);
   expect(root.querySelector(".ui-form")).toBeNull();
+  // The steps are in the turn's timeline, folded until opened.
+  await press(root.querySelector("button.proc.summary") as HTMLButtonElement);
   expect(root.querySelector(".tool-step")).not.toBeNull();
+  expect(root.querySelector(".ui-form")).toBeNull();
 });
 
 test("toContext: strings and lists go; numbers as text; unbound left out; too long refused", () => {

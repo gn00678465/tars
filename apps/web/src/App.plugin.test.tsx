@@ -6,7 +6,7 @@ import { afterEach, expect, test } from "vite-plus/test";
 import { App } from "./App.tsx";
 import { TRUST_TEXT } from "./components/plugin/PluginPage.tsx";
 import type { McpCallback } from "./plugin/state.ts";
-import { button, render } from "./render.ts";
+import { render } from "./render.ts";
 import { press, server, socketHarness } from "./testing.ts";
 
 afterEach(() => {
@@ -84,48 +84,81 @@ async function page(o: { plugins?: boolean; callback?: McpCallback } = {}) {
 
 async function opened() {
   const p = await page();
-  await act(async () => button(p.root, "Plugin").click());
+  await act(async () => (byText("MCP 設定") as HTMLButtonElement).click());
   await p.settle();
   await p.answer("mcp.list.result", { servers: SERVERS }, "mcp.list");
   return p;
 }
 
+/** A section of the page by its heading's words. */
+const section = (heading: string) =>
+  [...all().querySelectorAll("section")].find((s) =>
+    s.querySelector("h2")?.textContent?.startsWith(heading),
+  );
+const names = (s: Element | undefined) =>
+  [...(s?.querySelectorAll(".mcp-name") ?? [])].map((n) => n.textContent);
+
 /** The ⋯ menu of a server, opened; its items by their words. */
 async function menuOf(name: string) {
   const trigger = all().querySelector(`[aria-label="${name} 的更多動作"]`) as HTMLElement;
   await press(trigger);
-  return [...all().querySelectorAll(".plugin-menu-item")].map((b) => b.textContent);
+  return [...all().querySelectorAll(".mcp-menu-item")].map((b) => b.textContent);
 }
 
 test("T87(a) no entry until plugin.list.result; an older local end's bad_message shows none", async () => {
   const old = await page({ plugins: false });
   expect(old.sent().filter((m) => m.kind === "plugin.list")).toHaveLength(1);
-  expect(byText("Plugin")).toBeUndefined();
+  expect(byText("MCP 設定")).toBeUndefined();
   await old.answer("nack", { reason: "bad_message" }, "plugin.list");
-  expect(byText("Plugin")).toBeUndefined();
+  expect(byText("MCP 設定")).toBeUndefined();
   expect(text()).not.toContain("錯誤");
   document.body.innerHTML = "";
   await page();
-  expect(byText("Plugin")).toBeDefined();
+  expect(byText("MCP 設定")).toBeDefined();
+});
+
+test("T134 (a) the sidebar's MCP 設定 opens the page", async () => {
+  const p = await page();
+  const entry = () => byText("MCP 設定") as HTMLButtonElement;
+  expect(entry().closest('nav[aria-label="主要導覽"]')).not.toBeNull();
+  expect(entry().getAttribute("aria-current")).toBeNull();
+  await act(async () => entry().click());
+  await p.settle();
+  expect(p.asked("mcp.list")).toBeDefined();
+  // The page takes the workspace: no top bar, thread or composer beside it.
+  const main = all().querySelector("main.mcp-page") as HTMLElement;
+  expect(document.getElementById(main.getAttribute("aria-labelledby") ?? "")?.textContent).toBe(
+    "Remote MCP 設定",
+  );
+  expect(entry().getAttribute("aria-current")).toBe("page");
+  expect(all().querySelector(".top-bar")).toBeNull();
+  expect(all().querySelector('textarea[aria-label="訊息"]')).toBeNull();
+  // 新對話 goes back to the conversations.
+  await act(async () => (byText("新對話") as HTMLButtonElement).click());
+  expect(all().querySelector("main.mcp-page")).toBeNull();
+  expect(all().querySelector('textarea[aria-label="訊息"]')).not.toBeNull();
+  expect(entry().getAttribute("aria-current")).toBeNull();
 });
 
 test("T87(b), (c) the built-in plugin and the two groups, each with its own actions", async () => {
   const p = await opened();
-  expect(text()).toContain("@earendil-works/pi-mcp@1.7.0");
-  expect(text()).toContain("已啟用");
-  const groups = [...all().querySelectorAll(".plugin-group")];
-  const names = (g: Element | undefined) =>
-    [...(g?.querySelectorAll(".plugin-name") ?? [])].map((n) => n.textContent);
-  expect(groups.map((g) => g.querySelector("h4")?.textContent)).toEqual(["需處理", "已啟用"]);
-  expect(names(groups[0])).toEqual(["fresh", "old"]);
-  expect(names(groups[1])).toEqual(["broken", "search"]);
-  expect(groups[0]?.textContent).toContain("尚未授權");
-  expect(groups[0]?.textContent).toContain("授權已過期");
-  expect(groups[1]?.textContent).toContain("連線錯誤");
-  expect(groups[1]?.textContent).toContain("2 個工具，1 個唯讀");
+  expect([...all().querySelectorAll("section h2")].map((h) => h.textContent)).toEqual([
+    "需處理",
+    "已啟用",
+    "內建 Plugin",
+  ]);
+  expect(section("內建 Plugin")?.textContent).toContain("@earendil-works/pi-mcp@1.7.0");
+  expect(section("內建 Plugin")?.textContent).toContain("已啟用");
+  expect(names(section("需處理"))).toEqual(["fresh", "old"]);
+  expect(names(section("已啟用"))).toEqual(["broken", "search"]);
+  expect(section("需處理")?.textContent).toContain("尚未授權");
+  expect(section("需處理")?.textContent).toContain("授權已過期");
+  expect(section("已啟用")?.textContent).toContain("連線錯誤");
+  expect(section("已啟用")?.textContent).toContain(`2 項工具（唯讀 1）· sha256: ${"1".repeat(8)}`);
 
   // needs_auth: 重新連線 signs in again; the menu has 刪除 only.
-  const reconnect = groups[0]?.querySelector("button") as HTMLButtonElement;
+  const reconnect = section("需處理")?.querySelector("button") as HTMLButtonElement;
+  expect(reconnect.textContent).toBe("重新連線");
   await act(async () => reconnect.click());
   expect(p.asked("mcp.signin.start")?.p).toEqual({ server: "fresh" });
   await p.answer(
@@ -134,7 +167,6 @@ test("T87(b), (c) the built-in plugin and the two groups, each with its own acti
     "mcp.signin.start",
   );
   expect(await menuOf("old")).toEqual(["刪除"]);
-  await press(document.activeElement as HTMLElement);
   await act(async () => document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" })));
 
   // An error: 重試連線 first, then 重新整理定義; none without an error.
@@ -154,20 +186,30 @@ test("T87(b), (c) the built-in plugin and the two groups, each with its own acti
 
 test("T87(d), (e) the add dialog: trust first, mcp.add without a redirect URI; only an https URL is followed", async () => {
   const p = await opened();
-  await act(async () => (byText("新增 MCP server") as HTMLButtonElement).click());
+  await act(async () => (byText("新增伺服器") as HTMLButtonElement).click());
   await p.settle();
+  const dialog = all().querySelector('[role="dialog"]') as HTMLElement;
+  const fill = (label: string, value: string) =>
+    act(async () => {
+      const l = [...dialog.querySelectorAll("label")].find((x) => x.textContent === label);
+      const input = document.getElementById(l?.htmlFor ?? "") as HTMLInputElement;
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set?.call(input, value);
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    });
   const go = byText("建立並前往授權") as HTMLButtonElement;
   expect(go.disabled).toBe(true);
-  expect(text()).toContain("用 OAuth 2.1（PKCE）授權，tars 不保存你的密碼。");
-  const trust = [...all().querySelectorAll('input[type="checkbox"]')].find((c) =>
-    c.parentElement?.textContent?.includes(TRUST_TEXT),
+  expect(dialog.textContent).toContain("OAuth 2.1（PKCE 自動偵測）");
+  await fill("名稱", "notes-vault");
+  await fill("MCP 伺服器 URL", "https://mcp.example.com/notes/mcp");
+  const trust = [...dialog.querySelectorAll('input[type="checkbox"]')].find((c) =>
+    c.closest("label")?.textContent?.includes(TRUST_TEXT),
   ) as HTMLInputElement;
   await act(async () => trust.click());
   expect(go.disabled).toBe(false);
   await act(async () => go.click());
   expect(p.asked("mcp.add")?.p).toEqual({
-    name: "cloudflare-browser",
-    preset: "cloudflare-browser-run",
+    name: "notes-vault",
+    url: "https://mcp.example.com/notes/mcp",
     trusted: true,
   });
   // The local end's own checks: the reason shows in the dialog.
@@ -176,7 +218,7 @@ test("T87(d), (e) the add dialog: trust first, mcp.add without a redirect URI; o
     { servers: SERVERS, outcome: { kind: "failed", code: "duplicate", message: "已經有了" } },
     "mcp.add",
   );
-  expect(all().querySelector(".plugin-dialog [role=alert]")?.textContent).toBe("已經有了");
+  expect(dialog.querySelector("[role=alert]")?.textContent).toBe("已經有了");
 
   await act(async () => go.click());
   await p.answer(
@@ -202,19 +244,22 @@ test("T87(d), (e) the add dialog: trust first, mcp.add without a redirect URI; o
 
 test("T87(f) refresh, unlink and remove are confirmed first; each sends its message", async () => {
   const p = await opened();
-  for (const [item, kind, ok] of [
-    ["重新整理定義", "mcp.refresh", "重新整理定義"],
-    ["取消連結", "mcp.unlink", "取消連結"],
-    ["刪除", "mcp.remove", "刪除"],
+  for (const [item, kind] of [
+    ["重新整理定義", "mcp.refresh"],
+    ["取消連結", "mcp.unlink"],
+    ["刪除", "mcp.remove"],
   ] as const) {
     await menuOf("search");
     await press(byText(item) as HTMLElement);
     await p.settle();
     expect(p.asked(kind)).toBeUndefined();
+    const dialog = all().querySelector('[role="dialog"]') as HTMLElement;
     if (kind === "mcp.refresh")
-      expect(text()).toContain("改用 search 目前的工具定義。之後標示唯讀的工具不再出核准卡。");
-    const confirm = [...all().querySelectorAll(".plugin-dialog button")].find(
-      (b) => b.textContent === ok,
+      expect(dialog.textContent).toContain(
+        "改用 search 目前的工具定義。之後標示唯讀的工具不再出核准卡。",
+      );
+    const confirm = [...dialog.querySelectorAll("button")].find(
+      (b) => b.textContent === item,
     ) as HTMLButtonElement;
     await act(async () => confirm.click());
     expect(p.asked(kind)?.p).toEqual({ server: "search" });
@@ -225,10 +270,9 @@ test("T87(f) refresh, unlink and remove are confirmed first; each sends its mess
 test("T87(g) a pushed mcp.list.result replaces the list", async () => {
   const p = await opened();
   await p.push([row({ name: "only" })]);
-  expect([...all().querySelectorAll(".plugin-name")].map((n) => n.textContent)).toEqual([
-    "MCP",
-    "only",
-  ]);
+  expect(section("需處理")).toBeUndefined();
+  expect(names(section("已啟用"))).toEqual(["only"]);
+  expect(names(section("內建 Plugin"))).toEqual(["MCP"]);
 });
 
 test("T88 the callback's response goes after hello, once; nothing of it is stored", async () => {
@@ -285,8 +329,8 @@ test("T89 approving an MCP card sends the card's hash", async () => {
       }),
     ),
   );
-  expect(text()).toContain("search/post_message");
-  await act(async () => (byText("核准呼叫") as HTMLButtonElement).click());
+  expect(text()).toContain("search · post_message");
+  await act(async () => (byText("允許一次") as HTMLButtonElement).click());
   expect(p.asked("approval.decide")?.p).toEqual({
     approvalId: "ap-mcp-1",
     decision: "approved",

@@ -9,6 +9,7 @@ import type {
   Usage,
   UserItem,
 } from "./types.ts";
+import type { QuestionRecord, QuestionState } from "./questions.ts";
 
 export type FrontendEvent =
   | { readonly type: "delta"; readonly text: string }
@@ -32,6 +33,14 @@ export type FrontendEvent =
       readonly state: Exclude<ApprovalState, "pending">;
       readonly via: Frontend["via"] | "timeout" | "abort" | "restart";
       /** When it was settled, by this machine's clock. */
+      readonly at: number;
+    }
+  /** ask_owner's card settled: answered, past its deadline, or cancelled (M5-D15). */
+  | {
+      readonly type: "question_resolved";
+      readonly questionId: string;
+      readonly state: Exclude<QuestionState, "pending">;
+      readonly via: "remote" | "timeout" | "abort" | "restart";
       readonly at: number;
     }
   | {
@@ -65,4 +74,10 @@ export interface Frontend {
   showApproval(record: ApprovalRecord): Promise<void>;
   /** The page's push notification of the card; absent where there is none. */
   push?(record: ApprovalRecord): Promise<void>;
+  /**
+   * Shows ask_owner's card; the answer comes back through engine.answer. The gate refuses
+   * ask_owner on a terminal, so a terminal's is never called.
+   */
+  showQuestion(record: QuestionRecord): Promise<void>;
+  pushQuestion?(record: QuestionRecord): Promise<void>;
 }

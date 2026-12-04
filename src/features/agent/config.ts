@@ -76,11 +76,22 @@ export const DEFAULT_NOTIFY: NotifyConfig = {
   on_connect: true,
 };
 
+/** Voice input from the page (serve/voice.ts): turned into text by OpenRouter. */
+export interface VoiceConfig {
+  /** An OpenRouter transcription model's slug. */
+  readonly model: string;
+  /** ISO-639-1, or "" to let the model detect the language. */
+  readonly language: string;
+}
+
+export const DEFAULT_VOICE: VoiceConfig = { model: "openai/gpt-4o-transcribe", language: "" };
+
 export interface TarsConfig {
   readonly providers: Partial<Record<Provider, ProviderConfig>>;
   readonly limits: Limits;
   readonly chat: ChatConfig;
   readonly wiki: WikiConfig;
+  readonly voice: VoiceConfig;
   /** Absent without a [link] section. */
   readonly link?: LinkConfig;
   /** Absent without a [notify] section. */
@@ -176,6 +187,10 @@ daily_cap_usd = 1        # 同步的每日上限（UTC 日）
 monthly_cap_usd = 10     # 同步的每月上限（UTC 月）
 model = ""               # 空字串：Anthropic 在 models.json 的預設模型。或 "<provider>/<id>"
 
+[voice]
+model = "openai/gpt-4o-transcribe"   # 網頁語音輸入用的 OpenRouter 轉文字模型
+language = ""            # 空字串：自動偵測。或 ISO-639-1，例如 "zh"
+
 # 遠端入口（tars serve）。拿掉每行開頭的 # 再填值；還有 < > 的值 tars serve 不接受。
 # [link]
 # url = "wss://link.<OWNER_DOMAIN>/link"
@@ -228,7 +243,7 @@ export function parseConfig(toml: unknown): {
   const warnings: string[] = [];
   const top = isRecord(toml) ? toml : {};
   for (const key of Object.keys(top))
-    if (!["providers", "limits", "chat", "wiki", "link", "notify", "hosts"].includes(key))
+    if (!["providers", "limits", "chat", "wiki", "voice", "link", "notify", "hosts"].includes(key))
       problems.push(`unknown section [${key}]`);
 
   const providers: Partial<Record<Provider, ProviderConfig>> = {};
@@ -265,6 +280,7 @@ export function parseConfig(toml: unknown): {
   };
   fields.rejectUnknown();
   const wiki = parseWiki(section(top, "wiki", problems), problems);
+  const voice = parseVoice(section(top, "voice", problems), problems);
   const link =
     top.link === undefined ? undefined : parseLink(section(top, "link", problems), problems);
   const notify =
@@ -276,6 +292,7 @@ export function parseConfig(toml: unknown): {
       limits,
       chat,
       wiki,
+      voice,
       ...(link === undefined ? {} : { link }),
       ...(notify === undefined ? {} : { notify }),
       hosts,
@@ -377,6 +394,26 @@ function parseWiki(table: Record<string, unknown>, problems: string[]): WikiConf
   if (problems.length === before && wiki.daily_cap_usd > wiki.monthly_cap_usd)
     problems.push("[wiki] needs daily_cap_usd ≤ monthly_cap_usd");
   return wiki;
+}
+
+function parseVoice(table: Record<string, unknown>, problems: string[]): VoiceConfig {
+  const f = new Fields("voice", table, problems);
+  const voice: VoiceConfig = {
+    model: f.text(
+      "model",
+      DEFAULT_VOICE.model,
+      (v) => /^[\w.-]+\/[\w.:-]+$/.test(v),
+      `an OpenRouter model slug, "<vendor>/<model>"`,
+    ),
+    language: f.text(
+      "language",
+      DEFAULT_VOICE.language,
+      (v) => v === "" || /^[a-z]{2}$/.test(v),
+      `"" or a two-letter ISO-639-1 code`,
+    ),
+  };
+  f.rejectUnknown();
+  return voice;
 }
 
 function section(top: Record<string, unknown>, key: string, problems: string[]) {

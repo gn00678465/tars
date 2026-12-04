@@ -113,8 +113,9 @@ const MUTANTS: readonly Mutant[] = [
       ],
       [
         ENGINE,
-        "    await outbox.flush();\n    return out;\n  }",
-        '    await outbox.flush();\n    return { kind: "ok", state: forced } as approvals.DecideOutcome;\n  }',
+        // M5: answer() ends the same way; the log line is decide's own.
+        '    log.log("approval", { approval: d.approvalId, state: out.state });\n    await outbox.flush();\n    return out;\n  }',
+        '    log.log("approval", { approval: d.approvalId, state: out.state });\n    await outbox.flush();\n    return { kind: "ok", state: forced } as approvals.DecideOutcome;\n  }',
       ],
     ],
     test: SERVE,
@@ -227,7 +228,14 @@ const MUTANTS: readonly Mutant[] = [
   {
     id: "M13",
     name: "gate 的 sleep 拿掉 until",
-    patch: [[GATE, "{ sleep: { until: record.expiresAt, signals:", "{ sleep: { signals:"]],
+    // M5: a question card sleeps the same way; this is the approval's.
+    patch: [
+      [
+        GATE,
+        "{ sleep: { until: record.expiresAt, signals: [ApprovalWake",
+        "{ sleep: { signals: [ApprovalWake",
+      ],
+    ],
     test: APPROVAL,
     only: "T11",
   },
@@ -275,8 +283,9 @@ const MUTANTS: readonly Mutant[] = [
     patch: [
       [
         RECONCILE,
-        "decided_via = 'restart'\n       WHERE state = 'pending'`",
-        "decided_via = 'restart'\n       WHERE 0`",
+        // M5: questions expire the same way; this is the approvals' statement.
+        "UPDATE approvals SET state = 'expired', decided_at = ?, decided_via = 'restart'\n       WHERE state = 'pending'`",
+        "UPDATE approvals SET state = 'expired', decided_at = ?, decided_via = 'restart'\n       WHERE 0`",
       ],
     ],
     test: CRASH,
@@ -414,7 +423,14 @@ const MUTANTS: readonly Mutant[] = [
   {
     id: "M29",
     name: "hello 忽略 pending",
-    patch: [[DISPATCH, "for (const id of m.p.pending ?? [])", "for (const id of [] as string[])"]],
+    // M5: hello's pending goes through reportPending, shared with pending.check.
+    patch: [
+      [
+        DISPATCH,
+        "this.reportPending(conn, m.p.pending ?? []);",
+        "this.reportPending(conn, [] as string[]);",
+      ],
+    ],
     test: SERVE,
     only: "hello's pending",
   },

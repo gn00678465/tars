@@ -1,22 +1,26 @@
-// A double press on one approval card must decide that card only (p4_review.md 5, 6). Two
-// layouts of two cards waiting, each a scene with one card and a second pushed to it:
-// - pager, on "別的對話的待核准卡": a second card from another conversation, so the pinned dock
-//   pages them (M4-P4b) and the second is reached by its arrow;
-// - thread, on "核准卡：等待中，寫外部加任意主機" (its turn running, so the cards stay): a second
-//   card of the conversation open, one under the other in the thread, where a
-//   decision moves the focus to the second and the browser may scroll its buttons to where the
-//   first's were (what a layout-free test cannot show).
-// The first card's approve (and, in another page, deny) button takes a double click at the
-// desktop's width, and two taps at the phone's, 0, 60, 150, 300, 700 and 900 ms apart, and a
-// focused deny button takes Enter twice. The fake local end never answers, so each decision sent
-// stays sent; the count of approval.decide it got must be one, for the first card. Then, 1000 ms
-// on, the second card's decision is sent: the press held back took nothing with it.
+// A double press on one approval card must decide that card only (p4_review.md 5, 6), in the
+// M5 dock (D14): every card that waits, of this conversation or another, is above the composer,
+// and two or more go one at a time behind its pager (‹ 1／2 ›). Two layouts of two cards waiting,
+// each a scene with one card and a second pushed to it:
+// - other, on "別的對話的待核准卡": a second card from another conversation;
+// - own, on "核准卡：等待中，寫外部加任意主機" (its turn running, so the cards stay): a second card
+//   of the conversation open. Before M5 the two stood one under the other in the thread, and a
+//   decision could scroll the second's buttons to where the first's were; the dock now pages them
+//   too, so the second is reached by 下一張 in both layouts.
+// The first card's 允許一次 (and, in another page, 拒絕（預設）) takes a double click at the
+// desktop's width, and two taps at the phone's, 0, 60, 150, 300, 700 and 900 ms apart, once more
+// 1.35 s on, and five 330 ms apart; a focused deny takes Enter twice, and Enter held. Decided, the
+// card stays in the dock with its buttons off (the fake local end acks and never sends a result),
+// and the focus goes to its frame with focus({ preventScroll: true }). The count of
+// approval.decide must be one, for the first card. Then, 1000 ms on, 下一張, and 1000 ms after
+// the card changed to, its own press is sent: the presses held back took nothing with it.
 //   node tools/visual/decide.ts
 // Needs Chromium (CHROMIUM, default /usr/bin/chromium). Writes to .visual/decide/.
 import { mkdirSync } from "node:fs";
 import { join, resolve } from "node:path";
+import type { WireApproval } from "@tars/protocol";
 import { chromium, type Page } from "playwright-core";
-import { buildTree, COLLECT, serve, type Violation, zodProbe } from "./page.ts";
+import { buildTree, COLLECT, serve, takeStep, type Violation, zodProbe } from "./page.ts";
 import { approval, NOW, SCENES } from "./scenes.ts";
 
 const web = resolve(import.meta.dirname, "../..");
@@ -32,18 +36,23 @@ const sceneOf = (name: string) => {
   return n;
 };
 const SCENE = {
-  pager: sceneOf("別的對話的待核准卡"),
-  thread: sceneOf("核准卡：等待中，寫外部加任意主機"),
+  other: sceneOf("別的對話的待核准卡"),
+  own: sceneOf("核准卡：等待中，寫外部加任意主機"),
 };
-type Layout = "pager" | "thread";
-const LAYOUTS = ["pager", "thread"] as const;
-const two = (layout: Layout) =>
-  layout === "pager"
-    ? [approval("c-ledger"), approval("c-other")]
-    : [
-        approval("c-backup", "call-1"),
-        { ...approval("c-backup", "call-1"), approvalId: "ap-thread-2" },
-      ];
+type Layout = keyof typeof SCENE;
+const LAYOUTS = ["other", "own"] as const;
+/** The scene's own card, as it pushes it. */
+const sceneCard = (layout: Layout) => {
+  const p = SCENES[SCENE[layout] - 1]?.pushes?.[0]?.p as { approval?: WireApproval } | undefined;
+  if (p?.approval === undefined) throw new Error(`${layout}: the scene pushes no card`);
+  return p.approval;
+};
+const two = (layout: Layout): WireApproval[] => {
+  const first = sceneCard(layout);
+  return layout === "other"
+    ? [first, approval("c-other")]
+    : [first, { ...first, approvalId: "ap-own-2" }];
+};
 
 const browser = await chromium.launch({
   executablePath: process.env.CHROMIUM ?? "/usr/bin/chromium",
@@ -66,27 +75,14 @@ const sent = (page: Page) =>
       }),
   );
 
-const CARDS = {
-  pager: ".pinned-approvals .approval-card",
-  thread: ".thread-scroll .approval-card",
-};
-/**
- * A card's button by its place among the cards in the page. Behind the pager only the one shown
- * is there: card 1 is reached by pressing its arrow first (`second`).
- */
-const button = (page: Page, layout: Layout, card: number, press: Press) =>
-  page
-    .locator(CARDS[layout])
-    .nth(layout === "pager" ? 0 : card)
-    .locator(".approval-actions button")
-    .nth(press === "deny" ? 0 : 1);
-/**
- * Shows the second card: behind the pager, its arrow, then the 1000 ms a card changed to is held;
- * in the thread it is there already.
- */
-const second = async (page: Page, layout: Layout) => {
-  if (layout !== "pager") return;
-  await page.locator(".pager-next").click();
+/** The card the dock shows: only that one is in the page. */
+const CARD = ".dock .dock-page";
+const button = (page: Page, press: Press) =>
+  page.locator(`${CARD} ${press === "deny" ? "button.deny" : ".split .act"}`);
+const count = (page: Page) => page.locator(`${CARD} .pager .num`).textContent();
+/** Shows the second card: 下一張, then the 1000 ms a card changed to is held. */
+const second = async (page: Page) => {
+  await page.locator(`${CARD} [aria-label="下一張"]`).click();
   await page.clock.runFor(1_000);
 };
 
@@ -118,13 +114,12 @@ async function open(w: (typeof WIDTHS)[number], layout: Layout, problems: string
   await page.clock.pauseAt(NOW + 1_000);
   await page.goto(`${url}/?scene=${SCENE[layout]}`, { waitUntil: "load" });
   await page.clock.runFor(400);
-  // The thread's scene opens its conversation (on a phone, through the drawer).
-  const steps = SCENES[SCENE[layout] - 1];
-  for (const step of (w.hasTouch ? steps?.phone : undefined) ?? steps?.steps ?? [])
-    if ("click" in step) {
-      await page.click(step.click);
-      await page.clock.runFor(400);
-    }
+  // The scene opens its conversation (on a phone, through the drawer).
+  const scene = SCENES[SCENE[layout] - 1];
+  for (const step of (w.hasTouch ? scene?.phone : undefined) ?? scene?.steps ?? []) {
+    await takeStep(page, step);
+    await page.clock.runFor(400);
+  }
   // The scene's own card is the first; the second comes here.
   for (const a of two(layout).slice(1))
     await page.evaluate(
@@ -132,34 +127,23 @@ async function open(w: (typeof WIDTHS)[number], layout: Layout, problems: string
       { kind: "approval.request", conv: a.conv, p: { approval: a } },
     );
   await page.clock.runFor(300);
-  const n =
-    layout === "pager"
-      ? await page.locator(".pager-meta").textContent()
-      : String(await page.locator(CARDS.thread).count());
-  if (layout === "pager" ? !(n ?? "").includes("1/2") : n !== "2")
-    throw new Error(`${w.name} ${layout}: ${n}, not two cards`);
+  const n = await count(page);
+  if (n !== "1／2") throw new Error(`${w.name} ${layout}: the dock says ${n}, not 1／2`);
   return { context, page };
 }
 
 const bad: string[] = [];
 let checks = 0;
-const known: string[] = [];
-const result = (name: string, got: string[], want: string[], isKnown = false) => {
+const result = (name: string, got: string[], want: string[]) => {
   const ok = JSON.stringify(got) === JSON.stringify(want);
-  // In the thread, a press past the 1000 ms window can land on the next card's button, scrolled
-  // there, on main too. It does not happen for real: the local end's runCalls (engine.ts) runs
-  // one call at a time, so a conversation has one card waiting; only this fake has two. The
-  // owner keeps it as is (M4-P4b). Printed and counted apart, never as a pass.
-  if (isKnown) {
-    if (!ok) known.push(`${name}: sent ${JSON.stringify(got)}`);
-    console.log(
-      `${ok ? "ok  " : "KNOWN"} ${name}: ${got.length} decision(s) ${JSON.stringify(got)}`,
-    );
-    return;
-  }
   checks += 1;
   if (!ok) bad.push(`${name}: sent ${JSON.stringify(got)}, want ${JSON.stringify(want)}`);
   console.log(`${ok ? "ok  " : "FAIL"} ${name}: ${got.length} decision(s) ${JSON.stringify(got)}`);
+};
+const check = (name: string, ok: boolean, got: unknown) => {
+  checks += 1;
+  if (!ok) bad.push(`${name}: ${JSON.stringify(got)}`);
+  console.log(`${ok ? "ok  " : "FAIL"} ${name}: ${JSON.stringify(got)}`);
 };
 
 /** The presses at one spot after the first: the gaps before each, in ms. */
@@ -176,9 +160,8 @@ for (const layout of LAYOUTS)
         const problems: string[] = [];
         const { context, page } = await open(w, layout, problems);
         const [FIRST, SECOND] = two(layout).map((a) => a.approvalId);
-        // A hand scrolls to the buttons first: behind the pager they start below the dock's fold.
-        await button(page, layout, 0, press).scrollIntoViewIfNeeded();
-        const box = await button(page, layout, 0, press).boundingBox();
+        await button(page, press).scrollIntoViewIfNeeded();
+        const box = await button(page, press).boundingBox();
         if (box === null) throw new Error(`${w.name}: no ${press} button`);
         const x = box.x + box.width / 2;
         const y = box.y + box.height / 2;
@@ -191,29 +174,20 @@ for (const layout of LAYOUTS)
         }
         const decision = press === "approve" ? "approved" : "denied";
         const name = `${layout} ${w.name} ${press} ${run.name}`;
-        const known = layout === "thread" && run.gaps.some((g) => g >= 1_000);
-        result(name, await sent(page), [`${decision}@${FIRST}`], known);
+        result(name, await sent(page), [`${decision}@${FIRST}`]);
         await page.screenshot({
           path: join(shots, `${layout}-${w.name}-${press}-${run.name}.png`),
         });
-        // 1000 ms after the last press, the second card's own press is sent. A second card already
-        // decided by then has no button to press: that run has failed above. Not after a known
-        // run: whether its late press took the second card follows the browser's real-time
-        // scrolling, not the fake clock, so the check would come and go between runs.
-        if (known) {
-          for (const p of [...problems, ...(await violations(page))]) bad.push(`${name}: ${p}`);
-          await context.close();
-          continue;
-        }
+        // 1000 ms after the last press, 下一張 and the card changed to's own press is sent.
         await page.clock.runFor(1_000);
-        await second(page, layout);
-        if (await button(page, layout, 1, press).isEnabled()) {
-          await button(page, layout, 1, press).click();
+        await second(page);
+        if (await button(page, press).isEnabled()) {
+          await button(page, press).click();
           result(`${name}, then the second card 1000 ms on`, await sent(page), [
             `${decision}@${FIRST}`,
             `${decision}@${SECOND}`,
           ]);
-        }
+        } else check(`${name}: the second card can be decided`, false, "its button is off");
         for (const p of [...problems, ...(await violations(page))]) bad.push(`${name}: ${p}`);
         await context.close();
       }
@@ -226,19 +200,21 @@ for (const layout of LAYOUTS)
       const problems: string[] = [];
       const { context, page } = await open(w, layout, problems);
       const [FIRST] = two(layout).map((a) => a.approvalId);
-      await button(page, layout, 0, "deny").focus();
+      await button(page, "deny").focus();
+      const frame = page.locator(CARD);
+      const before = (await frame.boundingBox())?.y;
       await page.keyboard.press("Enter");
       await page.clock.runFor(30);
-      // Behind the pager the focus stays on the card decided (its box); in the thread it moves to
-      // the next card's deny.
-      const moved = await page.evaluate(() => {
-        const card = document.activeElement?.closest(".approval-card");
-        return card == null
-          ? "no"
-          : document.activeElement?.tagName === "BUTTON"
-            ? "a button"
-            : "yes";
+      // Decided, the focus goes to the card's frame, not to a button, and nothing scrolls.
+      const where = await page.evaluate(() => {
+        const a = document.activeElement;
+        return a?.matches(".dock-page") === true
+          ? "the card's frame"
+          : a?.tagName === "BUTTON"
+            ? `button ${a.textContent?.trim()}`
+            : (a?.className ?? "nothing");
       });
+      const after = (await frame.boundingBox())?.y;
       if (held) {
         await page.keyboard.down("Enter");
         for (let i = 0; i < 45; i++) {
@@ -247,8 +223,13 @@ for (const layout of LAYOUTS)
         }
         await page.keyboard.up("Enter");
       } else await page.keyboard.press("Enter");
-      const name = `${layout} ${w.name} Enter ${held ? "held 1.5 s" : "×2"} on deny (focus moved to a card: ${moved})`;
+      const name = `${layout} ${w.name} Enter ${held ? "held 1.5 s" : "×2"} on deny`;
       result(name, await sent(page), [`denied@${FIRST}`]);
+      check(
+        `${name}: the focus is on the card's frame, which did not move`,
+        where === "the card's frame" && before !== undefined && before === after,
+        { where, before, after },
+      );
       for (const p of [...problems, ...(await violations(page))]) bad.push(`${name}: ${p}`);
       await context.close();
     }
@@ -257,18 +238,16 @@ for (const layout of LAYOUTS)
 // under the spot the first press was made at.
 const UNDER = ([x, y]: [number, number]) => {
   const b = document.elementFromPoint(x, y)?.closest("button");
-  const card = b?.closest(".approval-card");
-  const all = [...document.querySelectorAll(".pinned-approvals .approval-card")];
   return b == null
     ? `no button (${document.elementFromPoint(x, y)?.className ?? "nothing"})`
-    : `card ${card == null ? "-" : all.indexOf(card) + 1} 「${b.textContent}」${b.disabled ? " disabled" : ""}`;
+    : `「${b.textContent}」${b.disabled ? " disabled" : ""}`;
 };
 for (const w of WIDTHS) {
   const problems: string[] = [];
-  const { context, page } = await open(w, "pager", problems);
-  const [FIRST] = two("pager").map((a) => a.approvalId);
-  await button(page, "pager", 0, "approve").scrollIntoViewIfNeeded();
-  const box = await button(page, "pager", 0, "approve").boundingBox();
+  const { context, page } = await open(w, "other", problems);
+  const [FIRST] = two("other").map((a) => a.approvalId);
+  await button(page, "approve").scrollIntoViewIfNeeded();
+  const box = await button(page, "approve").boundingBox();
   if (box === null) throw new Error(`${w.name}: no approve button`);
   const spot: [number, number] = [box.x + box.width / 2, box.y + box.height / 2];
   if (w.hasTouch) await page.touchscreen.tap(...spot);
@@ -280,20 +259,20 @@ for (const w of WIDTHS) {
     { kind: "approval.resolved", p: { approvalId: FIRST, state: "approved", via: "remote" } },
   );
   await page.clock.runFor(300);
-  const cards = await page.locator(".pinned-approvals .approval-card").count();
+  const left = await page.locator(CARD).count();
+  const shownNow = (await page.locator(`${CARD} .ctitle`).textContent())?.slice(0, 30);
   const resolved = await page.evaluate(UNDER, spot);
   await page.screenshot({ path: join(shots, `${w.name}-after-result.png`) });
   console.log(
-    `info ${w.name}: under the spot after the press: ${pressed}; after the result: ${resolved}; ${cards} card(s) in the dock`,
+    `info ${w.name}: under the spot after the press: ${pressed}; after the result: ${resolved}; ${left} card(s) in the dock, showing 「${shownNow}」`,
   );
+  for (const p of [...problems, ...(await violations(page))]) bad.push(`${w.name} info: ${p}`);
   await context.close();
 }
 
 await browser.close();
 server.close();
 console.log(`${checks - bad.length} ok, ${bad.length} failed`);
-if (known.length > 0)
-  console.log(`known, not counted (thread, past the window):\n- ${known.join("\n- ")}`);
 if (bad.length > 0) {
   console.log(`failed:\n- ${bad.join("\n- ")}`);
   process.exit(1);

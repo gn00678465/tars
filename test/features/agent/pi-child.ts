@@ -10,8 +10,11 @@ export interface ChildPlan {
   readonly url: string;
   readonly action: "turn" | "compact";
   /** A FaultPoint, or: "running" in the child tars run, "pending" when the card is shown,
-   * "watch" at the first watch revision after a pi.compaction entry. */
-  readonly kill: FaultPoint | "running" | "pending" | "watch";
+   * "asked" when ask_owner's card is shown, "watch" at the first watch revision after a
+   * pi.compaction entry. */
+  readonly kill: FaultPoint | "running" | "pending" | "asked" | "watch";
+  /** The turn comes from a remote page, where ask_owner is offered. */
+  readonly remote?: boolean;
   readonly text?: string;
   readonly convId?: string;
   readonly requestId?: string;
@@ -80,6 +83,10 @@ h.frontend.show = async (r) => {
       void h.engine.decide({ approvalId: r.id, decision: "approved", hash: r.hash, via: "tty" });
     });
 };
+h.frontend.ask = async () => {
+  if (plan.kill === "asked") die();
+};
+if (plan.remote === true) Object.assign(h.frontend, { via: "remote" });
 if (plan.mcp !== undefined) await activate(h.mcp, "search", `${plan.mcp}/mcp`);
 const signal = new AbortController().signal;
 if (plan.parallel !== undefined) {

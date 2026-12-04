@@ -125,6 +125,31 @@ export const CLIENT: Record<string, object> = {
     { requestId: ID, callId: ID, context: { amount: "120", account: ["Assets:Cash"] } },
     { conv: ID },
   ),
+  "conv.access.set": msg("conv.access.set", { full: true }, { conv: ID }),
+  "conv.allow.revoke": msg("conv.allow.revoke", { ruleId: "all" }, { conv: ID }),
+  "question.answer": msg("question.answer", {
+    questionId: ID,
+    answers: [{ kind: "choice", choices: [0] }, { kind: "text", text: "室內" }, { kind: "skip" }],
+  }),
+  "pending.check": msg("pending.check", { ids: [ID] }),
+  "voice.transcribe": msg("voice.transcribe", { audio: "AAAA", format: "webm", durationMs: 1200 }),
+};
+
+export const question = {
+  questionId: ID,
+  conv: ID,
+  callId: ID,
+  title: "確認行程偏好",
+  questions: [
+    {
+      question: "想要室內還是戶外？",
+      options: [
+        { label: "室內", recommended: true },
+        { label: "戶外", description: "天氣好時" },
+      ],
+    },
+  ],
+  expiresAt: 1_800_000_000_000,
 };
 
 export const context = {
@@ -270,6 +295,23 @@ export const SERVER: Record<string, object> = {
   "turn.phase": msg("turn.phase", { turn: ID, phase: "running_script" }, { conv: ID }),
   compact: msg("compact", { state: "failed", reason: "budget_stopped" }, { conv: ID }),
   "conv.context": msg("conv.context", context, { conv: ID }),
+  "question.request": msg("question.request", { question }),
+  "question.resolved": msg("question.resolved", {
+    questionId: ID,
+    state: "answered",
+    source: "other_device",
+    at: 1,
+  }),
+  "conv.access": msg("conv.access", {
+    conv: ID,
+    full: true,
+    allows: [{ id: ID, label: "fava-ledger add（版本 0123abcd）" }],
+  }),
+  "voice.result": msg(
+    "voice.result",
+    { state: "ok", text: "午餐 120", costUsd: 0.001 },
+    { re: ID },
+  ),
 };
 
 /** A required key of each kind's p, when it has one. */
@@ -301,6 +343,15 @@ export const REQUIRED_P: Record<string, string> = {
   "turn.phase": "phase",
   compact: "state",
   "conv.context": "contextLimit",
+  "conv.access.set": "full",
+  "conv.allow.revoke": "ruleId",
+  "question.answer": "answers",
+  "pending.check": "ids",
+  "voice.transcribe": "audio",
+  "question.request": "question",
+  "question.resolved": "state",
+  "conv.access": "allows",
+  "voice.result": "state",
 };
 
 export const TO_LOCAL: Record<string, object> = {

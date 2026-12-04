@@ -126,7 +126,7 @@ describe("PREAMBLE", () => {
     expect(PREAMBLE).toContain("tars claude");
   });
 
-  test("names the seven tools and leaves their use to the tool descriptions (T41, T81)", () => {
+  test("names the eight tools and leaves their use to the tool descriptions (T41, T81)", () => {
     for (const tool of MODEL_TOOL_SPECS) expect(PREAMBLE).toContain(tool.name);
     expect(PREAMBLE).not.toContain("四個");
     expect(PREAMBLE).toContain("用法寫在各自的工具說明裡");
