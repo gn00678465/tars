@@ -1,41 +1,476 @@
-/* What the knowledge base shows beyond the prototype's scene 15 rules in styles.css. */
+/* The knowledge base's look, on DESIGN.md's tokens (M5-D14: the prototype's layout, new colours
+ * and type). Main.tsx loads this sheet before styles.css, whose scene-15 rules name the same
+ * classes: every rule here is scoped under a wiki container so it wins whatever their order. */
+
+/* Sidebar: the category pills and the pages. */
+
+.wiki-cat-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 2px 2px 10px;
+}
+
+.wiki-cat-pills .wiki-cat-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 9px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: transparent;
+  color: var(--fg-2);
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.wiki-cat-pills .wiki-cat-pill:hover {
+  background: var(--raised-2);
+  color: var(--fg);
+}
+
+.wiki-cat-pills .wiki-cat-pill.active {
+  background: var(--raised-2);
+  border-color: var(--line-strong);
+  color: var(--fg);
+}
+
+.wiki-page-list {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
 
 .wiki-list-note {
   padding: 10px;
   font-size: 12px;
-  color: var(--subtle-foreground);
+  color: var(--fg-3);
 }
 
-.wiki-summary {
-  line-height: 1.6;
+/* Resting surfaces: no shadow, a 1px line and the next grey (the Tonal Ladder Rule). */
+
+.wiki-workspace .sg-card {
+  background: var(--raised);
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  border: 1px solid var(--line);
+  border-radius: var(--r-lg);
+  box-shadow: none;
 }
 
-.wiki-summary .wiki-cite-pill {
+/* The banner: category, read-only mark, file, last sync, summary. */
+
+.wiki-workspace .wiki-banner {
+  padding: 16px 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.wiki-workspace .wiki-banner-top {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.wiki-workspace .wiki-title-group {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+
+.wiki-workspace .wiki-title-badges {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  font-size: 12px;
+  color: var(--fg-3);
+}
+
+/* DESIGN.md's title: the largest type there is (the Flat Ramp Rule). */
+.wiki-workspace .wiki-page-title {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 600;
+  line-height: 1.4;
+  letter-spacing: normal;
+  color: var(--fg);
+}
+
+.wiki-workspace .wiki-sync-line {
+  font-size: 12px;
+  color: var(--fg-3);
+}
+
+/* Not synced for over 7 days. */
+.wiki-workspace .wiki-sync-stamp.stale {
+  color: var(--warn);
+}
+
+.wiki-workspace .wiki-meta-line {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+  font-size: 13px;
+  color: var(--fg-2);
+}
+
+.wiki-workspace .wiki-summary {
+  line-height: 1.65;
+}
+
+.wiki-workspace .wiki-summary .wiki-cite-pill {
   margin: 0 4px;
   vertical-align: baseline;
 }
 
-.wiki-assistant-mark {
-  color: var(--muted-foreground);
+/* Search: the box, the example chips, what the engine is. */
+
+.wiki-workspace .wiki-search-card {
+  padding: 14px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
 }
 
-.wiki-record-gone {
-  cursor: default;
-  opacity: 0.7;
+.wiki-workspace .wiki-search-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
 }
 
-/* Greyed by colour and a dashed edge, not opacity: the text keeps ≥4.5:1 (audit 9). */
-.wiki-cite-pill:disabled {
-  color: var(--subtle-foreground);
+.wiki-workspace .wiki-search-input {
+  flex: 1;
+  min-width: 210px;
+  padding: 8px 12px;
+  border-radius: var(--r);
+  border: 1px solid var(--line-strong);
+  background: var(--bg);
+  color: var(--fg);
+  font-size: 14px;
+}
+
+.wiki-workspace .wiki-search-input::placeholder {
+  color: var(--fg-3);
+}
+
+.wiki-workspace .wiki-search-input:focus-visible {
+  outline: 2px solid var(--fg);
+  outline-offset: 1px;
+}
+
+.wiki-workspace .wiki-query-chips {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--fg-3);
+}
+
+.wiki-workspace .wiki-query-chip {
+  padding: 3px 9px;
+  border-radius: 999px;
+  border: 1px solid var(--line-strong);
   background: transparent;
-  border-style: dashed;
+  color: var(--fg-2);
+  font-size: 12px;
+}
+
+.wiki-workspace .wiki-query-chip:hover,
+.wiki-workspace .wiki-query-chip.active {
+  background: var(--raised-2);
+  color: var(--fg);
+}
+
+.wiki-workspace .wiki-search-engine-note {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--line);
+  font-size: 12px;
+  color: var(--fg-3);
+}
+
+/* The results: two sections side by side; on a phone, a segmented control picks one. */
+
+.wiki-workspace .dual-track-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 12px;
+}
+
+.wiki-workspace .mobile-track-tabs {
+  display: none;
+  grid-template-columns: 1fr 1fr;
+  gap: 3px;
+  padding: 3px;
+  border-radius: var(--r-sm);
+  background: var(--bg);
+  border: 1px solid var(--line);
+}
+
+.wiki-workspace .mobile-track-tab {
+  min-height: 44px;
+  padding: 6px 10px;
+  border-radius: var(--r-xs);
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--fg-2);
+}
+
+.wiki-workspace .mobile-track-tab.active {
+  background: var(--raised-2);
+  color: var(--fg);
+  box-shadow: none;
+}
+
+.wiki-workspace .track-panel {
+  padding: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.wiki-workspace .track-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-bottom: 8px;
+  border-bottom: 1px solid var(--line);
+}
+
+.wiki-workspace .track-title {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--fg);
+}
+
+.wiki-workspace .track-result-btn {
+  width: 100%;
+  text-align: left;
+  padding: 10px 8px;
+  border-radius: var(--r-sm);
+  border: none;
+  border-bottom: 1px solid var(--line);
+  background: transparent;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.wiki-workspace .track-result-btn:last-child {
+  border-bottom: none;
+}
+
+.wiki-workspace .track-result-btn:hover,
+.wiki-workspace .track-result-btn.active {
+  background: var(--raised-2);
+}
+
+/* A record whose conversation is gone: the third grey, not opacity, so it keeps 4.5:1. */
+.wiki-workspace .wiki-record-gone {
+  cursor: default;
+}
+
+.wiki-workspace .wiki-record-gone .track-result-top,
+.wiki-workspace .wiki-record-gone .track-result-snippet {
+  color: var(--fg-3);
+}
+
+.wiki-workspace .wiki-record-gone:hover {
+  background: transparent;
+}
+
+.wiki-workspace .track-result-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--fg);
+}
+
+.wiki-workspace .track-result-top .mono,
+.wiki-workspace .track-result-top .sg-tag {
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+
+.wiki-workspace .track-result-top .mono {
+  font-size: 12px;
+  font-weight: 400;
+  color: var(--fg-3);
+}
+
+.wiki-workspace .track-result-snippet {
+  font-size: 13px;
+  line-height: 1.45;
+  color: var(--fg-2);
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+/* The page: its sections, entries, sources and change log. */
+
+.wiki-workspace .wiki-page-card {
+  padding: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+}
+
+.wiki-workspace .wiki-section {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.wiki-workspace .wiki-section-title {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--fg);
+  padding-bottom: 6px;
+  border-bottom: 1px solid var(--line);
+}
+
+.wiki-workspace .wiki-section-note {
+  margin: 0;
+  font-size: 12px;
+  color: var(--fg-3);
+}
+
+.wiki-workspace .wiki-item-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 10px 2px;
+  border-bottom: 1px solid var(--line);
+}
+
+.wiki-workspace .wiki-item-row:last-child {
+  border-bottom: none;
+  padding-bottom: 2px;
+}
+
+.wiki-workspace .wiki-item-id {
+  flex-shrink: 0;
+  font-family: var(--mono);
+  font-size: 12px;
+  padding: 2px 6px;
+  border-radius: var(--r-sm);
+  background: var(--raised-2);
+  border: 1px solid var(--line-strong);
+  color: var(--fg-2);
+  margin-top: 2px;
+}
+
+.wiki-workspace .wiki-item-body {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+
+.wiki-workspace .wiki-item-text {
+  font-size: 14px;
+  line-height: 1.65;
+  color: var(--fg);
+}
+
+.wiki-workspace .wiki-assistant-mark {
+  color: var(--fg-2);
+}
+
+.wiki-workspace .wiki-cites {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.wiki-workspace .wiki-cite-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 8px;
+  border-radius: var(--r-sm);
+  border: 1px solid var(--line-strong);
+  background: transparent;
+  font-family: var(--mono);
+  font-size: 12px;
+  color: var(--fg-2);
+}
+
+.wiki-workspace .wiki-cite-pill:hover {
+  background: var(--raised-2);
+  color: var(--fg);
+}
+
+/* A page that does not exist: the third grey and the plain line, not opacity, so the text keeps
+ * 4.5:1 (audit 9); DESIGN.md keeps dashed edges for 未定 only. */
+.wiki-workspace .wiki-cite-pill:disabled,
+.wiki-workspace .wiki-cite-pill:disabled:hover {
+  color: var(--fg-3);
+  background: transparent;
+  border-color: var(--line);
+  text-decoration: line-through;
   cursor: not-allowed;
 }
 
-.wiki-cite-pill:disabled:hover {
-  background: transparent;
-  color: var(--subtle-foreground);
+.wiki-workspace .wiki-changelog-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
 }
+
+.wiki-workspace .wiki-changelog-row {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 7px 2px;
+  border-bottom: 1px solid var(--line);
+  font-size: 13px;
+  color: var(--fg-2);
+}
+
+.wiki-workspace .wiki-changelog-row .mono {
+  font-size: 12px;
+  color: var(--fg-3);
+}
+
+.wiki-workspace .wiki-changelog-row:last-child {
+  border-bottom: none;
+}
+
+.wiki-workspace .wiki-ro-footer {
+  padding-top: 14px;
+  border-top: 1px solid var(--line);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  font-size: 13px;
+  color: var(--fg-2);
+}
+
+/* The source overlay's turn: the owner's and tars's words. */
 
 .wiki-turn-text {
   display: flex;
@@ -44,35 +479,38 @@
   margin-top: 12px;
 }
 
+.wiki-turn-side {
+  padding-top: 10px;
+  border-top: 1px solid var(--line);
+}
+
 .wiki-turn-side p {
   margin: 4px 0 0;
   font-size: 13px;
-  line-height: 1.6;
-  color: var(--foreground);
+  line-height: 1.65;
+  color: var(--fg);
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
 
-/* The pages, a list of their own beside the category radio group (ui_spec 5.7). */
-.wiki-page-list {
-  display: flex;
-  flex-direction: column;
-  gap: 3px;
+@media (max-width: 1023px) {
+  .wiki-workspace .dual-track-grid {
+    grid-template-columns: 1fr;
+  }
 }
 
-.wiki-sync-line {
-  font-size: 12px;
-  color: var(--muted-foreground);
-}
-
-/* Not synced for over 7 days. */
-.wiki-sync-stamp.stale {
-  color: var(--status-warn);
-}
-
-/* A phone's touch target (audit 7: 42.8 px). */
+/* A phone: one group of results at a time, and 44px touch targets (audit 7). */
 @media (max-width: 767px) {
-  .wiki-search-input {
+  .wiki-workspace .mobile-track-tabs {
+    display: grid;
+  }
+  .wiki-workspace .track-panel.mobile-track-hidden {
+    display: none;
+  }
+  .wiki-workspace .wiki-search-input,
+  .wiki-workspace .wiki-query-chip,
+  .wiki-workspace .wiki-cite-pill,
+  .wiki-cat-pills .wiki-cat-pill {
     min-height: 44px;
   }
 }

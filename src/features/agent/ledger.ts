@@ -3,7 +3,6 @@ import type { Provider } from "../../core/secrets.ts";
 import { utcDay, type Price, type ResolvedModel } from "./catalog.ts";
 import type { Limits, ProviderConfig } from "./config.ts";
 import { estimateTokens } from "./bytes.ts";
-import type { Conversation } from "./store.ts";
 import {
   totalInputTokens,
   type BudgetReason,
@@ -18,7 +17,6 @@ import {
 
 const MIN_OUTPUT = 1024;
 const SAFETY = 1.2;
-const TTL_MS: Record<CacheTtl, number> = { "5m": 5 * 60_000, "1h": 60 * 60_000 };
 
 export type UsageState = "reserved" | "final" | "estimated" | "voided";
 
@@ -183,8 +181,6 @@ export interface ReserveInput<X extends string = never> {
   readonly provider: ProviderConfig;
   readonly limits: Limits;
   readonly model: ResolvedModel;
-  readonly conv: Pick<Conversation, "id" | "lastRequestAt" | "lastPrefixKey"> | undefined;
-  readonly prefixKey: string;
   readonly estInput: number;
   readonly turnId: string | undefined;
   readonly turnKind: TurnKind | "sync";
@@ -209,22 +205,6 @@ export type Reservation<X extends string = never> =
   | { readonly ok: false; readonly reason: BudgetReason | "conv_too_long" | X };
 
 /**
- * The tokens the conversation's last measured chat request read from or wrote to the cache:
- * only those can be read next time. Below the provider's minimum cacheable length nothing is
- * cached, and the part after the last breakpoint never is.
- */
-function lastCachedTokens(db: Database, convId: string): number {
-  const row = db
-    .query(
-      `SELECT u.cache_read_tokens + u.cache_write_tokens AS n FROM usage u
-       JOIN turns t ON t.id = u.turn_id
-       WHERE u.conv_id = ? AND u.state = 'final' AND t.kind = 'chat' ORDER BY u.id DESC LIMIT 1`,
-    )
-    .get(convId) as { n: number } | null;
-  return row?.n ?? 0;
-}
-
-/**
  * Prices the next request before it is sent. Input still in a warm cache is priced at the read
  * rate; the rest at the dearer of input and cache write. The output limit shrinks to what the
  * tightest of the three budgets can pay, instead of refusing outright. A compaction turn is not
@@ -237,21 +217,8 @@ export function reserve<X extends string = never>(r: ReserveInput<X>): Reservati
   if (r.estInput > effectiveWindow(model, limits) * limits.context_stop_ratio)
     return { ok: false, reason: "conv_too_long" };
   const price = model.price;
-  const conv = r.conv;
-  const warm =
-    r.turnKind === "chat" &&
-    conv !== undefined &&
-    conv.lastPrefixKey === r.prefixKey &&
-    conv.lastRequestAt !== null &&
-    // A clock that went back leaves the age unknown: price it as fresh.
-    now.getTime() >= conv.lastRequestAt &&
-    now.getTime() - conv.lastRequestAt < TTL_MS[limits.cache_ttl];
-  const cached = warm ? Math.min(lastCachedTokens(r.db, conv.id), r.estInput) : 0;
-  const fresh = r.estInput - cached;
   const inputUsd =
-    (cached * price.cacheRead +
-      fresh * Math.max(price.input, cacheWritePrice(price, limits.cache_ttl))) /
-    1e6;
+    (r.estInput * Math.max(price.input, cacheWritePrice(price, limits.cache_ttl))) / 1e6;
   const other = r.other ?? { period: 0, today: 0 };
   const caps: (readonly [BudgetReason | X, number])[] = [
     [
@@ -393,7 +360,6 @@ export function recordEnd(
     usage: Usage;
     costUsd?: number;
     turnKind: TurnKind | "sync";
-    prefixKey: string;
   },
 ): void {
   const row = usageRow(db, e.usageId);
@@ -416,12 +382,11 @@ export function recordEnd(
         e.usageId,
       ],
     );
-    // The cache lifetime runs from when the request was sent, and `at` is set just before that.
     if (e.turnKind === "chat")
-      db.run(
-        "UPDATE conversations SET last_total_input_tokens = ?, last_request_at = ?, last_prefix_key = ? WHERE id = ?",
-        [totalInputTokens(u), row.at, e.prefixKey, row.conv_id],
-      );
+      db.run("UPDATE conversations SET last_total_input_tokens = ? WHERE id = ?", [
+        totalInputTokens(u),
+        row.conv_id,
+      ]);
   });
 }
 
@@ -508,11 +473,15 @@ function setEstimate(
 
 /** Reconcile: a reservation left by a dead process keeps its reserved amount as an estimate. */
 export function settleReserved(db: Database): string[] {
-  const turns = (
-    db.query("SELECT DISTINCT turn_id FROM usage WHERE state = 'reserved'").all() as {
-      turn_id: string;
-    }[]
-  ).map((r) => r.turn_id);
+  const turns =
+    // A transcription's reservation has no turn to sync; the UPDATE below still settles it.
+    (
+      db
+        .query(
+          "SELECT DISTINCT turn_id FROM usage WHERE state = 'reserved' AND turn_id IS NOT NULL",
+        )
+        .all() as { turn_id: string }[]
+    ).map((r) => r.turn_id);
   db.run("UPDATE usage SET state = 'estimated', cost_source = 'estimate' WHERE state = 'reserved'");
   for (const t of turns) syncTurnCost(db, t);
   return turns;
@@ -553,6 +522,92 @@ export function limitReached(
   if (spentToday(db, s.provider, s.now) + other.today >= s.cfg.daily_cap_usd) return "daily_cap";
   if (turnSpent(db, s.turnId) >= s.limits.turn_cap_usd) return "turn_cap";
   return null;
+}
+
+/**
+ * A transcription (serve/voice.ts) is billed per request, with no turn and no token price known
+ * beforehand: it is held to the provider's two caps with an amount reserved up front, then
+ * settled with the provider's own figure. The check and the reserved row commit in one
+ * immediate transaction, so two pages at once cannot both pass on the same room.
+ */
+export function reserveVoice(
+  db: Database,
+  v: {
+    provider: Provider;
+    cfg: ProviderConfig;
+    now: Date;
+    reserveUsd: number;
+    other: OtherSpend;
+    /** "" for a page on a new conversation: no conversation exists yet. */
+    convId: string;
+    model: string;
+    durationMs: number;
+  },
+): { ok: true; usageId: number } | { ok: false; reason: "budget_stopped" | "daily_cap" } {
+  return db
+    .transaction(() => {
+      const period = spent(db, v.provider, v.cfg, v.now) + v.other.period;
+      if (period + v.reserveUsd > v.cfg.quota_usd * v.cfg.stop_ratio)
+        return { ok: false as const, reason: "budget_stopped" as const };
+      if (spentToday(db, v.provider, v.now) + v.other.today + v.reserveUsd > v.cfg.daily_cap_usd)
+        return { ok: false as const, reason: "daily_cap" as const };
+      const row = db
+        .query(
+          `INSERT INTO usage (turn_id, conv_id, step, attempt, provider, model, state, reserved_usd,
+             max_tokens, cost_usd, cost_source, price, at, day, month)
+           VALUES (NULL, ?, 0, 1, ?, ?, 'reserved', ?, 0, ?, 'reserved', ?, ?, ?, ?) RETURNING id`,
+        )
+        .get(
+          v.convId,
+          v.provider,
+          v.model,
+          v.reserveUsd,
+          v.reserveUsd,
+          JSON.stringify({ kind: "voice", durationMs: v.durationMs }),
+          v.now.getTime(),
+          utcDay(v.now),
+          month(v.now),
+        ) as { id: number };
+      return { ok: true as const, usageId: row.id };
+    })
+    .immediate();
+}
+
+/**
+ * The transcription's end. The provider's cost is the figure; without one the reservation stays
+ * as an estimate, as for a chat request that reported no usage. voided: refused with a status
+ * before it ran, so nothing was charged.
+ */
+export function settleVoice(
+  db: Database,
+  usageId: number,
+  end:
+    | {
+        readonly kind: "final";
+        readonly costUsd?: number;
+        readonly input?: number;
+        readonly output?: number;
+      }
+    | { readonly kind: "estimated" }
+    | { readonly kind: "voided" },
+): number {
+  if (end.kind === "voided")
+    db.run("UPDATE usage SET state = 'voided', cost_usd = 0, cost_source = 'none' WHERE id = ?", [
+      usageId,
+    ]);
+  else if (end.kind === "estimated" || end.costUsd === undefined)
+    db.run(
+      `UPDATE usage SET state = 'estimated', cost_usd = reserved_usd, cost_source = 'estimate'
+       WHERE id = ?`,
+      [usageId],
+    );
+  else
+    db.run(
+      `UPDATE usage SET state = 'final', cost_usd = ?, cost_source = 'provider',
+         uncached_input_tokens = ?, output_tokens = ? WHERE id = ?`,
+      [end.costUsd, end.input ?? 0, end.output ?? 0, usageId],
+    );
+  return usageCost(db, usageId);
 }
 
 export interface BudgetStatus {

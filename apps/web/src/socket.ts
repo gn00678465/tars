@@ -1,5 +1,6 @@
 import {
   parseServer,
+  PENDING_IDS,
   PROTOCOL_VERSION,
   type ClientKind,
   type NackReason,
@@ -40,14 +41,14 @@ export interface SocketDeps {
 }
 
 /**
- * turn.submit's options: a new conversation's model and the conversation it continues, and the
- * effort level from this turn on.
+ * turn.submit's options: a new conversation's model, the reply it forks (Pi entry), its full
+ * access, and the effort level from this turn on.
  */
 export interface Start {
   readonly model?: { readonly provider: string; readonly id: string };
-  readonly from?: string;
-  readonly keepLast?: number;
+  readonly fork?: { readonly conv: string; readonly entry?: number };
   readonly effort?: string;
+  readonly fullAccess?: true;
 }
 
 interface Submit {
@@ -69,6 +70,11 @@ interface Submit {
  */
 export class Socket {
   listener: (e: Event) => void = () => undefined;
+  /**
+   * The cards and questions the page shows waiting, in the order they came: each hello asks the
+   * local end how they ended (contract 7).
+   */
+  pending: () => readonly string[] = () => [];
   private ws: WebSocketLike | undefined;
   private open = false;
   private attempt = 0;
@@ -77,6 +83,9 @@ export class Socket {
   private ping: unknown;
   private pong: unknown;
   private helloId: string | undefined;
+  /** The waiting ids past hello.pending's room, asked by pending.check one batch at a time. */
+  private rest: string[] = [];
+  private checkId: string | undefined;
   /**
    * A connection that had opened closed without a 4xxx: failed connects since then ask why.
    * Undefined when not asking.
@@ -88,6 +97,16 @@ export class Socket {
 
   start(): void {
     this.stopped = false;
+    this.connect();
+  }
+
+  /** 重新連線 on the offline banner: a reconnect now, not after the backoff's wait. */
+  reconnect(): void {
+    if (this.stopped || this.open) return;
+    this.d.clearTimeout(this.retry);
+    const ws = this.ws;
+    this.ws = undefined;
+    ws?.close(1000);
     this.connect();
   }
 
@@ -219,7 +238,12 @@ export class Socket {
     ws.onopen = () => {
       if (this.ws !== ws) return;
       opened = true;
-      this.helloId = this.send("hello");
+      // The first ones to come: the oldest are the likeliest to have ended while away (M5-D6).
+      const all = this.pending();
+      const pending = all.slice(0, PENDING_IDS);
+      this.rest = all.slice(PENDING_IDS);
+      this.checkId = undefined;
+      this.helloId = this.send("hello", pending.length === 0 ? {} : { pending });
       this.beat(ws);
     };
     ws.onmessage = (e) => {
@@ -250,6 +274,12 @@ export class Socket {
         m.p.reason === "version"
       )
         return this.state("version", { need: m.p.need ?? "client" });
+      // A local end older than pending.check refuses it: only sent once status says access.
+      if (m.kind === "status" && m.p.access === true && this.checkId === undefined) this.check();
+      if (m.re !== undefined && m.re === this.checkId) {
+        if (m.kind === "ack") this.check();
+        else if (m.kind === "nack") this.rest = [];
+      }
       if (m.kind === "ack") this.answered(m.re, true, undefined, m.p.turn, m.conv);
       if (m.kind === "turn" && m.p.requestId === this.submit_?.requestId) this.settle(true);
       if (m.kind === "nack") this.answered(m.re, false, m.p.reason);
@@ -260,6 +290,12 @@ export class Socket {
       this.ws = undefined;
       this.closed(e.code, opened);
     };
+  }
+
+  /** The next batch of the rest, after the last one's ack. */
+  private check(): void {
+    const ids = this.rest.splice(0, PENDING_IDS);
+    this.checkId = ids.length === 0 ? undefined : this.send("pending.check", { ids });
   }
 
   private beat(ws: WebSocketLike): void {

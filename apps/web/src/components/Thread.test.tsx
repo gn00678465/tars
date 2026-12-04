@@ -1,9 +1,16 @@
 // @vitest-environment jsdom
-import { skillInvocationText, type WireItem } from "@tars/protocol";
+import {
+  skillInvocationText,
+  type WireApproval,
+  type WireItem,
+  type WireQuestion,
+  type WireStatus,
+} from "@tars/protocol";
 import { act } from "react";
-import { afterEach, expect, test } from "vite-plus/test";
+import { afterEach, expect, test, vi } from "vite-plus/test";
 import { render } from "../render.ts";
-import { initial, type State } from "../state.ts";
+import { type Card, initial, type QuestionCard, type State } from "../state.ts";
+import { effortName } from "./RunSetup.tsx";
 import { Thread as Rows } from "./Thread.tsx";
 import { inScroller, noticeTone } from "../testing.ts";
 
@@ -12,61 +19,97 @@ const Thread = (props: Parameters<typeof Rows>[0]) => inScroller(<Rows {...props
 
 afterEach(() => {
   document.body.innerHTML = "";
+  vi.useRealTimers();
+  vi.unstubAllGlobals();
 });
 
 const T = "turn-00000001";
+/** 2026-12-04 06:05 UTC: 14:05 in Taipei. */
+const AT = Date.UTC(2026, 11, 4, 6, 5);
+const STATUS = (timeZone?: string) =>
+  ({
+    now: AT,
+    providers: [],
+    ...(timeZone === undefined ? {} : { timeZone }),
+  }) as unknown as WireStatus;
+
+const base = (over: Partial<State>): State => ({
+  ...initial,
+  connection: "open",
+  conv: "conv-1",
+  status: STATUS("UTC"),
+  ...over,
+});
+
+const user = (seq: number, text = "幫我整理", turn = T): WireItem => ({
+  seq,
+  turn,
+  kind: "user",
+  text,
+  truncated: false,
+});
+const reply = (seq: number, extra: Record<string, unknown> = {}, turn = T): WireItem =>
+  ({
+    seq,
+    turn,
+    kind: "assistant",
+    text: "已整理。",
+    truncated: false,
+    state: "complete",
+    ...extra,
+  }) as WireItem;
+const call = (
+  seq: number,
+  callId: string,
+  name = "tars",
+  input = '{"argv":["memory","remember","x"]}',
+) =>
+  ({ seq, turn: T, kind: "tool_call", callId, name, input, truncated: false, at: AT }) as WireItem;
+const result = (seq: number, callId: string, status: string, extra: Record<string, unknown> = {}) =>
+  ({
+    seq,
+    turn: T,
+    kind: "tool_result",
+    callId,
+    status,
+    text: "結果",
+    truncated: false,
+    ...extra,
+  }) as WireItem;
 
 /** One tool call per status the local end ends a call with (ToolCallEndState), plus one running. */
 function steps(statuses: readonly (string | undefined)[]): State {
   const items: WireItem[] = statuses.flatMap((status, i) => {
     const callId = `call-0000000${i}`;
-    const call: WireItem = {
-      seq: i * 2 + 1,
-      turn: T,
-      kind: "tool_call",
-      callId,
-      name: "tars",
-      input: '{"argv":["memory","remember","x"]}',
-      truncated: false,
-    };
-    return status === undefined
-      ? [call]
-      : [
-          call,
-          {
-            seq: i * 2 + 2,
-            turn: T,
-            kind: "tool_result",
-            callId,
-            status,
-            text: "結果",
-            truncated: false,
-          },
-        ];
+    const c = call(i * 2 + 1, callId);
+    return status === undefined ? [c] : [c, result(i * 2 + 2, callId, status)];
   });
-  return { ...initial, connection: "open", conv: "conv-1", items };
+  return base({ items });
 }
 
-/** A tool step's line: who, its result in words, the words' tone, Trace's status, its icon. */
+const click = (el: Element | null | undefined) =>
+  act(async () => (el as HTMLButtonElement).click());
+
+/** Opens the turn's timeline from its process line. */
+const openSteps = (root: HTMLElement) => click(root.querySelector("button.proc.summary"));
+
+/** A tool step's line: who, its result in words, the words' tone, its leading icon. */
 const stepLine = (e: Element) => {
-  const result = e.querySelector(".tool-step-result");
-  const icon = e.querySelector(".tool-step-icon");
+  const r = e.querySelector(".tool-step-result");
   return [
     e.querySelector(".tool-step-name")?.textContent,
-    result?.textContent,
-    [...(result?.classList ?? [])].filter((c) => c !== "tool-step-result").join(" "),
-    e.querySelector("[data-slot=trace-line]")?.getAttribute("data-status") ?? null,
-    icon?.querySelector(".tars-sprite")?.className ??
-      icon
-        ?.querySelector("svg")
-        ?.getAttribute("class")
-        ?.match(/lucide-[a-z-]+/)?.[0],
+    r?.textContent,
+    [...(r?.classList ?? [])].filter((c) => c !== "tool-step-result" && c !== "sr-only").join(" "),
+    e
+      .querySelector(".tool-step-summary svg")
+      ?.getAttribute("class")
+      ?.match(/lucide-[a-z-]+/)?.[0],
   ];
 };
 
-// P3b: Trace's error status and the error tone are 失敗's alone (denied and expired were the
-// error tag before: neither failed). Each result has its words and an icon of its own.
-test("each end state of a tool call: its words, its own icon, error for 失敗 alone; a refused call reads 已擋下", async () => {
+// P3b, C6: 失敗 alone has the error tone; a call the local end stopped is 結果不明 (warn), never
+// 中斷. Each result is said in words, a done one too (behind its check).
+test("T121 (a): each end state of a tool call in words; an interrupted call is 結果不明 (warn); a refused call reads 已擋下", async () => {
   const ends = [
     "done",
     "failed",
@@ -77,104 +120,130 @@ test("each end state of a tool call: its words, its own icon, error for 失敗 a
     "refused",
     "interrupted",
   ];
-  const { root } = await render(<Thread state={steps([...ends, undefined])} after={() => null} />);
-  const lines = [...root.querySelectorAll(".tool-step")].map(stepLine);
+  const { root } = await render(<Thread state={steps([...ends, undefined])} />);
+  expect(root.querySelector(".steps")).toBeNull();
+  await openSteps(root);
+  const lines = [...root.querySelectorAll(".steps .tool-step")].map(stepLine);
   expect(lines).toEqual([
-    ["tars", "完成", "ok", null, "lucide-check"],
-    ["tars", "失敗", "error", "error", "lucide-circle-x"],
-    ["tars", "已拒絕", "", null, "lucide-ban"],
-    ["tars", "已過期", "", null, "lucide-timer-off"],
-    ["tars", "已取消", "", null, "lucide-circle-minus"],
-    ["tars", "已略過", "", null, "lucide-skip-forward"],
-    ["已擋下", "沒有執行", "warn", null, "lucide-shield-exclamation-point"],
-    ["tars", "中斷（結果不明）", "warn", null, "lucide-circle-question-mark"],
-    ["tars", "執行中", "", "running", "tars-sprite wheel sm"],
+    ["已執行 tars 指令", "完成", "ok", "lucide-square-terminal"],
+    ["執行 tars 指令", "失敗", "error", "lucide-square-terminal"],
+    ["執行 tars 指令", "已拒絕", "", "lucide-square-terminal"],
+    ["執行 tars 指令", "已過期", "", "lucide-square-terminal"],
+    ["執行 tars 指令", "已取消", "", "lucide-square-terminal"],
+    ["執行 tars 指令", "已略過", "", "lucide-square-terminal"],
+    ["已擋下", "沒有執行", "warn", "lucide-square-terminal"],
+    ["執行 tars 指令", "結果不明", "warn", "lucide-square-terminal"],
+    ["正在執行 tars 指令", "執行中", "", "lucide-loader-circle"],
   ]);
-  expect(new Set(lines.map((l) => l[4])).size).toBe(lines.length);
-  expect(root.querySelectorAll('[data-status="error"]')).toHaveLength(1);
+  expect(root.textContent).not.toContain("中斷");
 });
 
 test("a status this page does not know is shown as sent, not dropped", async () => {
-  const { root } = await render(<Thread state={steps(["later_status"])} after={() => null} />);
+  const { root } = await render(<Thread state={steps(["later_status"])} />);
+  await openSteps(root);
   expect(root.querySelector(".tool-step .tool-step-result")?.textContent).toBe("later_status");
 });
 
-test("a carried conversation opens with where it came from and that model's label", async () => {
-  const carried = (from: string): State => ({
-    ...initial,
-    connection: "open",
-    conv: "conv-2",
-    items: [{ seq: 1, turn: T, kind: "carried", from }],
+test("the process line counts the calls by tool, in the order they came, with ok once the turn is done", async () => {
+  const items = [
+    user(1),
+    call(2, "c1", "skill_load", '{"name":"web-md"}'),
+    call(3, "c2", "file_read", '{"path":"a.md"}'),
+    call(4, "c3", "skill_load", '{"name":"other"}'),
+    call(5, "c4", "file_read", '{"path":"b.md"}'),
+    call(6, "c5", "file_read", '{"path":"c.md"}'),
+    reply(7),
+  ];
+  const turnTimes = { [T]: { startedAt: AT, endedAt: AT + 42_000, state: "completed" } };
+  const { root } = await render(<Thread state={base({ items, turnTimes })} />);
+  const proc = root.querySelector("button.proc.summary") as HTMLElement;
+  expect(proc.querySelector(".what")?.textContent).toBe("載入 skill 2 次、讀檔 3 次");
+  expect(proc.querySelector(".t-ok")?.getAttribute("class")).toContain("lucide-check");
+  // The turn row and the process line open the same timeline.
+  const row = root.querySelector("button.turn") as HTMLElement;
+  expect([row.getAttribute("aria-expanded"), proc.getAttribute("aria-expanded")]).toEqual([
+    "false",
+    "false",
+  ]);
+  await click(row);
+  expect([row.getAttribute("aria-expanded"), proc.getAttribute("aria-expanded")]).toEqual([
+    "true",
+    "true",
+  ]);
+  expect(row.getAttribute("aria-controls")).toBe(root.querySelector(".steps")?.id);
+  expect([...root.querySelectorAll(".steps .tool-step-target")].map((e) => e.textContent)).toEqual([
+    "web-md",
+    "a.md",
+    "other",
+    "b.md",
+    "c.md",
+  ]);
+  await click(proc);
+  expect(root.querySelector(".steps")).toBeNull();
+});
+
+const usage = (extra: Record<string, unknown>): State =>
+  base({
+    items: [
+      {
+        seq: 1,
+        turn: T,
+        kind: "usage",
+        inputTokens: 19_340,
+        outputTokens: 216,
+        costUsd: 0.0104,
+        costSource: "table",
+        ...extra,
+      } as WireItem,
+    ],
   });
-  const origin = (id: string) =>
-    id === "conv-00000001" ? { title: "整理巡檢", model: "Claude Sonnet 4.6" } : undefined;
-  const known = await render(
-    <Thread state={carried("conv-00000001")} origin={origin} after={() => null} />,
-  );
-  const banner = known.root.querySelector(".fork-banner") as HTMLElement;
-  expect([...banner.children].map((e) => e.textContent)).toEqual([
-    "接續自「整理巡檢」（只帶入渲染後文字，不含工具執行紀錄）",
-    "原模型 Claude Sonnet 4.6",
-  ]);
-  known.unmount();
-  // One past the list: named by its id, no model.
-  const far = await render(
-    <Thread state={carried("conv-0000abcdef99")} origin={origin} after={() => null} />,
-  );
-  expect(far.root.querySelector(".fork-banner")?.textContent).toBe(
-    "接續自對話 abcdef99（只帶入渲染後文字，不含工具執行紀錄）",
-  );
-  far.unmount();
-});
 
-const usage = (extra: Record<string, unknown>): State => ({
-  ...initial,
-  connection: "open",
-  conv: "conv-1",
-  items: [
-    {
-      seq: 1,
-      turn: T,
-      kind: "usage",
-      inputTokens: 19_340,
-      outputTokens: 216,
-      costUsd: 0.0104,
-      costSource: "table",
-      ...extra,
-    } as WireItem,
-  ],
-});
+const usageOpen = async (state: State) => {
+  const { root } = await render(<Thread state={state} />);
+  const line = root.querySelector("button.usage") as HTMLElement;
+  const text = line.querySelector(".num")?.textContent;
+  await click(line);
+  return {
+    text,
+    spans: [...root.querySelectorAll(".msg-usage-line span")].map((e) => e.textContent),
+  };
+};
 
-const spans = (root: HTMLElement) =>
-  [...root.querySelectorAll(".msg-usage-line span")].map((e) => e.textContent);
-
-test("A1: the usage line as the prototype; cache reads are taken out of 輸入 and shown even at 0", async () => {
-  const full = await render(
-    <Thread
-      state={usage({ cacheReadTokens: 18_920, thinkingTokens: 92, effort: "medium" })}
-      after={() => null}
-    />,
-  );
-  expect(spans(full.root)).toEqual([
-    "輸入 420",
-    "快取讀 18,920",
-    "輸出 216（含思考 92）",
-    "推理：中",
-    "0.010 USD 估",
-  ]);
+test("A1, mobile-01: the usage line in short; opened, cache reads are taken out of 輸入 and shown even at 0", async () => {
+  expect(
+    await usageOpen(usage({ cacheReadTokens: 18_920, thinkingTokens: 92, effort: "medium" })),
+  ).toEqual({
+    text: "in 19.3k · out 216 · $0.010 估",
+    spans: [
+      "輸入 420",
+      "快取讀 18,920",
+      "輸出 216（含思考 92）",
+      `推理：${effortName("medium")}`,
+      "0.010 USD 估",
+    ],
+  });
   document.body.innerHTML = "";
-  const none = await render(
-    <Thread state={usage({ cacheReadTokens: 0, costSource: "provider" })} after={() => null} />,
-  );
-  expect(spans(none.root)).toEqual(["輸入 19,340", "快取讀 0", "輸出 216", "0.010 USD"]);
+  expect(
+    await usageOpen(
+      usage({
+        inputTokens: 3_200,
+        outputTokens: 410,
+        costUsd: 0.004,
+        cacheReadTokens: 0,
+        costSource: "provider",
+      }),
+    ),
+  ).toEqual({
+    text: "in 3.2k · out 410 · $0.004",
+    spans: ["輸入 3,200", "快取讀 0", "輸出 410", "0.004 USD"],
+  });
 });
 
 test("A1: a local end older than the fields: no 快取讀, no thinking, no effort, never a made-up 0", async () => {
-  const { root } = await render(<Thread state={usage({})} after={() => null} />);
-  expect(spans(root)).toEqual(["輸入 19,340", "輸出 216", "0.010 USD 估"]);
+  expect((await usageOpen(usage({}))).spans).toEqual(["輸入 19,340", "輸出 216", "0.010 USD 估"]);
 });
 
-const result = (extra: Record<string, unknown>): State => {
+const withResult = (extra: Record<string, unknown>): State => {
   const s = steps(["done"]);
   return {
     ...s,
@@ -184,19 +253,19 @@ const result = (extra: Record<string, unknown>): State => {
   };
 };
 
-test("A2: the time in seconds replaces 結束碼 in the summary; the code moves into the output", async () => {
-  const { root } = await render(<Thread state={result({ durationMs: 840 })} after={() => null} />);
-  const right = root.querySelector(".tool-step-right")?.textContent;
-  expect(right).toContain("0.84 s");
-  expect(right).not.toContain("結束碼");
-  (root.querySelector(".tool-step-summary") as HTMLButtonElement).click();
-  await new Promise((r) => setTimeout(r, 0));
+test("A2: the time in seconds replaces 結束碼 in the step; the code moves into the output", async () => {
+  const { root } = await render(<Thread state={withResult({ durationMs: 840 })} />);
+  await openSteps(root);
+  const time = root.querySelector(".tool-step-time")?.textContent;
+  expect(time).toBe("0.84 s");
+  await click(root.querySelector(".tool-step-summary"));
   expect(root.querySelector(".tool-step-body")?.textContent).toContain("· 結束碼 0");
 });
 
-test("A2: without a time (an older local end) the summary keeps 結束碼", async () => {
-  const { root } = await render(<Thread state={result({})} after={() => null} />);
-  expect(root.querySelector(".tool-step-right")?.textContent).toContain("結束碼 0");
+test("A2: without a time (an older local end) the step keeps 結束碼", async () => {
+  const { root } = await render(<Thread state={withResult({})} />);
+  await openSteps(root);
+  expect(root.querySelector(".tool-step-time")?.textContent).toBe("結束碼 0");
 });
 
 test("B3: a refused call says why when the local end does; 沒有執行 when it does not", async () => {
@@ -209,7 +278,8 @@ test("B3: a refused call says why when the local end does; 沒有執行 when it 
         i.kind === "tool_result" && refusal !== undefined ? ({ ...i, refusal } as WireItem) : i,
       ),
     };
-    const { root } = await render(<Thread state={state} after={() => null} />);
+    const { root } = await render(<Thread state={state} />);
+    await openSteps(root);
     return root.querySelector(".tool-step .tool-step-result")?.textContent;
   };
   expect(await tags("not_offered")).toBe("這個入口不提供");
@@ -218,99 +288,276 @@ test("B3: a refused call says why when the local end does; 沒有執行 when it 
   expect(await tags(undefined)).toBe("沒有執行");
 });
 
-const turnState = (turn: State["turn"], items: WireItem[] = []): State => ({
-  ...initial,
-  connection: "open",
-  conv: "conv-1",
-  items,
-  ...(turn === undefined ? {} : { turn }),
-});
+const turnState = (turn: State["turn"], items: WireItem[] = [], over: Partial<State> = {}): State =>
+  base({ items, ...(turn === undefined ? {} : { turn }), ...over });
 
-test("D1: a started turn's line names its phase, and is gone once the turn ends", async () => {
+test("D1: a started turn with nothing to count says its phase in the process line, spoken as it changes", async () => {
   const line = async (turn: State["turn"]) => {
     document.body.innerHTML = "";
-    const { root } = await render(<Thread state={turnState(turn)} after={() => null} />);
-    return root.querySelector(".turn-status")?.textContent ?? null;
+    const { root } = await render(<Thread state={turnState(turn, [user(1)])} />);
+    const what = root.querySelector(".proc.summary .what");
+    return [what?.textContent ?? null, what?.getAttribute("aria-live") ?? null];
   };
-  expect(await line({ state: "started", turn: T, phase: "thinking" })).toBe("思考中…");
-  expect(await line({ state: "started", turn: T, phase: "replying" })).toBe("回覆中");
-  expect(await line({ state: "started", turn: T, phase: "running_script" })).toBe("執行腳本");
-  expect(await line({ state: "started", turn: T, phase: "waiting_approval" })).toBe("等待核准");
+  expect(await line({ state: "started", turn: T, phase: "thinking" })).toEqual([
+    "正在處理：思考中…",
+    "polite",
+  ]);
+  expect(await line({ state: "started", turn: T, phase: "running_script" })).toEqual([
+    "正在處理：執行腳本",
+    "polite",
+  ]);
   // An older local end sends no phase.
-  expect(await line({ state: "started", turn: T })).toBe("回覆中…");
-  expect(await line({ state: "completed", turn: T })).toBeNull();
-  expect(await line({ state: "aborted", turn: T })).toBeNull();
+  expect(await line({ state: "started", turn: T })).toEqual(["正在處理：回覆中…", "polite"]);
+  expect(await line({ state: "completed", turn: T })).toEqual([null, null]);
 });
 
-// The no-inline-style check covers only these two Thread views, not the whole App.
-test("the sprites: the wheel while thinking, idle while waiting for an approval and on the empty page; no view has a style", async () => {
-  const thinking = await render(
+test("mobile-02: a running turn's timeline has its steps, the loader on the one running, and where it thought", async () => {
+  const items = [
+    user(1),
+    call(2, "c1", "mcp_call", '{"server":"search","tool":"web"}'),
+    result(3, "c1", "done"),
+    call(4, "c2", "mcp_call", '{"server":"calendar","tool":"list_events"}'),
+  ];
+  const state = turnState({ state: "started", turn: T, phase: "running_script" }, items, {
+    turnTimes: { [T]: { startedAt: AT, state: "started" } },
+    thoughts: [
+      { turn: T, after: -1 },
+      { turn: T, after: 3 },
+      { turn: "turn-other", after: 3 },
+    ],
+  });
+  const { root } = await render(<Thread state={state} localNow={() => AT + 12_000} />);
+  expect(root.querySelector(".proc.summary .what")?.textContent).toBe("正在處理：呼叫 MCP 2 次");
+  await openSteps(root);
+  const rows = [...root.querySelectorAll(".steps > *")].map((e) =>
+    e.classList.contains("thought")
+      ? `思考:${e.tagName}`
+      : `${e.querySelector(".tool-step-name")?.textContent} ${e.querySelector(".tool-step-target")?.textContent}:${
+          e
+            .querySelector(".tool-step-summary svg")
+            ?.getAttribute("class")
+            ?.match(/lucide-[a-z-]+/)?.[0]
+        }`,
+  );
+  // A thought is a line, not a button: nothing to open.
+  expect(rows).toEqual([
+    "思考:DIV",
+    "已呼叫 MCP search/web:lucide-globe",
+    "思考:DIV",
+    "正在呼叫 MCP calendar/list_events:lucide-loader-circle",
+  ]);
+  expect(root.querySelector(".thought svg")?.getAttribute("class")).toContain("lucide-lightbulb");
+});
+
+test("a page with nothing running shows no thought: they are not kept, and a reload has none", async () => {
+  const state = turnState(
+    { state: "completed", turn: T },
+    [user(1), call(2, "c1"), result(3, "c1", "done")],
+    {
+      thoughts: [{ turn: T, after: -1 }],
+    },
+  );
+  const { root } = await render(<Thread state={state} />);
+  await openSteps(root);
+  expect(root.querySelector(".thought")).toBeNull();
+});
+
+const turnText = (root: HTMLElement) => root.querySelector(".turn .turn-text")?.textContent;
+
+test("T115: the turn row: 已完成 · 42s, 處理中 counting each second on the local end's clock, 中斷 only for a restart", async () => {
+  const items = [user(1), reply(2)];
+  const done = await render(
     <Thread
-      state={turnState({ state: "started", turn: T, phase: "thinking" })}
-      after={() => null}
+      state={base({
+        items,
+        turnTimes: { [T]: { startedAt: AT, endedAt: AT + 42_000, state: "completed" } },
+      })}
     />,
   );
-  const sprite = thinking.root.querySelector(".turn-status .tars-sprite");
-  expect(sprite?.className).toBe("tars-sprite wheel");
-  expect(sprite?.getAttribute("aria-hidden")).toBe("true");
-  expect(thinking.root.querySelector("[style], style")).toBeNull();
-  thinking.unmount();
-  // Every working phase is TARS rolling, none the old three bars (the owner: 回覆中 showed them).
-  for (const phase of ["replying", "running_script", undefined] as const) {
-    const working = await render(
+  expect(turnText(done.root)).toBe("已完成 · 42s");
+  expect(done.root.querySelector(".turn .mark")?.textContent).toBe("T");
+  done.unmount();
+
+  vi.useFakeTimers({ toFake: ["setInterval", "clearInterval", "Date"] });
+  vi.setSystemTime(AT + 12_000);
+  // The local end's clock is 5 s ahead of the phone's: the row counts on its clock.
+  const skew = 5_000;
+  const running = await render(
+    <Thread
+      state={turnState({ state: "started", turn: T }, [user(1)], {
+        turnTimes: { [T]: { startedAt: AT + skew, state: "started" } },
+      })}
+      localNow={() => Date.now() + skew}
+    />,
+  );
+  expect(turnText(running.root)).toBe("處理中 · 12s");
+  expect(running.root.querySelector(".turn svg")?.getAttribute("class")).toContain(
+    "lucide-loader-circle",
+  );
+  await act(async () => void vi.advanceTimersByTime(1_000));
+  expect(turnText(running.root)).toBe("處理中 · 13s");
+  running.unmount();
+  vi.useRealTimers();
+
+  const ended = async (state: string, error?: string) => {
+    document.body.innerHTML = "";
+    const errorItem =
+      error === undefined ? [] : [{ seq: 3, turn: T, kind: "error", code: error } as WireItem];
+    const { root } = await render(
       <Thread
-        state={turnState({ state: "started", turn: T, ...(phase === undefined ? {} : { phase }) })}
-        after={() => null}
+        state={base({
+          items: [user(1), ...errorItem],
+          turnTimes: { [T]: { startedAt: AT, endedAt: AT + 14_000, state } },
+        })}
       />,
     );
-    expect(working.root.querySelector(".turn-status .tars-sprite")?.className).toBe(
-      "tars-sprite wheel",
-    );
-    expect(working.root.querySelector(".status-glyph")).toBeNull();
-    working.unmount();
-  }
-  const waiting = await render(
+    return turnText(root);
+  };
+  expect(await ended("interrupted")).toBe("中斷 · 14s");
+  expect(await ended("aborted")).toBe("已中止 · 14s");
+  expect(await ended("failed", "turn_failed")).toBe("失敗 · 14s");
+  // An older local end without the turn's times: its error item's restart says 中斷, no length.
+  document.body.innerHTML = "";
+  const old = await render(
     <Thread
-      state={turnState({ state: "started", turn: T, phase: "waiting_approval" })}
-      after={() => null}
+      state={base({
+        items: [user(1), { seq: 2, turn: T, kind: "error", code: "interrupted" } as WireItem],
+      })}
     />,
   );
-  const waitSprite = waiting.root.querySelector(".turn-status .tars-sprite");
-  expect(waitSprite?.className).toBe("tars-sprite idle");
-  expect(waitSprite?.getAttribute("aria-hidden")).toBe("true");
-  expect(waiting.root.querySelector(".turn-status")?.textContent).toContain("等待核准");
-  expect(waiting.root.querySelector("[style], style")).toBeNull();
-  waiting.unmount();
-  const empty = await render(
-    <Thread state={{ ...initial, connection: "open" }} after={() => null} />,
+  expect(turnText(old.root)).toBe("中斷");
+});
+
+test("T115: a turn's length past a minute and past an hour", async () => {
+  const row = async (ms: number) => {
+    document.body.innerHTML = "";
+    const { root } = await render(
+      <Thread
+        state={base({
+          items: [user(1), reply(2)],
+          turnTimes: { [T]: { startedAt: AT, endedAt: AT + ms, state: "completed" } },
+        })}
+      />,
+    );
+    return turnText(root);
+  };
+  expect(await row(185_000)).toBe("已完成 · 3m 05s");
+  expect(await row(3_720_000)).toBe("已完成 · 1h 02m");
+});
+
+test("T115: the reply's actions: copy, fork, HH:MM in the local end's time zone; no ※", async () => {
+  const items = [user(1), reply(2, { at: AT, entry: 7 })];
+  const acts = async (timeZone: string) => {
+    document.body.innerHTML = "";
+    const { root } = await render(
+      <Thread state={base({ items, status: STATUS(timeZone) })} onFork={() => undefined} />,
+    );
+    return root;
+  };
+  const taipei = await acts("Asia/Taipei");
+  expect(
+    [...taipei.querySelectorAll(".acts > *")].map(
+      (e) => e.getAttribute("aria-label") ?? e.textContent,
+    ),
+  ).toEqual(["複製回覆", "從此處分叉", "14:05"]);
+  expect(taipei.textContent).not.toContain("※");
+  expect((await acts("UTC")).querySelector(".acts .t")?.textContent).toBe("06:05");
+  // No time from the local end: none drawn.
+  document.body.innerHTML = "";
+  const none = await render(<Thread state={base({ items: [user(1), reply(2)] })} />);
+  expect(none.root.querySelector(".acts .t")).toBeNull();
+});
+
+test("複製回覆 copies the reply's text as written", async () => {
+  const written: string[] = [];
+  vi.stubGlobal("navigator", {
+    clipboard: { writeText: async (t: string) => void written.push(t) },
+  });
+  const { root } = await render(
+    <Thread state={base({ items: [user(1), reply(2, { text: "**粗**" })] })} />,
   );
-  expect(empty.root.querySelector(".empty-state .tars-sprite")?.className).toBe("tars-sprite idle");
-  expect(empty.root.querySelector("[style], style")).toBeNull();
-  empty.unmount();
+  await click(root.querySelector('[aria-label="複製回覆"]'));
+  expect(written).toEqual(["**粗**"]);
+});
+
+test("T116 (a): a complete reply with its entry forks from its button; others have none", async () => {
+  const forked: [number, string | null][] = [];
+  const items = [
+    user(1),
+    reply(2, { entry: 3 }),
+    reply(3, { state: "aborted", entry: 4 }),
+    reply(4, { state: "complete" }),
+  ];
+  const { root } = await render(
+    <Thread
+      state={base({ items })}
+      onFork={(entry, anchor) => forked.push([entry, anchor.getAttribute("aria-label")])}
+    />,
+  );
+  const forks = root.querySelectorAll('[aria-label="從此處分叉"]');
+  expect(forks).toHaveLength(1);
+  expect(forks[0]?.getAttribute("data-fork-entry")).toBe("3");
+  await click(forks[0]);
+  expect(forked).toEqual([[3, "從此處分叉"]]);
+  // Without a fork to open, no button.
+  document.body.innerHTML = "";
+  const off = await render(<Thread state={base({ items })} />);
+  expect(off.root.querySelector('[aria-label="從此處分叉"]')).toBeNull();
+});
+
+test("mobile-01: a message past three lines is cut, with 顯示更多 that opens it", async () => {
+  const proto = HTMLElement.prototype;
+  const sh = Object.getOwnPropertyDescriptor(proto, "scrollHeight");
+  const ch = Object.getOwnPropertyDescriptor(proto, "clientHeight");
+  Object.defineProperty(proto, "scrollHeight", {
+    configurable: true,
+    get(this: HTMLElement) {
+      return this.classList.contains("msg-user") && this.textContent.length > 20 ? 120 : 20;
+    },
+  });
+  Object.defineProperty(proto, "clientHeight", { configurable: true, get: () => 20 });
+  try {
+    const { root } = await render(
+      <Thread
+        state={base({
+          items: [
+            user(1, "幫我把這週收藏的三篇快取架構文章整理成對照表，順便比對官網最新版文件"),
+            reply(2),
+            user(3, "短", "turn-2"),
+          ],
+        })}
+      />,
+    );
+    const [long, short] = [...root.querySelectorAll(".me")];
+    expect([long?.className, long?.querySelector("button.more")?.textContent]).toEqual([
+      "me clamp",
+      "顯示更多 ",
+    ]);
+    expect(short?.querySelector("button.more")).toBeNull();
+    await click(long?.querySelector("button.more"));
+    expect([long?.className, long?.querySelector("button.more")]).toEqual(["me", null]);
+  } finally {
+    if (sh !== undefined) Object.defineProperty(proto, "scrollHeight", sh);
+    if (ch !== undefined) Object.defineProperty(proto, "clientHeight", ch);
+  }
 });
 
 test("a table's order picked while the reply streams stays once the reply is an item", async () => {
   const table = "| 代號 | 價 |\n|---|---|\n| 2330 | 2 |\n| 0050 | 1 |";
-  const user: WireItem = { seq: 1, turn: T, kind: "user", text: "列表", truncated: false };
-  const before: WireItem = {
-    seq: 2,
-    turn: T,
-    kind: "assistant",
-    text: "先查一下。",
-    truncated: false,
-    state: "complete",
-  };
-  const view = (state: State) => <Thread state={state} after={() => null} />;
+  const before = reply(2, { text: "先查一下。" });
+  const view = (state: State) => <Thread state={state} />;
   const streaming: State = {
-    ...turnState({ state: "started", turn: T }, [user, before]),
+    ...turnState({ state: "started", turn: T }, [user(1), before]),
     running: { turn: T, text: table },
   };
   const { root, rerender } = await render(view(streaming));
   const price = () => root.querySelectorAll(".md-table th")[1] as HTMLElement;
   await act(async () => (price().querySelector("button") as HTMLButtonElement).click());
   expect(price().getAttribute("aria-sort")).toBe("ascending");
-  const done: WireItem = { ...before, seq: 3, text: table };
-  await rerender(view(turnState({ state: "completed", turn: T }, [user, before, done])));
+  // A column of figures is set to the right.
+  expect(price().className).toBe("n");
+  const done: WireItem = { ...before, seq: 3, text: table } as WireItem;
+  await rerender(view(turnState({ state: "completed", turn: T }, [user(1), before, done])));
   expect(root.querySelector(".streaming")).toBeNull();
   expect(price().getAttribute("aria-sort")).toBe("ascending");
   expect(
@@ -328,7 +575,7 @@ test("C3: an interrupted turn is a warn card, from its error item or, without on
     data: { script: "bark-notify" },
   } as WireItem;
   const withItem = await render(
-    <Thread state={turnState({ state: "interrupted", turn: T }, [errorItem])} after={() => null} />,
+    <Thread state={turnState({ state: "interrupted", turn: T }, [errorItem])} />,
   );
   const cards = withItem.root.querySelectorAll(".task-notice");
   expect(cards).toHaveLength(1);
@@ -338,9 +585,7 @@ test("C3: an interrupted turn is a warn card, from its error item or, without on
     "腳本 bark-notify 的結果不明，系統沒有自動重跑。請先確認狀態再繼續。",
   );
   document.body.innerHTML = "";
-  const bare = await render(
-    <Thread state={turnState({ state: "interrupted", turn: T })} after={() => null} />,
-  );
+  const bare = await render(<Thread state={turnState({ state: "interrupted", turn: T })} />);
   expect(bare.root.querySelector(".task-notice-title")?.textContent).toBe("回合中斷（本機端重啟）");
   expect(bare.root.querySelector(".turn-status")).toBeNull();
 });
@@ -354,7 +599,6 @@ test("C1: a failed turn's figures come from turn.data when no error item carries
         reason: "turn_cap",
         data: { turnUsd: 1.02, turnCapUsd: 1 },
       })}
-      after={() => null}
     />,
   );
   expect(root.querySelector(".task-notice-title")?.textContent).toBe(
@@ -362,6 +606,439 @@ test("C1: a failed turn's figures come from turn.data when no error item carries
   );
   expect(root.querySelector(".task-notice-desc")?.textContent).toContain("這個回合累計 1.02 USD");
 });
+
+/* ---- Records (mobile-05) ---- */
+
+const scriptCard = (over: Partial<WireApproval> = {}): WireApproval =>
+  ({
+    approvalId: "01a1fd71-be41-71e7-809a-4bb1e56800aa",
+    conv: "conv-1",
+    hash: "0".repeat(64),
+    action: "run_script",
+    script: "calendar",
+    version: "1.0.0",
+    summary: "行事曆",
+    actionText: "刪除",
+    effects: "external-write",
+    domains: [],
+    secret: null,
+    argv: [],
+    expiresAt: AT + 600_000,
+    callId: "c1",
+    ...over,
+  }) as WireApproval;
+
+const mcpCard = (over: Partial<WireApproval> = {}): WireApproval =>
+  ({
+    approvalId: "02a1fd71-be41-71e7-809a-4bb1e56800bb",
+    conv: "conv-1",
+    hash: "0".repeat(64),
+    action: "mcp_call",
+    server: "workspace-notes",
+    serverUrl: "https://mcp.example.com",
+    tool: "append_page",
+    description: "",
+    arguments: "{}",
+    reasons: ["not_read_only"],
+    toolsSha256: "0".repeat(64),
+    pinnedSha256: "0".repeat(64),
+    expiresAt: AT + 600_000,
+    callId: "c1",
+    ...over,
+  }) as WireApproval;
+
+const decided = (approval: WireApproval, resolved: Card["resolved"]): Card => ({
+  approval,
+  ...(resolved === undefined ? {} : { resolved }),
+});
+
+const records = (root: HTMLElement) =>
+  [...root.querySelectorAll(".record")].map(
+    (r) =>
+      `${r.className}|${
+        r
+          .querySelector("svg")
+          ?.getAttribute("class")
+          ?.match(/lucide-[a-z-]+/)?.[0]
+      }|${r.querySelector(".what")?.textContent}|${r.querySelector(".num")?.textContent ?? ""}`,
+  );
+
+test("mobile-05: a decided card leaves one line where its call was, with its time; denied, ran out and cancelled are faint", async () => {
+  const at = AT + 60_000;
+  const cases: [Card, string][] = [
+    [
+      decided(scriptCard(), { state: "denied", here: true, at }),
+      "record off|lucide-shield-x|已拒絕，未執行刪除|06:06",
+    ],
+    [
+      decided(scriptCard(), { state: "expired", here: false, at }),
+      "record off|lucide-timer-off|10 分鐘內沒有回應，未執行|06:06",
+    ],
+    [
+      decided(scriptCard({ expiresAt: AT + 300_000 }), { state: "expired", here: false, at }),
+      "record off|lucide-timer-off|5 分鐘內沒有回應，未執行|06:06",
+    ],
+    [
+      decided(scriptCard({ actionText: "新增週五提醒" }), {
+        state: "approved",
+        here: false,
+        source: "other_device",
+        at,
+      }),
+      "record|lucide-shield-check|已由其他裝置核准執行 · 新增週五提醒|06:06",
+    ],
+    [
+      decided(scriptCard(), { state: "denied", here: false, source: "other_device", at }),
+      "record off|lucide-shield-x|已由其他裝置拒絕，未執行刪除|06:06",
+    ],
+    [
+      decided(scriptCard(), { state: "cancelled", here: false, at }),
+      "record off|lucide-ban|回合已中止，未執行|06:06",
+    ],
+    [
+      decided(mcpCard(), { state: "approved", here: true, source: "this", at }),
+      "record|lucide-shield-check|已核准並放行執行 · append_page|06:06",
+    ],
+    [
+      decided(scriptCard({ actionText: undefined }), { state: "denied", here: true }),
+      "record off|lucide-shield-x|已拒絕，未執行 calendar|",
+    ],
+  ];
+  for (const [card, line] of cases) {
+    document.body.innerHTML = "";
+    const { root } = await render(
+      <Thread
+        state={base({
+          items: [user(1), call(2, "c1"), result(3, "c1", "done"), reply(4)],
+          cards: [card],
+        })}
+      />,
+    );
+    expect(records(root)).toEqual([line]);
+    // Drawn after the process line and before the reply; the card itself is not in the thread.
+    const order = [...root.querySelectorAll(".proc.summary, .record, .reply")].map(
+      (e) => e.classList[0],
+    );
+    expect(order).toEqual(["proc", "record", "reply"]);
+    expect(root.querySelector(".approval-card")).toBeNull();
+  }
+});
+
+test("mobile-05: after a reload, with no card, the record comes from the call's result", async () => {
+  const items = [
+    user(1),
+    call(2, "c1", "tars", '{"argv":["script","run","bark-push"]}'),
+    result(3, "c1", "denied", { at: AT }),
+    call(4, "c2"),
+    result(5, "c2", "expired", { at: AT }),
+    call(6, "c3"),
+    result(7, "c3", "cancelled", { at: AT }),
+    call(8, "c4", "mcp_call", '{"server":"notes","tool":"append"}'),
+    result(9, "c4", "done", { at: AT, autoBasis: "full_access", autoAction: "notes/append" }),
+    call(10, "c5"),
+    result(11, "c5", "done", { at: AT }),
+  ];
+  const { root } = await render(<Thread state={base({ items })} />);
+  expect(records(root)).toEqual([
+    "record off|lucide-shield-x|已拒絕，未執行 bark-push|06:05",
+    "record off|lucide-timer-off|10 分鐘內沒有回應，未執行|06:05",
+    "record off|lucide-ban|回合已中止，未執行|06:05",
+    "record|lucide-shield-check|已由全面放行執行 · notes/append|06:05",
+  ]);
+  // A line opens to what its call sent and what came back.
+  const first = root.querySelector("button.record") as HTMLButtonElement;
+  await click(first);
+  expect(first.getAttribute("aria-expanded")).toBe("true");
+  expect(root.querySelector(".record-wrap .tool-step-body")?.textContent).toContain("bark-push");
+});
+
+const question = (over: Partial<WireQuestion> = {}): WireQuestion => ({
+  questionId: "q-0001",
+  conv: "conv-1",
+  callId: "c1",
+  title: "選哪一個方案",
+  questions: [{ question: "哪個？", options: [{ label: "A" }, { label: "B" }] }],
+  expiresAt: AT + 600_000,
+  ...over,
+});
+
+test("T119 (f): an answered question leaves its line; one answered elsewhere, one run out and one cancelled say so", async () => {
+  const items = [
+    user(1),
+    call(2, "c1", "ask_owner", '{"title":"選哪一個方案"}'),
+    result(3, "c1", "done"),
+    reply(4),
+  ];
+  const line = async (resolved: QuestionCard["resolved"]) => {
+    document.body.innerHTML = "";
+    const { root } = await render(
+      <Thread
+        state={base({
+          items,
+          questions: [
+            { question: question(), arrived: 0, ...(resolved === undefined ? {} : { resolved }) },
+          ],
+        })}
+      />,
+    );
+    return records(root);
+  };
+  expect(await line({ state: "answered", source: "this", at: AT })).toEqual([
+    "record|lucide-message-square|已回覆：選哪一個方案|06:05",
+  ]);
+  expect(await line({ state: "answered", source: "other_device", at: AT })).toEqual([
+    "record|lucide-message-square|已由其他裝置回答：選哪一個方案|06:05",
+  ]);
+  expect(await line({ state: "expired" })).toEqual([
+    "record off|lucide-timer-off|沒有在時限內回答：選哪一個方案|",
+  ]);
+  expect(await line({ state: "cancelled" })).toEqual([
+    "record off|lucide-ban|回合已中止，未回答：選哪一個方案|",
+  ]);
+});
+
+test("T119 (g): a question or a card waiting is in the process line, not in the thread", async () => {
+  const items = [user(1), call(2, "c1", "ask_owner", '{"title":"選哪一個方案"}')];
+  const live = { state: "started" as const, turn: T, phase: "waiting_approval" as const };
+  const asked = await render(
+    <Thread
+      state={turnState(live, items, { questions: [{ question: question(), arrived: 0 }] })}
+    />,
+  );
+  expect(asked.root.querySelector(".proc.summary .what")?.textContent).toBe(
+    "等待回覆：選哪一個方案",
+  );
+  expect(asked.root.querySelector(".record, .question-card")).toBeNull();
+  document.body.innerHTML = "";
+  const carded = await render(
+    <Thread
+      state={turnState(live, [user(1), call(2, "c1")], {
+        cards: [decided(scriptCard({ script: "通知發送" }), undefined)],
+      })}
+    />,
+  );
+  expect(carded.root.querySelector(".proc.summary .what")?.textContent).toBe("通知發送：等待核准");
+  expect(carded.root.querySelector(".record, .approval-card")).toBeNull();
+});
+
+/* ---- Auto (D9) ---- */
+
+test("T120 (b): a call Auto let run says the action and its basis in the four ways; its record says it too", async () => {
+  const basisLine = async (autoBasis: string, autoAction?: string) => {
+    document.body.innerHTML = "";
+    const { root } = await render(
+      <Thread
+        state={withResult({
+          durationMs: 840,
+          autoBasis,
+          ...(autoAction === undefined ? {} : { autoAction }),
+        })}
+      />,
+    );
+    const record = root.querySelector(".record .what")?.textContent;
+    await openSteps(root);
+    const mark = root.querySelector(".tool-step-auto");
+    expect(mark?.querySelector("svg")).not.toBeNull();
+    // Right under the step's line, outside what opens.
+    expect(mark?.previousElementSibling?.classList.contains("tool-step-summary")).toBe(true);
+    return [mark?.textContent, record];
+  };
+  expect(await basisLine("allowlist:fava-ledger query")).toEqual([
+    "自動核准（唯讀子指令 fava-ledger query）",
+    "已由自動核准（唯讀子指令 fava-ledger query）執行",
+  ]);
+  expect(await basisLine("full_access", "推送週末待辦")).toEqual([
+    "本次動作：推送週末待辦 · 全面放行",
+    "已由全面放行執行 · 推送週末待辦",
+  ]);
+  expect(
+    await basisLine("conversation:01a1fd71-be41-71e7-809a-4bb1e56800cc", "bark-push 通知"),
+  ).toEqual([
+    "本次動作：bark-push 通知 · 此對話皆允許（依 #e56800cc）",
+    "已由此對話皆允許（依 #e56800cc）執行 · bark-push 通知",
+  ]);
+  expect(await basisLine("01a1fd71-be41-71e7-809a-4bb1e56800aa", "notes/append")).toEqual([
+    "本次動作：notes/append · 自動核准（依 #e56800aa）",
+    "已由自動核准（依 #e56800aa）執行 · notes/append",
+  ]);
+  document.body.innerHTML = "";
+  const plain = await render(<Thread state={withResult({ durationMs: 840 })} />);
+  await openSteps(plain.root);
+  expect(plain.root.querySelector(".tool-step-auto")).toBeNull();
+  expect(plain.root.textContent).not.toContain("自動核准");
+});
+
+/* ---- 結果不明 and Continue (D7.5) ---- */
+
+const interrupted = (calls: [string, string, true | undefined][]): State => {
+  const items: WireItem[] = [user(1)];
+  calls.forEach(([name, input, unknownWrite], k) => {
+    const id = `c${k}`;
+    items.push(call(2 + k * 2, id, name, input));
+    items.push(
+      result(3 + k * 2, id, "interrupted", { at: AT, ...(unknownWrite ? { unknownWrite } : {}) }),
+    );
+  });
+  return base({
+    items,
+    turnTimes: { [T]: { startedAt: AT, endedAt: AT + 14_000, state: "interrupted" } },
+  });
+};
+const SCRIPT: [string, string, true] = [
+  "tars",
+  '{"argv":["script","run","notes-push","--","x"]}',
+  true,
+];
+const MCP: [string, string, true] = [
+  "mcp_call",
+  '{"server":"workspace-notes","tool":"append_page"}',
+  true,
+];
+
+const box = async (state: State) => {
+  const sent: string[] = [];
+  const { root } = await render(<Thread state={state} onSend={(t) => sent.push(t)} />);
+  const el = root.querySelector(".uncertain-box");
+  return {
+    root,
+    sent,
+    lines: [...root.querySelectorAll(".record.uncertain")].map(
+      (r) => `${r.querySelector(".what")?.textContent} ${r.querySelector(".num")?.textContent}`,
+    ),
+    title: el?.querySelector(".uhead")?.textContent,
+    body: el?.querySelector("p")?.textContent,
+    buttons: [...(el?.querySelectorAll("button") ?? [])],
+  };
+};
+
+test("T126 (a): only external-write scripts unknown: the box's words, and what each button sends, word for word", async () => {
+  const b = await box(interrupted([SCRIPT]));
+  expect(b.lines).toEqual(["結果不明 · notes-push 06:05"]);
+  expect(b.title).toBe("本機中斷前已送出寫入請求");
+  expect(b.body).toBe(
+    "無法確定對方是否已寫入。按「請模型重試」後，只有模型用完全相同的腳本與參數重送，才會沿用同一個識別鍵，而且一定先出核准卡；參數不同就是新的動作，用新的識別鍵。",
+  );
+  expect(b.buttons.map((x) => [x.textContent, x.className])).toEqual([
+    ["請模型重試（同參數沿用識別鍵）", "btn slim"],
+    ["略過並 Continue", "btn slim ghost"],
+  ]);
+  await click(b.buttons[0]);
+  await click(b.buttons[1]);
+  expect(b.sent).toEqual([
+    "用完全相同的腳本與參數重試剛才結果不明的動作，不要改任何參數。",
+    "不要重試結果不明的動作，從目前的狀態繼續。",
+  ]);
+  expect(turnText(b.root)).toBe("中斷 · 14s");
+  expect(b.root.querySelector(".turn-continue")).toBeNull();
+});
+
+test("T126 (b): only non-read-only MCP unknown: its own words and buttons; nothing of a retry or a key", async () => {
+  const b = await box(interrupted([MCP]));
+  expect(b.lines).toEqual(["結果不明 · workspace-notes/append_page 06:05"]);
+  expect(b.title).toBe("本機中斷前已送出呼叫");
+  expect(b.body).toBe(
+    "無法確定對方是否已執行。MCP 呼叫沒有識別鍵，再送一次可能重複寫入；請模型先查證目標的實際狀態。",
+  );
+  expect(b.buttons.map((x) => x.textContent)).toEqual([
+    "查詢狀態並從目前進度繼續",
+    "略過並 Continue",
+  ]);
+  await click(b.buttons[0]);
+  await click(b.buttons[1]);
+  expect(b.sent).toEqual([
+    "先查證剛才結果不明的呼叫在對方實際有沒有生效，不要直接重送；查清楚後從目前的進度繼續。",
+    "不要重試結果不明的動作，從目前的狀態繼續。",
+  ]);
+  const text = b.root.querySelector(".uncertain-box")?.textContent ?? "";
+  for (const word of ["請模型重試", "去重鍵"]) expect(text).not.toContain(word);
+  // 識別鍵 only as the body's "MCP 呼叫沒有識別鍵": no key is offered for MCP.
+  expect(text.replace("MCP 呼叫沒有識別鍵", "")).not.toContain("識別鍵");
+});
+
+test("T126 (c): a script and an MCP call unknown in one turn: two lines, the MCP box", async () => {
+  const b = await box(interrupted([SCRIPT, MCP]));
+  expect(b.lines).toEqual([
+    "結果不明 · notes-push 06:05",
+    "結果不明 · workspace-notes/append_page 06:05",
+  ]);
+  expect(b.title).toBe("本機中斷前已送出呼叫");
+});
+
+test("T126 (d): an aborted turn with nothing unknown: Continue sends 繼續", async () => {
+  const state = base({
+    items: [user(1), reply(2, { state: "aborted" })],
+    turnTimes: { [T]: { startedAt: AT, endedAt: AT + 3_000, state: "aborted" } },
+  });
+  const b = await box(state);
+  expect(b.root.querySelector(".uncertain-box")).toBeNull();
+  const go = b.root.querySelector(".turn-continue button") as HTMLButtonElement;
+  expect(go.textContent).toBe("Continue");
+  await click(go);
+  expect(b.sent).toEqual(["繼續"]);
+});
+
+test("T126 (d): an interrupted turn whose card comes from the turn: Continue right under the card", async () => {
+  const sent: string[] = [];
+  const { root } = await render(
+    <Thread
+      state={turnState({ state: "interrupted", turn: T }, [user(1)])}
+      onSend={(t) => sent.push(t)}
+    />,
+  );
+  const end = root.querySelector(".turn-end") as HTMLElement;
+  expect([...end.children].map((e) => e.className)).toEqual([
+    expect.stringContaining("task-notice"),
+    "turn-continue",
+  ]);
+  await click(end.querySelector(".turn-continue button"));
+  expect(sent).toEqual(["繼續"]);
+});
+
+test("Continue is only at the last turn's end, only once nothing runs, and off with the reason while a message cannot go", async () => {
+  const ended = interrupted([["tars", '{"argv":["cost"]}', undefined]]);
+  const next = {
+    ...ended,
+    items: [...ended.items, user(20, "再一次", "turn-2")],
+    turn: { state: "started" as const, turn: "turn-2" },
+  };
+  const later = await render(<Thread state={next} onSend={() => undefined} />);
+  expect(later.root.querySelector(".turn-continue")).toBeNull();
+  later.unmount();
+  const blocked = await render(
+    <Thread state={ended} onSend={() => undefined} sendBlocked="連線中斷，正在重新連線" />,
+  );
+  const go = blocked.root.querySelector(".turn-continue button") as HTMLButtonElement;
+  expect([go.disabled, go.title]).toEqual([true, "連線中斷，正在重新連線"]);
+});
+
+test("T126 (f): only a read-only MCP call stopped (no unknownWrite): no box, 結果不明 on the step, Continue sends 繼續", async () => {
+  const b = await box(interrupted([["mcp_call", '{"server":"search","tool":"web"}', undefined]]));
+  expect(b.root.querySelector(".uncertain-box, .record.uncertain")).toBeNull();
+  for (const word of ["本機中斷前已送出呼叫", "可能重複寫入"])
+    expect(b.root.textContent).not.toContain(word);
+  await openSteps(b.root);
+  expect(b.root.querySelector(".tool-step-result")?.textContent).toBe("結果不明");
+  await click(b.root.querySelector(".turn-continue button"));
+  expect(b.sent).toEqual(["繼續"]);
+});
+
+test("T121 (c): a turn the restart ended reads 中斷; an aborted one never does", async () => {
+  const restart = await render(<Thread state={interrupted([SCRIPT])} />);
+  expect(turnText(restart.root)).toBe("中斷 · 14s");
+  restart.unmount();
+  const aborted = await render(
+    <Thread
+      state={base({
+        items: [user(1), call(2, "c1"), result(3, "c1", "cancelled")],
+        turnTimes: { [T]: { startedAt: AT, endedAt: AT + 2_000, state: "aborted" } },
+      })}
+    />,
+  );
+  expect(turnText(aborted.root)).toBe("已中止 · 2s");
+  expect(aborted.root.textContent).not.toContain("中斷");
+});
+
+/* ---- Compaction ---- */
 
 const SUMMARY = [
   "## Goal",
@@ -396,10 +1073,7 @@ const compacted = (): State => {
       truncated: false,
       ...extra,
     }) as WireItem;
-  return {
-    ...initial,
-    connection: "open",
-    conv: "conv-1",
+  return base({
     items: [
       u(1, "t1"),
       a(2, "t1"),
@@ -417,11 +1091,11 @@ const compacted = (): State => {
         firstKeptSeq: 6,
       }),
     ],
-  };
+  });
 };
 
 test("E4: the dividers sit where the latest summary ends; what it summarized is faded", async () => {
-  const { root } = await render(<Thread state={compacted()} after={() => null} />);
+  const { root } = await render(<Thread state={compacted()} />);
   const order = [
     ...root.querySelectorAll(".compacted-notice-line, .msg-group, .compaction-divider"),
   ].map((e) =>
@@ -440,17 +1114,16 @@ test("E4: the dividers sit where the latest summary ends; what it summarized is 
     "divider:已壓縮早期 14 則訊息（原 152,400 tokens · 保留近期 20,000 tokens）手動",
     "msg-group:u6",
   ]);
-  expect(root.querySelectorAll(".compaction-divider .sg-tag")[0]?.textContent).toBe(
+  expect(root.querySelectorAll(".compaction-divider .tag")[0]?.textContent).toBe(
     "已併入後面的摘要",
   );
 });
 
 test("E4: the summary opens to its sections, headings in Chinese, figures and cost above", async () => {
-  const { root } = await render(<Thread state={compacted()} after={() => null} />);
+  const { root } = await render(<Thread state={compacted()} />);
   const open = root.querySelector("button.compaction-trigger") as HTMLButtonElement;
   expect(open.textContent).toContain("展開摘要");
-  open.click();
-  await new Promise((r) => setTimeout(r, 0));
+  await click(open);
   const body = root.querySelector(".compaction-body") as HTMLElement;
   expect(body.querySelector(".compaction-meta")?.textContent).toBe(
     "本次摘要花費 0.014 USD（估）· 原始 14 則紀錄仍完整保存於本機資料庫。",
@@ -473,7 +1146,7 @@ test("E4: an older local end's compaction, without its place, is drawn where it 
       ? ({ seq: i.seq, turn: i.turn, kind: i.kind, text: "摘要", truncated: false } as WireItem)
       : i,
   );
-  const { root } = await render(<Thread state={{ ...s, items }} after={() => null} />);
+  const { root } = await render(<Thread state={{ ...s, items }} />);
   expect(root.querySelector(".compacted-old")).toBeNull();
   expect(root.querySelectorAll(".compaction-divider")).toHaveLength(2);
   expect(root.querySelector(".compaction-trigger-left")?.textContent).toBe(
@@ -482,12 +1155,10 @@ test("E4: an older local end's compaction, without its place, is drawn where it 
 });
 
 test("E3: 壓縮中 while it runs; its end, when not a summary, is a card saying nothing changed", async () => {
-  const line = await render(
-    <Thread state={{ ...compacted(), compacting: true }} after={() => null} />,
-  );
-  expect(line.root.querySelector(".turn-status")?.textContent).toBe("壓縮中…");
-  expect(line.root.querySelector(".turn-status .tars-sprite")?.className).toBe("tars-sprite wheel");
-  expect(line.root.querySelector(".status-glyph")).toBeNull();
+  const line = await render(<Thread state={{ ...compacted(), compacting: true }} />);
+  const status = line.root.querySelector(".turn-status");
+  expect([status?.textContent, status?.getAttribute("role")]).toEqual(["壓縮中…", "status"]);
+  expect(status?.querySelector("svg")?.getAttribute("class")).toContain("lucide-loader-circle");
   const ends: [NonNullable<State["compactEnd"]>, string, string][] = [
     [
       { state: "skipped" },
@@ -508,13 +1179,13 @@ test("E3: 壓縮中 while it runs; its end, when not a summary, is a card saying
   ];
   for (const [end, title, desc] of ends) {
     document.body.innerHTML = "";
-    const { root } = await render(
-      <Thread state={{ ...compacted(), compactEnd: end }} after={() => null} />,
-    );
+    const { root } = await render(<Thread state={{ ...compacted(), compactEnd: end }} />);
     expect(root.querySelector(".task-notice-title")?.textContent).toBe(title);
     expect(root.querySelector(".task-notice-desc")?.textContent).toBe(desc);
   }
 });
+
+/* ---- A step opened ---- */
 
 const withOutput = (text: string): State => {
   const s = steps(["done"]);
@@ -530,41 +1201,41 @@ const withOutput = (text: string): State => {
   };
 };
 
-test("P3b: a tool step opens and closes on its own button, aria-expanded says which, nothing has a style", async () => {
-  const { root } = await render(<Thread state={withOutput("一\n二")} after={() => null} />);
+test("P3b: a step opens and closes on its own button, aria-expanded says which; no view has a style", async () => {
+  const { root } = await render(<Thread state={withOutput("一\n二")} />);
+  await openSteps(root);
   const trigger = root.querySelector(".tool-step-summary") as HTMLButtonElement;
-  // A native button: Enter and Space press it, and it takes the focus ring (Trace's focus-visible).
+  // A native button: Enter and Space press it, and it takes the focus ring.
   expect([trigger.tagName, trigger.getAttribute("type")]).toEqual(["BUTTON", "button"]);
   expect(trigger.getAttribute("aria-expanded")).toBe("false");
   expect(root.querySelector(".tool-step-body")).toBeNull();
-  await act(async () => trigger.click());
+  await click(trigger);
   expect(trigger.getAttribute("aria-expanded")).toBe("true");
-  expect(trigger.getAttribute("aria-controls")).toBe(
-    root.querySelector("[data-slot=trace-collapsible-content]")?.id,
-  );
+  expect(
+    root.querySelector(
+      `#${CSS.escape(trigger.getAttribute("aria-controls") ?? "")} .tool-step-body`,
+    ),
+  ).not.toBeNull();
   expect(root.querySelector(".tool-step-body")?.textContent).toContain(
     "執行輸出（純文字，共 2 行）",
   );
-  // No style of ours. Base UI's panel sets its own height variables from script (CSSOM, which
-  // the CSP allows; tools/visual/csp.ts opens one), and nothing else.
-  expect(root.querySelector("style")).toBeNull();
-  const styled = [...root.querySelectorAll("[style]")] as HTMLElement[];
-  expect(styled.map((e) => e.dataset["slot"])).toEqual(["trace-collapsible-content"]);
-  expect([...(styled[0]?.style ?? [])].sort()).toEqual([
-    "--collapsible-panel-height",
-    "--collapsible-panel-width",
-  ]);
-  await act(async () => trigger.click());
+  // The output wraps: no tab stop of its own, nothing to scroll sideways.
+  expect(
+    [...root.querySelectorAll(".tool-step-body pre")].map((p) => p.hasAttribute("tabindex")),
+  ).toEqual([false, false]);
+  expect(root.querySelector("[style], style")).toBeNull();
+  await click(trigger);
   expect(trigger.getAttribute("aria-expanded")).toBe("false");
 });
 
 // T11: what a tool sent is text: no tag of it becomes an element, no Markdown becomes bold.
 test("P3b: the argv and the output are plain text as sent (T11)", async () => {
   const sent = '<script>alert(1)</script>\n**粗體**\n<img src=x onerror="alert(2)">';
-  const { root } = await render(<Thread state={withOutput(sent)} after={() => null} />);
-  await act(async () => (root.querySelector(".tool-step-summary") as HTMLButtonElement).click());
-  const codes = [...root.querySelectorAll(".tool-step-body [data-slot=code-block-code]")];
-  expect(codes.map((c) => c.textContent)).toEqual(["<b>argv</b> **粗**", sent]);
+  const { root } = await render(<Thread state={withOutput(sent)} />);
+  await openSteps(root);
+  await click(root.querySelector(".tool-step-summary"));
+  const pres = [...root.querySelectorAll(".tool-step-body pre")];
+  expect(pres.map((c) => c.textContent)).toEqual(["<b>argv</b> **粗**", sent]);
   expect(
     root.querySelector(".tool-step script, .tool-step img, .tool-step strong, .tool-step b"),
   ).toBeNull();
@@ -572,94 +1243,20 @@ test("P3b: the argv and the output are plain text as sent (T11)", async () => {
 
 test("P3b: more than 20 lines open the rest on a button and fold back", async () => {
   const many = Array.from({ length: 25 }, (_, i) => `line ${i + 1}`).join("\n");
-  const { root } = await render(<Thread state={withOutput(many)} after={() => null} />);
-  await act(async () => (root.querySelector(".tool-step-summary") as HTMLButtonElement).click());
-  const out = () =>
-    root.querySelectorAll(".tool-step-body [data-slot=code-block-code]")[1]?.textContent;
-  const more = () => root.querySelector(".tool-step-body .sg-btn") as HTMLButtonElement;
+  const { root } = await render(<Thread state={withOutput(many)} />);
+  await openSteps(root);
+  await click(root.querySelector(".tool-step-summary"));
+  const out = () => root.querySelectorAll(".tool-step-body pre")[1]?.textContent;
+  const more = () => root.querySelector(".tool-step-body .btn") as HTMLButtonElement;
   expect([out()?.split("\n").length, more().textContent]).toEqual([20, "展開其餘 5 行"]);
-  await act(async () => more().click());
+  await click(more());
   expect([out()?.split("\n").length, more().textContent]).toEqual([25, "收合至前 20 行"]);
 });
 
-test("P3b: the turn's line is a Trace line in our own role=status; it shimmers only while working, never under reduced motion", async () => {
-  const line = async (turn: State["turn"], compacting = false) => {
-    document.body.innerHTML = "";
-    const { root } = await render(
-      <Thread
-        state={{ ...turnState(turn), ...(compacting ? { compacting: true } : {}) }}
-        after={() => null}
-      />,
-    );
-    const status = root.querySelector(".turn-status");
-    return [
-      status?.getAttribute("role"),
-      status?.querySelector("[data-slot=trace-line]")?.getAttribute("data-status") ?? null,
-      status?.querySelector(".tars-sprite")?.className,
-      status
-        ?.querySelector("[data-slot=trace-title]")
-        ?.className.includes("motion-reduce:shimmer-none"),
-      status?.querySelector(".status-glyph") ?? null,
-    ];
-  };
-  expect(await line({ state: "started", turn: T, phase: "thinking" })).toEqual([
-    "status",
-    "running",
-    "tars-sprite wheel",
-    true,
-    null,
-  ]);
-  expect(await line({ state: "started", turn: T, phase: "waiting_approval" })).toEqual([
-    "status",
-    null,
-    "tars-sprite idle",
-    true,
-    null,
-  ]);
-  expect(await line(undefined, true)).toEqual([
-    "status",
-    "running",
-    "tars-sprite wheel",
-    true,
-    null,
-  ]);
-});
-
-test("P3b: an open step's argv and output are not tab stops: they wrap, nothing to scroll", async () => {
-  const { root } = await render(<Thread state={withOutput("一")} after={() => null} />);
-  await act(async () => (root.querySelector(".tool-step-summary") as HTMLButtonElement).click());
-  const pres = [...root.querySelectorAll(".tool-step-body pre")];
-  expect(pres.map((p) => [p.getAttribute("tabindex"), p.hasAttribute("data-wrap")])).toEqual([
-    ["-1", true],
-    ["-1", true],
-  ]);
-});
-
-test("M5 story 3: a call Auto let run says so in words, with the approval it relied on; others say nothing", async () => {
-  const basis = "01a1fd71-be41-71e7-809a-4bb1e56800aa";
-  const { root } = await render(
-    <Thread state={result({ durationMs: 840, autoBasis: basis })} after={() => null} />,
-  );
-  const mark = root.querySelector(".tool-step-auto");
-  expect(mark?.textContent).toBe("自動核准（依 #e56800aa）");
-  // In the reading order right after the summary, outside the collapsed output.
-  expect(mark?.previousElementSibling?.classList.contains("tool-step-summary")).toBe(true);
-  document.body.innerHTML = "";
-  const plain = await render(<Thread state={result({ durationMs: 840 })} after={() => null} />);
-  expect(plain.root.querySelector(".tool-step-auto")).toBeNull();
-  expect(plain.root.textContent).not.toContain("自動核准");
-});
-
-test("M5: a call run on the owner's list says the subcommand, shield and words, no approval id", async () => {
-  const { root } = await render(
-    <Thread
-      state={result({ durationMs: 840, autoBasis: "allowlist:fava-ledger query" })}
-      after={() => null}
-    />,
-  );
-  const mark = root.querySelector(".tool-step-auto");
-  expect(mark?.textContent).toBe("自動核准（唯讀子指令 fava-ledger query）");
-  expect(mark?.querySelector("svg")).not.toBeNull();
+test("the empty page keeps its sprite and has no style", async () => {
+  const { root } = await render(<Thread state={{ ...initial, connection: "open" }} />);
+  expect(root.querySelector(".empty-state .tars-sprite")?.className).toBe("tars-sprite idle");
+  expect(root.querySelector("[style], style")).toBeNull();
 });
 
 test("a skill's message shows as typed; a sentence typed to look like one, as it is", async () => {
@@ -677,7 +1274,7 @@ test("a skill's message shows as typed; a sentence typed to look like one, as it
     sent(3, typed),
   ];
   const { root, unmount } = await render(
-    <Thread state={{ ...initial, connection: "open", items }} after={() => null} />,
+    <Thread state={{ ...initial, connection: "open", items }} />,
   );
   expect([...root.querySelectorAll(".msg-user")].map((e) => e.textContent)).toEqual([
     "/beancount-ledger 前一次認購永豐金控的成本是多少啊",

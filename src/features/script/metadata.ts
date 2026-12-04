@@ -24,6 +24,8 @@ export interface ScriptMeta {
   readonly exit: ReadonlyMap<number, string>;
   /** [tool.tars.cards]: the line a card shows for a call of each subcommand; {} when none. */
   readonly cards: Readonly<Record<string, string>>;
+  /** Subcommands that always ask, in every approval mode, full access included (M5-D8). */
+  readonly dangerous: readonly string[];
   readonly requiresPython?: string;
   readonly dependencies: readonly string[];
 }
@@ -85,7 +87,11 @@ const TARS_KEYS = new Set([
   "outputs",
   "exit",
   "cards",
+  "dangerous",
 ]);
+
+const DANGEROUS_MAX = 16;
+const SUBCOMMAND = /^[a-z][a-z0-9-]{0,31}$/;
 
 export function parseScriptMeta(source: string): ScriptMeta {
   // PEP 723's reference parser is Python: universal newlines, and `$` ends a line only at \n.
@@ -164,6 +170,7 @@ function validate(toml: unknown): ScriptMeta {
   const outputs = requiredString(tars, "outputs", problems);
   const exit = parseExit(tars.exit, problems);
   const cards = parseCards(tars.cards, args, problems);
+  const dangerous = parseDangerous(tars.dangerous, problems);
 
   if (problems.length > 0) throw new ScriptMetaError(problems);
   return {
@@ -176,6 +183,7 @@ function validate(toml: unknown): ScriptMeta {
     outputs,
     exit,
     cards,
+    dangerous,
     ...(requiresPython === undefined ? {} : { requiresPython }),
     dependencies,
   };
@@ -230,6 +238,29 @@ export function parseHost(entry: string): Extract<Domain, { kind: "host" }> | st
   if (!/^\d+$/.test(port) || n < 1 || n > 65535)
     return `domain "${entry}": port must be 1 to 65535`;
   return { kind: "host", host, port: n };
+}
+
+/**
+ * In the metadata, so gate 3's sha binds it: neither the model nor config.toml can take a
+ * subcommand off the list without a new version the owner approves again.
+ */
+function parseDangerous(value: unknown, problems: string[]): string[] {
+  if (value === undefined) return [];
+  if (!Array.isArray(value) || !value.every((v) => typeof v === "string")) {
+    problems.push("dangerous must be an array of strings");
+    return [];
+  }
+  if (value.length > DANGEROUS_MAX)
+    problems.push(`dangerous lists at most ${DANGEROUS_MAX} subcommands`);
+  const seen = new Set<string>();
+  for (const sub of value) {
+    if (sub === "") problems.push("dangerous has an empty subcommand");
+    else if (!SUBCOMMAND.test(sub))
+      problems.push(`dangerous subcommand "${sub}" must match ${SUBCOMMAND.source}`);
+    else if (seen.has(sub)) problems.push(`dangerous lists "${sub}" twice`);
+    seen.add(sub);
+  }
+  return value;
 }
 
 function parseExit(value: unknown, problems: string[]): Map<number, string> {

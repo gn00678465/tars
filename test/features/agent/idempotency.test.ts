@@ -6,11 +6,11 @@ import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import * as approvals from "../../../src/features/agent/approvals.ts";
 import { CONFIG_TEMPLATE } from "../../../src/features/agent/config.ts";
-import type { TurnOutcome } from "../../../src/features/agent/engine.ts";
+import type { TurnOutcome } from "../../../src/features/agent/core/engine.ts";
 import { REFUSE_NOTE, REUSED_NOTE } from "../../../src/features/agent/idempotency.ts";
 import { readItems } from "../../../src/features/agent/store.ts";
 import { tarsCall, text } from "../../fakes/anthropic.ts";
-import { TEST_NOW, tempHome } from "../../helpers.ts";
+import { scriptFields, TEST_NOW, tempHome } from "../../helpers.ts";
 import { installSample, sampleScript } from "../script/sample.ts";
 import { engineHarness, MODEL_ID, type EngineHarness } from "./engine-fixture.ts";
 
@@ -108,7 +108,8 @@ const run = (name: string, sub = "add", what = "午餐") => [
   "--what",
   what,
 ];
-const cards = (h: EngineHarness) => h.frontend.approvals.map((a) => a.fields.actionText);
+const cards = (h: EngineHarness) =>
+  h.frontend.approvals.map((a) => scriptFields(a.fields).actionText);
 const HEAD = `${REUSED_NOTE}；${REFUSE_NOTE}。`;
 /** A crash after the run started, as reconcile leaves it: the last call is interrupted. */
 const crashed = (h: EngineHarness) =>
@@ -335,14 +336,19 @@ describe("a reused key always asks (G3b)", () => {
   });
 
   test.each([
-    ["an expiry", "cancelled"],
+    ["an expiry", "expired"],
     ["no terminal to ask on (recorded as denied, not the owner's no)", "unanswered"],
   ] as const)("%s ends nothing: the next run still reuses the key", async (_what, answer) => {
     const h = await harness();
     const { convId } = await call(h, run("push"), 124);
-    h.frontend.answer = async () => answer;
+    // Nobody answers an expiring card: the gate wakes at expires_at and expires it (contract 7).
+    h.frontend.answer = async () => {
+      if (answer === "unanswered") return answer;
+      await h.timers.advance(600_000);
+      return "ignored";
+    };
     const second = await call(h, run("push"), 0, convId);
-    expect(second.result?.status).toBe(answer === "cancelled" ? "expired" : "denied");
+    expect(second.result?.status).toBe(answer === "expired" ? "expired" : "denied");
     h.frontend.answer = async () => "approved";
     await call(h, run("push"), 0, convId);
     expect(keys()).toHaveLength(2);

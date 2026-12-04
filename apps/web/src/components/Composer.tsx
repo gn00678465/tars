@@ -1,12 +1,9 @@
 import { type ReactNode, useEffect, useRef, useState } from "react";
-import { TEXT_BYTES } from "@tars/protocol";
+import { TEXT_BYTES, type WireStatus } from "@tars/protocol";
+import { ASKING, unavailable } from "../voice/text.ts";
+import { type Recording, useVoice, type Voice, type VoiceReply } from "../voice/useVoice.ts";
 import { Icon } from "./Icon.tsx";
-import {
-  InputGroup,
-  InputGroupAddon,
-  InputGroupText,
-  InputGroupTextarea,
-} from "./ui/input-group.tsx";
+import { InputGroup, InputGroupAddon, InputGroupTextarea } from "./ui/input-group.tsx";
 import {
   type Builtin,
   type EffortMenu,
@@ -16,11 +13,39 @@ import {
   slashOf,
   TAKES_ARG,
 } from "./slash.ts";
+import "./composer.css";
 
 const n = (v: number) => v.toLocaleString("en-US");
 const tooLong = (bytes: number) =>
   `訊息超過上限（${n(TEXT_BYTES)} 位元組），目前 ${n(bytes)} 位元組。請縮短內容，或改放進允許的本機檔案再請 TARS 讀取。`;
 
+/** Voice input (D12): what the microphone needs from the page. */
+export interface ComposerVoice {
+  /** status.voice; absent from a local end without voice (or before status): no microphone. */
+  readonly status: WireStatus["voice"];
+  /** The connection is open and the local end online. */
+  readonly live: boolean;
+  /** Changes each time another conversation is opened: a recording for the one left is dropped. */
+  readonly view: number | string;
+  /** state.voice: the last answer to this page's voice.transcribe. */
+  readonly reply: VoiceReply | undefined;
+  /** Sends voice.transcribe; its message id, or undefined when it could not go. */
+  readonly send: (r: Recording) => string | undefined;
+}
+
+/** Why the microphone is off, as its title: the local end's reason in a few words (D12 7). */
+const micTitle = (status: WireStatus["voice"], off: string | undefined) => {
+  if (status?.ready === false)
+    return status.reason === "no_key" ? "語音需要 OpenRouter 金鑰" : "語音未設定";
+  return off ?? "語音輸入";
+};
+
+/**
+ * The composer (mobile-01, 06, 11, desktop-01): the text, the / menu above it, and the toolbar
+ * under it: the run setup (mode, model), the context ring, the microphone and the send button,
+ * which stops the turn while one runs. Never remounted per conversation: a transcription waits
+ * across a switch, and says it was dropped (useVoice).
+ */
 export function Composer(props: {
   /** Each change gives the text box the focus: a new conversation was started. */
   focus?: number;
@@ -44,8 +69,11 @@ export function Composer(props: {
   builtins?: readonly Builtin[];
   /** /effort's levels, for the menu after `/effort `. */
   effort?: EffortMenu;
-  /** Left in the toolbar: the model, effort and mode controls; absent from an older local end. */
+  /** The toolbar's left: RunSetup (the mode, the model); absent from an older local end. */
   setup?: ReactNode;
+  /** The context ring (ContextRing), right of the room; hidden while recording. */
+  ring?: ReactNode;
+  voice?: ComposerVoice;
   /** Whether there is unsent text, each time that changes. */
   onDraft?: (draft: boolean) => void;
 }) {
@@ -61,6 +89,46 @@ export function Composer(props: {
   const [refused, setRefused] = useState<string | undefined>(undefined);
   const off = props.blocked !== undefined;
   const input = useRef<HTMLTextAreaElement>(null);
+
+  const change = (next: string) => {
+    setText(next);
+    setClosed(false);
+    setIndex(0);
+    setRefused(undefined);
+  };
+  /** Where the caret was, in which text, when recording began: where the words go. */
+  const caret = useRef<{ start: number; end: number; text: string } | undefined>(undefined);
+  const v = props.voice;
+  const micOff = props.blocked ?? unavailable(v?.status, true, v?.live ?? false);
+  const voice = useVoice({
+    off: micOff,
+    live: v?.live ?? false,
+    view: v?.view ?? 0,
+    reply: v?.reply,
+    send: (r) => v?.send(r),
+    // Into the box, never sent: at the caret (over a selection) when the text is still the one it
+    // was in, else after the text. Nothing is added either side.
+    onText: (said) => {
+      const c = caret.current;
+      const at = c !== undefined && c.text === text ? c : { start: text.length, end: text.length };
+      const next = text.slice(0, at.start) + said + text.slice(at.end);
+      change(next);
+      const end = at.start + said.length;
+      caret.current = undefined;
+      requestAnimationFrame(() => {
+        input.current?.focus();
+        input.current?.setSelectionRange(end, end);
+      });
+    },
+  });
+  const recording = voice.phase.kind === "recording";
+  const pressMic = () => {
+    const el = input.current;
+    if (el !== null)
+      caret.current = { start: el.selectionStart, end: el.selectionEnd, text: el.value };
+    voice.toggle();
+  };
+
   useEffect(() => {
     if ((props.focus ?? 0) > 0) input.current?.focus();
   }, [props.focus]);
@@ -86,12 +154,6 @@ export function Composer(props: {
   const enabled = menu?.filter((o) => o.enabled) ?? [];
   const selected = enabled[Math.min(index, enabled.length - 1)];
 
-  const change = (next: string) => {
-    setText(next);
-    setClosed(false);
-    setIndex(0);
-    setRefused(undefined);
-  };
   const run = (name: Builtin, arg = "") => {
     if (name === "help") return change("/");
     const why = props.onCommand(name, arg);
@@ -105,7 +167,7 @@ export function Composer(props: {
     else change(`/${o.name} `);
   };
   const send = () => {
-    if (off || text.trim() === "") return;
+    if (off || recording || text.trim() === "") return;
     const s = slashOf(text.trim(), props.skills, props.builtins);
     if (s.kind === "builtin") return run(s.name, s.arg);
     if (s.kind === "refused") return setRefused(s.text);
@@ -136,35 +198,31 @@ export function Composer(props: {
       }}
     >
       {off || waitReason !== undefined ? (
-        <div className="composer-disabled-reason reason">
-          <span>{props.blocked ?? waitReason}</span>
-        </div>
+        <p className="reason">{props.blocked ?? waitReason}</p>
       ) : null}
       {props.error === undefined && refused === undefined ? null : (
-        <div className="composer-inline-err" role="alert">
+        <p className="err" role="alert">
           {refused ?? props.error}
-        </div>
+        </p>
       )}
       {menu === undefined ? null : (
         <div
           id="slash-menu"
           ref={menuBox}
-          className="slash-menu sg-popover"
+          className="menu slash"
           role="listbox"
           aria-label="指令與可用的 skills"
         >
-          <div className="slash-menu-scroll">
+          <div className="menu-scroll">
             {menu.length === 0 ? (
-              <div className="slash-group-label">找不到符合的指令或 skill</div>
+              <div className="grp">找不到符合的指令或 skill</div>
             ) : (
               menu.map((o, i) => (
-                <div key={o.name} className="slash-row" role="presentation">
-                  {o.group === menu[i - 1]?.group ? null : (
-                    <div className="slash-group-label">{o.group}</div>
-                  )}
+                <div key={o.name} role="presentation">
+                  {o.group === menu[i - 1]?.group ? null : <div className="grp">{o.group}</div>}
                   <button
                     id={optionId(o)}
-                    className={o === selected ? "slash-item selected" : "slash-item"}
+                    className={o === selected ? "item sel" : "item"}
                     type="button"
                     role="option"
                     aria-selected={o === selected}
@@ -179,26 +237,17 @@ export function Composer(props: {
                     onMouseDown={(e) => e.preventDefault()}
                     onClick={() => apply(o)}
                   >
-                    <div className="slash-item-main">
-                      <span className="slash-cmd">/{o.name}</span>
-                      <span className="slash-desc">{o.description}</span>
-                    </div>
-                    {o.localOnly === true ? (
-                      <span className="sg-tag">僅限本機</span>
-                    ) : o.args === undefined && o.checked !== true ? null : (
-                      <span className="slash-item-end">
-                        {o.args === undefined ? null : (
-                          <span className="mono slash-args">{o.args}</span>
-                        )}
-                        {o.checked === true ? <Icon name="check" /> : null}
-                      </span>
-                    )}
+                    <b className="cmd">/{o.name}</b>
+                    <span className="desc">{o.description}</span>
+                    {o.args === undefined ? null : <span className="args">{o.args}</span>}
+                    {o.localOnly === true ? <span className="tag">僅限本機</span> : null}
+                    {o.checked === true ? <Icon name="check" size={14} /> : null}
                   </button>
                 </div>
               ))
             )}
           </div>
-          <div className="slash-menu-foot">
+          <div className="hint">
             <span>
               {!levels
                 ? `共 ${menu.length} 項（往下捲動檢視 Skills 與本機限定）`
@@ -206,21 +255,17 @@ export function Composer(props: {
                   ? "選取後自下一則訊息生效"
                   : "沒有可選的推理強度"}
             </span>
-            <span>↑↓ 選擇 · Tab/Enter 套用 · Esc 關閉</span>
+            <span className="keys">↑↓ 選擇 · Tab/Enter 套用 · Esc 關閉</span>
           </div>
         </div>
       )}
-      {/* shadcn's Input Group: the box, the text and the toolbar under it. The prototype's
-          classes draw it (styles.css); a box off is drawn as before, not faded. */}
-      <InputGroup className="composer-box has-disabled:opacity-100">
-        <label htmlFor="composer-input" className="sr-only">
-          輸入訊息，或以 / 開啟指令
-        </label>
+      {/* shadcn's Input Group: the box, the text that grows with its lines, the toolbar. */}
+      <InputGroup className={recording ? "box voice-halo" : "box"}>
         <InputGroupTextarea
           id="composer-input"
           ref={input}
-          className="composer-input disabled:opacity-100"
-          rows={2}
+          className="input"
+          rows={1}
           role="combobox"
           aria-label="訊息"
           aria-autocomplete="list"
@@ -229,7 +274,7 @@ export function Composer(props: {
           {...(menu !== undefined && selected !== undefined
             ? { "aria-activedescendant": optionId(selected) }
             : {})}
-          placeholder="輸入訊息，或輸入 / 開啟指令與 skill…"
+          placeholder="輸入訊息，或 / 開啟選單"
           value={text}
           disabled={off}
           onChange={(e) => change(e.target.value)}
@@ -257,32 +302,95 @@ export function Composer(props: {
             }
           }}
         />
-        <InputGroupAddon align="block-end" className="composer-toolbar">
-          <div className="composer-toolbar-left">{props.setup}</div>
-          <InputGroupText className="composer-hint desktop-only">
-            Enter 送出 · Shift+Enter 換行 · // 跳脫斜線
-          </InputGroupText>
-          {/* The far right: the send button, and room left of it for a later microphone. */}
-          <div className="composer-actions">
-            {props.canAbort ? (
-              <button className="composer-send" type="button" onClick={props.onAbort}>
-                <span className="stop-glyph" aria-hidden="true" />
-                <span className="sr-only">停止</span>
-              </button>
-            ) : (
-              <button
-                className="composer-send"
-                type="submit"
-                disabled={off || props.busy !== undefined || text.trim() === ""}
-              >
-                {/* An arrow, not the menus' chevron: this sends, it opens nothing. */}
+        {v?.status === undefined ? null : <VoiceLine voice={voice} />}
+        <InputGroupAddon align="block-end" className="tools">
+          {props.setup}
+          <span className="sp" />
+          {recording ? null : props.ring}
+          {v?.status === undefined ? null : recording ? (
+            <button
+              className="icon-btn mic live"
+              type="button"
+              aria-label="停止錄音"
+              onClick={voice.stop}
+            >
+              <Icon name="stop" size={16} />
+            </button>
+          ) : (
+            <button
+              className="icon-btn mic"
+              type="button"
+              aria-label="語音輸入"
+              title={micTitle(v.status, micOff)}
+              disabled={micOff !== undefined}
+              aria-busy={voice.phase.kind === "asking" || voice.phase.kind === "transcribing"}
+              onClick={pressMic}
+            >
+              <Icon name="mic" size={16} />
+            </button>
+          )}
+          {props.canAbort ? (
+            <button className="send" type="button" onClick={props.onAbort}>
+              <span className="disc">
+                <Icon name="stop" size={14} />
+              </span>
+              <span className="sr-only">停止</span>
+            </button>
+          ) : (
+            <button
+              className="send"
+              type="submit"
+              disabled={off || recording || props.busy !== undefined || text.trim() === ""}
+            >
+              {/* An arrow, not the menus' chevron: this sends, it opens nothing. */}
+              <span className="disc">
                 <Icon name="send" size={16} />
-                <span className="sr-only">送出</span>
-              </button>
-            )}
-          </div>
+              </span>
+              <span className="sr-only">送出</span>
+            </button>
+          )}
         </InputGroupAddon>
       </InputGroup>
     </form>
+  );
+}
+
+/**
+ * What the microphone is doing, in words, between the text and the toolbar (mobile-11). One live
+ * region that stays, so what comes into it is read: asking, listening, a note, a failure.
+ */
+function VoiceLine({ voice }: { voice: Voice }) {
+  const { phase } = voice;
+  return (
+    <div className={phase.kind === "failed" ? "voice-line failed" : "voice-line"} role="status">
+      {phase.kind === "recording" ? (
+        <>
+          <span className="voice-bars" aria-hidden="true">
+            <i />
+            <i />
+            <i />
+            <i />
+            <i />
+          </span>
+          <span>聆聽中 · 按停止鈕結束收音，內容留框編修</span>
+        </>
+      ) : phase.kind === "transcribing" ? (
+        <span>轉文字中…</span>
+      ) : phase.kind === "asking" ? (
+        <span>{ASKING}</span>
+      ) : phase.kind === "idle" ? null : (
+        <>
+          <span className="said">{phase.text}</span>
+          {phase.kind === "failed" && phase.retry ? (
+            <button className="btn ghost slim" type="button" onClick={voice.retry}>
+              重試
+            </button>
+          ) : null}
+          <button className="btn ghost slim" type="button" onClick={voice.dismiss}>
+            關閉
+          </button>
+        </>
+      )}
+    </div>
   );
 }

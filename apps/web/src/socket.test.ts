@@ -1,7 +1,7 @@
 // @vitest-environment node
 import { PROTOCOL_VERSION } from "@tars/protocol";
 import { describe, expect, test } from "vite-plus/test";
-import { socketHarness, type Harness } from "./testing.ts";
+import { server, socketHarness, type Harness } from "./testing.ts";
 
 const states = (h: Harness) =>
   h.events.flatMap((e) => (e.type === "connection" ? [e.connection] : []));
@@ -24,6 +24,72 @@ describe("Socket: hello and close codes", () => {
     h.last().ready();
     expect(states(h)).toEqual(["connecting", "open"]);
     expect(h.socket.send("conv.list")).toBeDefined();
+  });
+
+  const status = (access: boolean) =>
+    server("status", {
+      now: 1,
+      providers: [],
+      pricesWarn: false,
+      pendingApprovals: 0,
+      turnRunning: false,
+      notify: "ok",
+      ...(access ? { access: true } : {}),
+    });
+
+  test("each hello names the first 64 waiting; the rest go in pending.check, a batch per ack", async () => {
+    const h = socketHarness();
+    let waiting: string[] = [];
+    h.socket.pending = () => waiting;
+    h.socket.start();
+    h.last().ready();
+    expect(h.last().messages()[0]).toMatchObject({ kind: "hello", p: {} });
+    waiting = Array.from({ length: 140 }, (_, i) => `a${i}`);
+    h.last().end(4000);
+    await h.advance(0);
+    h.last().ready();
+    const ws = h.last();
+    expect(ws.messages()[0]).toMatchObject({ kind: "hello", p: { pending: waiting.slice(0, 64) } });
+    const checks = () => ws.messages().filter((m) => m.kind === "pending.check");
+    expect(checks()).toHaveLength(0);
+    ws.receive(status(true));
+    expect(checks().map((m) => m.p.ids)).toEqual([waiting.slice(64, 128)]);
+    // Another status before the ack sends nothing more.
+    ws.receive(status(true));
+    expect(checks()).toHaveLength(1);
+    ws.receive(server("ack", {}, { re: checks()[0]?.id }));
+    expect(checks().map((m) => m.p.ids)).toEqual([waiting.slice(64, 128), waiting.slice(128)]);
+    ws.receive(server("ack", {}, { re: checks()[1]?.id }));
+    ws.receive(status(true));
+    expect(checks()).toHaveLength(2);
+  });
+
+  test("no pending.check to a local end whose status has no access", async () => {
+    const h = socketHarness();
+    h.socket.pending = () => Array.from({ length: 70 }, (_, i) => `a${i}`);
+    h.socket.start();
+    h.last().ready();
+    h.last().receive(status(false));
+    expect(
+      h
+        .last()
+        .messages()
+        .map((m) => m.kind),
+    ).toEqual(["hello"]);
+  });
+
+  test("T127 reconnect(): offline, a new connection at once; open, nothing", async () => {
+    const h = await opened();
+    h.socket.reconnect();
+    expect(h.sockets).toHaveLength(1);
+    h.last().end(1006);
+    expect(states(h).at(-1)).toBe("offline");
+    h.socket.reconnect();
+    expect(h.sockets).toHaveLength(2);
+    expect(states(h).at(-1)).toBe("connecting");
+    // The backoff's own timer was cleared: it opens no third one.
+    await h.advance(20_000);
+    expect(h.sockets).toHaveLength(2);
   });
 
   test("4000: reconnects at once", async () => {
@@ -234,9 +300,9 @@ describe("Socket: heartbeat and resend", () => {
     expect(h.events.find((e) => e.type === "submit_result")).toMatchObject({ requestId, ok: true });
   });
 
-  test("a continuation is resent as itself: the model, the conversation it continues, keepLast", async () => {
+  test("a fork is resent as itself: the model and the conversation it forks", async () => {
     const h = await opened();
-    const start = { model: { provider: "gemini", id: "g" }, from: "conv-1", keepLast: 3 };
+    const start = { model: { provider: "gemini", id: "g" }, fork: { conv: "conv-1" } };
     h.socket.submit("繼續", undefined, start);
     await h.advance(10_000);
     const subs = h

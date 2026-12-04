@@ -1,9 +1,13 @@
 import { Popover as PopoverPrimitive } from "@base-ui/react/popover";
-import type { ReactNode, RefObject } from "react";
+import { type ReactNode, type RefObject, useEffect, useState } from "react";
 import { Dialog, DialogClose, DialogContent, DialogTitle } from "@/components/ui/dialog";
 import { Drawer, DrawerClose, DrawerContent, DrawerTitle } from "@/components/ui/drawer";
 import { Popover, PopoverContent, PopoverTitle } from "@/components/ui/popover";
 import { Icon } from "./Icon.tsx";
+
+// Mounted after its button: an anchor not in the page (none drawn) gets the centred Dialog.
+const kindOf = (phone: boolean, at: { readonly ref: RefObject<HTMLElement | null> } | undefined) =>
+  phone ? "drawer" : at?.ref.current?.isConnected === true ? "popover" : "dialog";
 
 /**
  * The prototype's sheet (a head with the title and a close button, a body, a foot) in shadcn's
@@ -19,25 +23,36 @@ export function Panel(props: {
   /** The title's id: the panel is labelled by it. */
   titleId: string;
   wide?: boolean;
+  /** Where the focus goes on open, in place of the first control. */
+  initialFocus?: RefObject<HTMLElement | null>;
   onClose: () => void;
   children: ReactNode;
   foot: ReactNode;
 }) {
+  // The kind it opened as, kept until it is unmounted: swapping one open modal for another left
+  // the first one's aria-hidden and inert on the page (D11 1). A width or anchor change closes it.
+  const [kind] = useState(() => kindOf(props.phone, props.at));
+  // After each commit, not in render: a removed anchor's ref is cleared only then.
+  useEffect(() => {
+    if (kindOf(props.phone, props.at) !== kind) props.onClose();
+  });
   const look = props.wide === true ? "sheet-panel sg-popover wide" : "sheet-panel sg-popover";
   const change = (open: boolean) => {
     if (!open) props.onClose();
   };
   const close = <Icon name="close" size={15} />;
+  // Base UI's own default (the first control) when none is named.
+  const focus = props.initialFocus ?? true;
   const rest = (
     <>
       <div className="sheet-body">{props.children}</div>
       <div className="sheet-foot">{props.foot}</div>
     </>
   );
-  if (props.phone)
+  if (kind === "drawer")
     return (
       <Drawer open onOpenChange={change}>
-        <DrawerContent className={look}>
+        <DrawerContent className={look} initialFocus={focus}>
           <div className="sheet-head">
             <DrawerTitle id={props.titleId}>{props.title}</DrawerTitle>
             <DrawerClose className="sg-icon-btn" aria-label="關閉">
@@ -48,8 +63,7 @@ export function Panel(props: {
         </DrawerContent>
       </Drawer>
     );
-  // Mounted after its button: an anchor not in the page (none drawn) gets the centred Dialog.
-  if (props.at?.ref.current?.isConnected === true)
+  if (kind === "popover" && props.at !== undefined)
     return (
       // Modal: the page behind takes no presses and the focus stays in, as the sheet did.
       <Popover open onOpenChange={change} modal>
@@ -59,6 +73,7 @@ export function Panel(props: {
           side={props.at.side}
           align="end"
           sideOffset={8}
+          initialFocus={focus}
         >
           <div className="sheet-head">
             <PopoverTitle id={props.titleId}>{props.title}</PopoverTitle>
@@ -72,7 +87,7 @@ export function Panel(props: {
     );
   return (
     <Dialog open onOpenChange={change}>
-      <DialogContent className={look} showCloseButton={false}>
+      <DialogContent className={look} showCloseButton={false} initialFocus={focus}>
         <div className="sheet-head">
           <DialogTitle id={props.titleId}>{props.title}</DialogTitle>
           <DialogClose className="sg-icon-btn" aria-label="關閉">

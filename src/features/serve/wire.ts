@@ -1,5 +1,6 @@
 import type { Database } from "bun:sqlite";
 import {
+  ACTION_TEXT_CHARS,
   DATA_KEYS,
   EFFORT_NAME,
   ITEM_TEXT_BYTES,
@@ -9,11 +10,14 @@ import {
   type WireConv,
   type WireData,
   type WireItem,
+  type WireQuestion,
   type WireRunning,
 } from "@tars/protocol";
+import * as approvals from "../agent/approvals.ts";
 import { utf8Bytes } from "../agent/bytes.ts";
+import type { QuestionRecord } from "../agent/questions.ts";
 import type { Conversation } from "../agent/store.ts";
-import type { ApprovalRecord, ApprovalState, Item } from "../agent/types.ts";
+import type { ApprovalFields, ApprovalRecord, Item } from "../agent/types.ts";
 
 export interface UsageFigures {
   readonly inputTokens: number;
@@ -32,10 +36,27 @@ export interface WireLookup {
   duration(callId: string): number | undefined;
   /** A compaction's request: what it cost and when it was sent. */
   compaction(usageId: number): { costUsd: number; at: number } | undefined;
-  /** An approval's settled state; undefined while pending or when there is no such approval. */
-  decided(approvalId: string): Exclude<ApprovalState, "pending"> | undefined;
   /** The approval Auto relied on to let this call run; undefined when no Auto approval did. */
   autoBasis(callId: string): string | undefined;
+  /** The page connection that decided an approval; undefined for any other decider. */
+  decidedConn(approvalId: string): string | undefined;
+  /** The Pi entry an assistant item of the conversation was projected from. */
+  entry(convId: string, seq: number): number | undefined;
+  /** The card may be approved for the whole conversation, judged from the rows (M5-D9). */
+  allowConversation?(approvalId: string): boolean;
+  /** The page connection that answered a question card (M5-D15). */
+  answeredConn?(questionId: string): string | undefined;
+  /** When the item's row was written, by this machine's clock (M5-D7). */
+  itemAt?(convId: string, seq: number): number | undefined;
+  /** What the auto approval let run: the script's action line, or server/tool (M5-C5). */
+  autoAction?(callId: string): string | undefined;
+  /**
+   * An interrupted call that may have written outside: an external-write script, or an MCP call
+   * with an approvals row (M5-D7). A read-only one has no row, or one with other effects.
+   */
+  unknownWrite?(callId: string): boolean;
+  /** A turn's start and end (M5-D7). */
+  turnTimes?(turnId: string): { startedAt: number; endedAt?: number; state: string } | undefined;
 }
 
 export function wireLookup(db: Database): WireLookup {
@@ -47,10 +68,25 @@ export function wireLookup(db: Database): WireLookup {
      FROM usage u LEFT JOIN turns t ON t.id = u.turn_id WHERE u.id = ?`,
   );
   const times = db.query("SELECT started_at AS s, ended_at AS e FROM tool_calls WHERE id = ?");
-  const approval = db.query("SELECT state FROM approvals WHERE id = ?");
   const request = db.query("SELECT cost_usd AS costUsd, at FROM usage WHERE id = ?");
   const auto = db.query(
-    "SELECT auto_basis AS basis FROM approvals WHERE tool_call_id = ? AND decided_via = 'auto'",
+    "SELECT auto_basis AS basis, fields FROM approvals WHERE tool_call_id = ? AND decided_via = 'auto'",
+  );
+  const card = db.query("SELECT fields FROM approvals WHERE tool_call_id = ?");
+  const itemAt = db.query("SELECT created_at AS at FROM items WHERE conv_id = ? AND seq = ?");
+  const turn = db.query(
+    "SELECT started_at AS startedAt, ended_at AS endedAt, state FROM turns WHERE id = ?",
+  );
+  /** A card's fields; undefined when there is none or its content was deleted ('{}'). */
+  const fieldsOf = (row: { fields: string } | null) => {
+    if (row === null) return undefined;
+    const f = JSON.parse(row.fields) as Partial<ApprovalFields>;
+    return f.action === undefined ? undefined : (f as ApprovalFields);
+  };
+  const conn = db.query("SELECT decided_conn AS conn FROM approvals WHERE id = ?");
+  const answered = db.query("SELECT decided_conn AS conn FROM questions WHERE id = ?");
+  const entry = db.query(
+    "SELECT pi_entry AS e FROM items WHERE conv_id = ? AND seq = ? AND sub = 0 AND kind = 'assistant'",
   );
   return {
     usage: (usageId) => {
@@ -65,11 +101,37 @@ export function wireLookup(db: Database): WireLookup {
     },
     compaction: (usageId) =>
       (request.get(usageId) as { costUsd: number; at: number } | null) ?? undefined,
-    decided: (approvalId) => {
-      const state = (approval.get(approvalId) as { state: ApprovalState } | null)?.state;
-      return state === undefined || state === "pending" ? undefined : state;
-    },
     autoBasis: (callId) => (auto.get(callId) as { basis: string } | null)?.basis ?? undefined,
+    autoAction: (callId) => {
+      const f = fieldsOf(auto.get(callId) as { fields: string } | null);
+      if (f === undefined) return undefined;
+      const text = f.action === "mcp_call" ? `${f.server}/${f.tool}` : (f.actionText ?? f.summary);
+      return text.slice(0, ACTION_TEXT_CHARS);
+    },
+    unknownWrite: (callId) => {
+      const f = fieldsOf(card.get(callId) as { fields: string } | null);
+      return f?.action === "mcp_call" || f?.effects === "external-write";
+    },
+    itemAt: (convId, seq) => (itemAt.get(convId, seq) as { at: number } | null)?.at ?? undefined,
+    turnTimes: (turnId) => {
+      const r = turn.get(turnId) as {
+        startedAt: number;
+        endedAt: number | null;
+        state: string;
+      } | null;
+      if (r === null) return undefined;
+      return {
+        startedAt: r.startedAt,
+        ...(r.endedAt === null ? {} : { endedAt: r.endedAt }),
+        state: r.state,
+      };
+    },
+    decidedConn: (approvalId) =>
+      (conn.get(approvalId) as { conn: string | null } | null)?.conn ?? undefined,
+    entry: (convId, seq) => (entry.get(convId, seq) as { e: number | null } | null)?.e ?? undefined,
+    allowConversation: (approvalId) => approvals.conversationEligible(db, approvalId),
+    answeredConn: (questionId) =>
+      (answered.get(questionId) as { conn: string | null } | null)?.conn ?? undefined,
   };
 }
 
@@ -137,26 +199,27 @@ const cut = (text: string, max: number) => {
  * the wiki index included, is not sent, and neither is anything the switch does not copy (the
  * provider's native blocks, thinking keys, call ids, an error's message and detail).
  */
-export function toWire(item: Item, lookup: WireLookup): WireItem | undefined {
-  const base = { seq: item.seq, turn: item.turnId };
+export function toWire(item: Item, lookup: WireLookup, convId: string): WireItem | undefined {
+  const at = lookup.itemAt?.(convId, item.seq);
+  const base = { seq: item.seq, turn: item.turnId, ...(at === undefined ? {} : { at }) };
   switch (item.kind) {
     case "user":
-      // The carried text can be 40% of a model's window: only where it came from goes out.
-      return item.body.carriedFrom === undefined
-        ? {
-            ...base,
-            kind: "user",
-            ...cut(item.body.text, ITEM_TEXT_BYTES),
-            ...(item.body.uiCall === undefined ? {} : { uiCall: item.body.uiCall }),
-          }
-        : { ...base, kind: "carried", from: item.body.carriedFrom };
-    case "assistant":
+      return {
+        ...base,
+        kind: "user",
+        ...cut(item.body.text, ITEM_TEXT_BYTES),
+        ...(item.body.uiCall === undefined ? {} : { uiCall: item.body.uiCall }),
+      };
+    case "assistant": {
+      const entry = lookup.entry(convId, item.seq);
       return {
         ...base,
         kind: "assistant",
         ...cut(item.body.text, ITEM_TEXT_BYTES),
         state: item.body.state,
+        ...(entry === undefined ? {} : { entry }),
       };
+    }
     case "tool_call":
       return {
         ...base,
@@ -184,6 +247,12 @@ export function toWire(item: Item, lookup: WireLookup): WireItem | undefined {
         ...((basis) => (basis === undefined ? {} : { autoBasis: basis }))(
           lookup.autoBasis(item.body.callId),
         ),
+        ...((action) => (action === undefined ? {} : { autoAction: action }))(
+          lookup.autoAction?.(item.body.callId),
+        ),
+        ...(item.body.status === "interrupted" && lookup.unknownWrite?.(item.body.callId) === true
+          ? { unknownWrite: true as const }
+          : {}),
       };
     case "usage": {
       const u = lookup.usage(item.body.usageId);
@@ -211,7 +280,7 @@ export function toWire(item: Item, lookup: WireLookup): WireItem | undefined {
         ...base,
         kind: "compaction",
         ...cut(b.summary, ITEM_TEXT_BYTES),
-        ...(req === undefined ? {} : { at: req.at, costUsd: req.costUsd }),
+        ...(req === undefined ? {} : { costUsd: req.costUsd }),
         trigger: b.trigger,
         beforeTokens: b.tokensBefore,
         ...(b.keptTokens === undefined ? {} : { keptTokens: b.keptTokens }),
@@ -230,26 +299,65 @@ export const wireConv = (c: Conversation): WireConv => ({
   provider: c.provider,
   model: c.model.slice(0, 128),
   updatedAt: c.updatedAt,
-  ...(c.parentId === undefined ? {} : { parentId: c.parentId }),
+  ...(c.fork === undefined ? {} : { forkOf: c.fork.of, forkEntry: c.fork.entry }),
   effort: c.effort,
 });
 
-export const wireApproval = (a: ApprovalRecord): WireApproval => ({
-  approvalId: a.id,
-  conv: a.convId,
-  hash: a.hash,
-  action: a.fields.action,
-  script: a.fields.script,
-  version: a.fields.version,
-  summary: a.fields.summary,
-  ...(a.fields.actionText === undefined ? {} : { actionText: a.fields.actionText }),
-  effects: a.fields.effects,
-  domains: [...a.fields.domains],
-  secret: a.fields.secret,
-  argv: [...a.fields.argv],
-  expiresAt: a.expiresAt,
-  callId: a.toolCallId,
+/** ask_owner's card as every page gets it (M5-D15). */
+export const wireQuestion = (q: QuestionRecord): WireQuestion => ({
+  questionId: q.id,
+  conv: q.convId,
+  callId: q.toolCallId,
+  title: q.body.title,
+  questions: q.body.questions.map((x) => ({
+    question: x.question,
+    ...(x.multiple === true ? { multiple: true } : {}),
+    options: x.options.map((o) => ({ ...o })),
+  })),
+  expiresAt: q.expiresAt,
 });
+
+export const wireApproval = (
+  a: ApprovalRecord,
+  lookup?: Pick<WireLookup, "allowConversation">,
+): WireApproval => {
+  const f = a.fields;
+  const head = { approvalId: a.id, conv: a.convId, hash: a.hash };
+  const tail = {
+    expiresAt: a.expiresAt,
+    callId: a.toolCallId,
+    ...(lookup?.allowConversation?.(a.id) === true ? { allowConversation: true as const } : {}),
+  };
+  if (f.action === "mcp_call")
+    return {
+      ...head,
+      action: f.action,
+      server: f.server,
+      serverUrl: f.serverUrl,
+      tool: f.tool,
+      ...(f.title === undefined ? {} : { title: f.title }),
+      description: f.description,
+      arguments: f.arguments,
+      reasons: [...f.reasons],
+      toolsSha256: f.toolsSha256,
+      pinnedSha256: f.pinnedSha256,
+      ...tail,
+    };
+  return {
+    ...head,
+    action: f.action,
+    script: f.script,
+    version: f.version,
+    summary: f.summary,
+    ...(f.actionText === undefined ? {} : { actionText: f.actionText }),
+    effects: f.effects,
+    domains: [...f.domains],
+    secret: f.secret,
+    argv: [...f.argv],
+    ...(f.dangerous === true ? { dangerous: true as const } : {}),
+    ...tail,
+  };
+};
 
 /** The running text's last RUNNING_TEXT_BYTES as JSON writes them. */
 export function wireRunning(turn: string, text: string): WireRunning {

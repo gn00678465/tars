@@ -4,6 +4,7 @@ import { join } from "node:path";
 import type { TarsPaths } from "../../../src/core/paths.ts";
 import { readFileSync } from "node:fs";
 import { sha256 } from "../../../src/core/hash.ts";
+import { MODEL_TOOL_SPECS } from "../../../src/features/agent/core/mcp-plugin.ts";
 import {
   buildSystem,
   CHAT_VARIANTS,
@@ -11,7 +12,6 @@ import {
   LOCAL_ONLY_SKILLS,
   loadSkillIndex,
   PREAMBLE,
-  prefixKey,
   skillInvocationText,
   TOOL_SPECS,
 } from "../../../src/features/agent/prompt.ts";
@@ -126,23 +126,11 @@ describe("PREAMBLE", () => {
     expect(PREAMBLE).toContain("tars claude");
   });
 
-  test("lists every allowlisted tars subcommand and the three tools", () => {
-    for (const line of [
-      "script search",
-      "script list",
-      "script show",
-      "script run",
-      "secret list",
-      "cost [--json]",
-      "models list",
-      "wiki search <查詢> [--also <詞>]… [--since <日期>] [--until <日期>] [--limit <n>] [--json]",
-      "wiki list [<分類>] [--json]",
-      "wiki show <分類>/<名稱> [--json]",
-      "wiki source <對話>/<回合> [--json]",
-      "wiki status",
-    ])
-      expect(PREAMBLE).toContain(line);
-    for (const tool of TOOL_SPECS) expect(PREAMBLE).toContain(tool.name);
+  test("names the eight tools and leaves their use to the tool descriptions (T41, T81)", () => {
+    for (const tool of MODEL_TOOL_SPECS) expect(PREAMBLE).toContain(tool.name);
+    expect(PREAMBLE).not.toContain("四個");
+    expect(PREAMBLE).toContain("用法寫在各自的工具說明裡");
+    expect(PREAMBLE).not.toContain("script search <字>");
   });
 
   test("bookkeeping is offered here through fava-ledger; the other local-only flows are not", () => {
@@ -174,7 +162,9 @@ describe("PREAMBLE", () => {
 
   test("「我之前說過什麼」is answered from MEMORY.md here; changing memory is said to need tars claude", () => {
     const line = PREAMBLE.split("\n").find((l) => l.includes("我之前說過什麼")) ?? "";
-    expect(line).toContain("直接從下面的 MEMORY.md 回答，不載入 memory skill");
+    expect(line).toContain("直接從 MEMORY.md 回答，不載入 memory skill");
+    // MEMORY.md rides on the conversation's first message now, not the system prompt.
+    expect(PREAMBLE).toContain("MEMORY.md 是你對擁有者的記憶，在對話開頭的 <tars-context> 裡");
     expect(line).toContain("要在 tars claude 裡做");
   });
 
@@ -195,31 +185,24 @@ describe("PREAMBLE", () => {
 describe("buildSystem", () => {
   test("does not depend on what <data>/wiki holds", async () => {
     const paths = isolatedPaths();
-    const skills = [{ name: "a", description: "first", localOnly: false }];
-    const before = buildSystem(BOOT, skills);
+    const before = buildSystem(BOOT);
     mkdirSync(join(paths.wiki, "people"), { recursive: true });
     writeFileSync(
       paths.wikiIndex,
       "# 知識庫索引\n\n## people（1 頁）\n- [[people/x]] 王小明｜｜2026-11-19\n",
     );
     writeFileSync(join(paths.wiki, "people", "x.md"), "王小明\n");
-    expect(buildSystem(BOOT, skills)).toEqual(before);
+    expect(buildSystem(BOOT)).toEqual(before);
     expect(JSON.stringify(before)).not.toContain("王小明");
   });
 
-  test("block 1 is the preamble and the index, uncached; then each boot file as its block, cached", () => {
-    const skills = [
-      { name: "a", description: "first", localOnly: false },
-      { name: "b", description: "second", localOnly: false },
-    ];
-    const system = buildSystem(BOOT, skills);
-    expect(system).toHaveLength(3);
-    expect(system[0]).toEqual({
-      text: `${PREAMBLE}\n\n可用的 skills：\na：first\nb：second`,
-      cache: false,
-    });
-    expect(system[1]).toEqual({ text: composeBootBlock(BOOT.files[0]!), cache: true });
-    expect(system[2]).toEqual({ text: composeBootBlock(BOOT.files[1]!), cache: true });
+  test("block 1 is the preamble, uncached; block 2 SOUL.md, cached; no MEMORY.md, no skills", () => {
+    const system = buildSystem(BOOT);
+    expect(system).toEqual([
+      { text: PREAMBLE, cache: false },
+      { text: composeBootBlock(BOOT.files[0]!), cache: true },
+    ]);
+    expect(JSON.stringify(system)).not.toContain("memory text");
   });
 
   test("composeBootPrompt is the boot blocks joined, byte for byte", () => {
@@ -240,36 +223,6 @@ describe("buildSystem", () => {
     });
     expect(block.match(/<tars-file/g)).toHaveLength(1);
     expect(block.match(/<\/tars-file>/g)).toHaveLength(1);
-  });
-});
-
-describe("prefixKey", () => {
-  const base = {
-    model: "model-a",
-    effort: "medium" as const,
-    cacheTtl: "5m" as const,
-    toolResultBytes: 1024,
-    system: buildSystem(BOOT, []),
-    tools: TOOL_SPECS,
-  };
-
-  test("is the same for the same prefix", () => {
-    expect(prefixKey(base)).toBe(prefixKey({ ...base, system: buildSystem(BOOT, []) }));
-  });
-
-  test("changes with the model, effort, cache TTL, tool result size, system text and tools", () => {
-    const key = prefixKey(base);
-    for (const changed of [
-      { ...base, model: "model-b" },
-      { ...base, effort: "high" as const },
-      { ...base, effort: undefined },
-      { ...base, effort: "off" as const },
-      { ...base, cacheTtl: "1h" as const },
-      { ...base, toolResultBytes: 22000 },
-      { ...base, system: buildSystem(BOOT, [{ name: "x", description: "y", localOnly: false }]) },
-      { ...base, tools: TOOL_SPECS.slice(1) },
-    ])
-      expect(prefixKey(changed)).not.toBe(key);
   });
 });
 
@@ -321,25 +274,88 @@ describe("ledger-chat.md (beancount-ledger for tars chat and the web page)", () 
       "`query`",
       "`spending`",
       "`add`",
+      "`accounts`",
+      "`update`",
+      "`delete`",
       "直接執行 `add` 寫入",
     ])
       expect(text).toContain(part);
   });
 
-  test("accounts from the wiki's account page; queried only when it cannot tell, once; two cards", () => {
+  test("accounts from the wiki's account page; the list read with accounts only when it cannot tell, once; two cards", () => {
     const text = ledgerChat();
     for (const part of [
       "先用 wiki 的帳戶對應頁",
-      "wiki 頁已經能決定 `source` 與 `target` 時，不要用 `query` 查帳戶",
-      "才查一次帳戶，而且要用的東西放在同一個 BQL 裡",
-      "不要另外查今天的日期：在這一次查詢裡用 `today()`",
-      "這一筆總共兩張核准卡：查重複與 `add`。要查帳戶時最多三張",
+      "wiki 頁已經能決定 `source` 與 `target` 時，不要讀帳戶清單",
+      "用 `accounts` 讀一次帳戶清單，同一個對話讀過就沿用。不要用 `query` 查帳戶",
+      "日期用最後一個 `<tars-time>` 的日期，不要另外查今天的日期，也不要在查詢裡用 `today()`",
+      "這一筆總共兩張核准卡：查重複與 `add`。要讀帳戶清單時最多三張",
     ])
       expect(text).toContain(part);
     // The order the cards come in: the account page, then the duplicate check, then add.
     const at = (s: string) => text.indexOf(s);
     expect(at("先用 wiki 的帳戶對應頁")).toBeLessThan(at("查同一天、同金額的交易"));
     expect(at("查同一天、同金額的交易")).toBeLessThan(at("直接執行 `add` 寫入"));
+  });
+
+  test("pending entries are updated or deleted here; the old delete-and-rewrite is gone; the form reads accounts", () => {
+    const text = ledgerChat();
+    expect(text).not.toContain("請擁有者在 fava 刪掉原本那筆");
+    expect(text).toContain("分錄核准");
+    const form = readFileSync(join(REPO_SKILLS, "tars-mode/reference/ledger-form.md"), "utf8");
+    expect(form).toContain("`accounts`");
+    expect(form).not.toContain("```sql");
+  });
+
+  // spending lists only entries with an expense posting: a transfer or a buy is never in it,
+  // so its absence there says nothing about whether an update or delete went through.
+  test("an unclear update or delete is checked with query, never inferred from spending", () => {
+    const text = ledgerChat();
+    for (const part of [
+      "`spending` 只列有費用 posting 的交易，轉帳與買股不在裡面",
+      "用 `query` 查，不要用 `spending`",
+      "只帶 `--id`：查那一天的完整交易",
+      "對不出唯一的一筆時，直說結果不明，請擁有者在 fava 網頁確認",
+      "不要用 `spending` 推斷已刪除",
+    ])
+      expect(text).toContain(part);
+    for (const line of text.split("\n").filter((l) => l.includes("結果不明」")))
+      expect(line).not.toMatch(/(用|讀)[^，。]*`spending`(?! 推斷)/);
+  });
+
+  // spending carries only an expense summary: no payee, tags, meta, @ price or other postings.
+  // Fava's PRINT returns an empty string to the query API, so only SELECT ... entry reads it whole.
+  test("update and delete read the whole entry with SELECT DISTINCT id, entry, never from spending", () => {
+    const text = ledgerChat();
+    for (const part of [
+      "SELECT DISTINCT id, entry WHERE 'ik-<key>' IN links",
+      "SELECT DISTINCT id, entry WHERE date = 2026-08-06",
+      "不是帳本檔案裡的原文",
+      "不要猜也不要寫入，請擁有者在 fava 網頁處理",
+    ])
+      expect(text).toContain(part);
+    expect(text).not.toMatch(/\bPRINT\b/);
+    const section = (from: string, to: string) => text.slice(text.indexOf(from), text.indexOf(to));
+    const touching = [
+      section("## 更新待核准交易", "## 刪除待核准交易"),
+      section("## 刪除待核准交易", "## 分錄核准"),
+      ...text.split("\n").filter((l) => l.includes("結果不明")),
+    ];
+    for (const part of touching)
+      for (const clause of part.split(/[，。；：\n]/).filter((c) => c.includes("`spending`")))
+        expect(clause).toMatch(/不要|不能|不在|只列/);
+  });
+
+  // engine.ts asks for a listed subcommand only when the owner left it off auto_subcommands.
+  test("delete asks for the owner's consent first; the card depends on the owner's list", () => {
+    const text = ledgerChat();
+    expect(text).not.toMatch(/`delete` (一定|每次都)出/);
+    for (const part of [
+      "沒列入的子指令每次執行前都會出動作核准卡",
+      "`delete` 不建議列入自動執行清單，但無論設定為何，執行 `delete` 前都要先列出那一筆的完整 `entry`，取得擁有者明確同意",
+      "擁有者明確同意後才執行 `delete`",
+    ])
+      expect(text).toContain(part);
   });
 
   test("writes with add straight after the duplicate check: --dry-run only when the owner asks for a preview", () => {
@@ -350,10 +366,69 @@ describe("ledger-chat.md (beancount-ledger for tars chat and the web page)", () 
     }
   });
 
+  // fava needs an id on update and delete; a write of unknown outcome blocks later writes until the owner acts.
+  test("id is always sent; write_state_unknown, 500, ambiguous_entry and missing are read before the exit code", () => {
+    const text = ledgerChat();
+    for (const part of [
+      "一律帶 `--id`",
+      "`write_state_unknown`",
+      ".agent-api-write-unknown.json",
+      "`pending`",
+      "`ambiguous_entry`",
+      "`missing`",
+      "原交易已刪除，重記失敗",
+      "被刪交易的 key 不能再用",
+    ])
+      expect(text).toContain(part);
+    expect(text).not.toContain("改帶 `--id`");
+    expect(text).not.toContain("只帶 `--key`");
+
+    const reading = text.slice(text.indexOf("## 讀新增的回應"), text.indexOf("## 查花費"));
+    for (const part of [
+      "`write_state_unknown`",
+      "`write_error`",
+      "先看 stdout JSON 的 `status`、`code`、`message`，再看結束碼",
+      "絕不重送 `add` 或 `buy --write`",
+      "刪掉那個檔案",
+      "重啟 fava",
+    ])
+      expect(reading).toContain(part);
+    const exit1 = reading.split("\n").find((l) => l.startsWith("| 結束碼 1"));
+    expect(exit1).toContain("不含 stdout 已有 `status` 為 `500` 的錯誤");
+  });
+
   test("upstream beancount-ledger/SKILL.md changed: re-read it, sync ledger-chat.md, then set its upstream_sha256 to the new sha256", () => {
     const meta = frontMatter(ledgerChat());
     expect(meta?.upstream_path).toBe("beancount-ledger/SKILL.md");
     const upstream = readFileSync(join(REPO_SKILLS, "beancount-ledger/SKILL.md"));
     expect(meta?.upstream_sha256).toBe(sha256(upstream));
+  });
+});
+
+describe("bookkeeping.md (beancount-ledger for tars claude)", () => {
+  const read = (path: string) => readFileSync(join(REPO_SKILLS, path), "utf8");
+
+  test("pending entries are updated or deleted through beancount-ledger's two sections, by id", () => {
+    const text = read("tars-mode/playbooks/bookkeeping.md");
+    for (const part of [
+      "更新待核准交易",
+      "刪除待核准交易",
+      "SELECT DISTINCT id, entry",
+      "分錄核准",
+    ])
+      expect(text).toContain(part);
+    expect(text).not.toContain("請使用者在 fava 刪除原本那筆");
+    const upstream = read("beancount-ledger/SKILL.md");
+    expect(upstream).toContain("## 更新待核准交易");
+    expect(upstream).toContain("## 刪除待核准交易");
+  });
+
+  test("the route table sends a change or delete of a pending entry to bookkeeping.md", () => {
+    const rows = read("tars-mode/SKILL.md").split("\n");
+    expect(
+      rows.some(
+        (r) => r.includes("改或刪待核准的交易") && r.includes("`playbooks/bookkeeping.md`"),
+      ),
+    ).toBe(true);
   });
 });

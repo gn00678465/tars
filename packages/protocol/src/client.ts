@@ -3,12 +3,15 @@ import { envelope, id, inConv } from "./envelope.ts";
 import {
   COMPACT_FOCUS_CHARS,
   DATA_KEYS,
-  KEEP_LAST,
+  PENDING_IDS,
   TEXT_BYTES,
   UI_CHOICES,
   UI_KEY,
   UI_VALUE,
 } from "./limits.ts";
+import { mcpAdd, mcpServerRequest, mcpSignInComplete } from "./plugin.ts";
+import { questionAnswerRequest } from "./question.ts";
+import { voiceTranscribe } from "./voice.ts";
 import { wireEffort, wireModelRef } from "./wire.ts";
 import { WIKI_PATH, wikiSearchRequest, wikiSourceRequest } from "./wiki.ts";
 
@@ -30,18 +33,19 @@ export type UiContext = z.infer<typeof uiContext>;
 
 /** What a browser sends. */
 export const clientMessage = z.discriminatedUnion("kind", [
-  envelope("hello", empty),
+  /** pending: the cards the page shows waiting, for the local end to say how each ended. */
+  envelope("hello", z.strictObject({ pending: z.array(id).max(PENDING_IDS).optional() })),
   envelope("conv.list", empty),
   inConv("conv.open", z.strictObject({ before: z.number().int().positive().optional() })),
   /**
    * No conv: a new conversation. The text's byte limit is checked by parseClient.
    *
-   * model, from and keepLast are only for a new conversation (no conv): model picks its model
-   * instead of [chat]'s default; from continues that conversation in it, carrying its text, as
-   * the terminal's /model does, so from needs model; keepLast needs from. Optional: a local end
-   * older than them refuses a turn.submit that has one (strictObject), so the page offers them
-   * only after models.result came. The page can then go out before the local end is updated,
-   * which status's optional fields need (see wireStatus).
+   * model and fork are only for a new conversation (no conv): model picks its model instead of
+   * [chat]'s default; fork starts it from that conversation's reply at Pi entry `entry`, or its
+   * last complete one without it, as the terminal's /model does, so fork needs model. Optional:
+   * a local end older than them refuses a turn.submit that has one (strictObject), so the page
+   * offers them only after models.result came. The page can then go out before the local end is
+   * updated, which status's optional fields need (see wireStatus).
    *
    * effort is the level from this turn on, as the terminal's /effort: kept on the conversation.
    * It must be one the model takes. Optional and offered only when models.result lists levels,
@@ -54,12 +58,20 @@ export const clientMessage = z.discriminatedUnion("kind", [
         requestId: id,
         text: z.string().min(1).max(TEXT_BYTES),
         model: wireModelRef.optional(),
-        from: id.optional(),
-        keepLast: z.number().int().positive().max(KEEP_LAST).optional(),
+        fork: z
+          .strictObject({ conv: id, entry: z.number().int().nonnegative().optional() })
+          .optional(),
         effort: wireEffort.optional(),
+        /**
+         * Full access for the conversation this turn starts (M5-D2): only a new one, a fork
+         * included, and only for it; never a default. Offered only when status has access.
+         */
+        fullAccess: z.literal(true).optional(),
       })
-      .refine((p) => p.from === undefined || p.model !== undefined, "from needs model")
-      .refine((p) => p.keepLast === undefined || p.from !== undefined, "keepLast needs from"),
+      .refine((p) => p.fork === undefined || p.model !== undefined, "fork needs model"),
+  ).refine(
+    (m) => m.conv === undefined || m.p.fullAccess === undefined,
+    "fullAccess needs a new conversation",
   ),
   inConv("turn.abort", empty),
   /**
@@ -85,12 +97,40 @@ export const clientMessage = z.discriminatedUnion("kind", [
   ),
   envelope(
     "approval.decide",
-    z.strictObject({
-      approvalId: id,
-      decision: z.enum(["approved", "denied"]),
-      hash: z.string().length(64),
-    }),
+    z
+      .strictObject({
+        approvalId: id,
+        decision: z.enum(["approved", "denied"]),
+        hash: z.string().length(64),
+        /**
+         * Approve this one and, in this conversation, the same script version and subcommand, or
+         * the same MCP server, tool and definitions, from now on (M5-D9). Only with approved; the
+         * local end decides whether the card may take it.
+         */
+        scope: z.literal("conversation").optional(),
+      })
+      .refine((p) => p.scope === undefined || p.decision === "approved", "scope needs approved"),
   ),
+  /**
+   * Full access for an existing conversation, on or off (M5-D2); answered by ack and a
+   * conv.access to every page. Offered only when status has access.
+   */
+  inConv("conv.access.set", z.strictObject({ full: z.boolean() })),
+  /** Takes back one of the conversation's allow-for-this-conversation rules, or all of them. */
+  inConv("conv.allow.revoke", z.strictObject({ ruleId: z.union([id, z.literal("all")]) })),
+  /** The owner's answers to a question card (M5-D15), one per question in order. */
+  envelope("question.answer", questionAnswerRequest),
+  /**
+   * The page's waiting cards past hello.pending's room: the local end sends how each ended that
+   * has, then ack. Sent in turn, the next after the ack; only when status has access.
+   */
+  envelope("pending.check", z.strictObject({ ids: z.array(id).min(1).max(PENDING_IDS) })),
+  /**
+   * One recording to turn into text, answered by voice.result with re = this id; conv is where
+   * the page was, for the books only. A local end older than it answers bad_message, so the page
+   * offers the microphone only when status says voice.
+   */
+  envelope("voice.transcribe", voiceTranscribe),
   /**
    * Switches the page's approval mode (M5 story 3), one for every device; the local end keeps it
    * and says it in status. A local end older than it answers bad_message, so the page offers the
@@ -109,6 +149,19 @@ export const clientMessage = z.discriminatedUnion("kind", [
   envelope("wiki.page", z.strictObject({ path: z.string().regex(WIKI_PATH) })),
   envelope("wiki.search", wikiSearchRequest),
   envelope("wiki.source", wikiSourceRequest),
+  /**
+   * The Plugin page (plugin.ts). A local end older than these answers bad_message: the page
+   * offers the Plugin page only after plugin.list.result came.
+   */
+  envelope("plugin.list", empty),
+  envelope("mcp.list", empty),
+  envelope("mcp.add", mcpAdd),
+  envelope("mcp.signin.start", mcpServerRequest),
+  envelope("mcp.signin.complete", mcpSignInComplete),
+  envelope("mcp.reconnect", mcpServerRequest),
+  envelope("mcp.refresh", mcpServerRequest),
+  envelope("mcp.unlink", mcpServerRequest),
+  envelope("mcp.remove", mcpServerRequest),
 ]);
 
 export type ClientMessage = z.infer<typeof clientMessage>;

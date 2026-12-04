@@ -1,7 +1,10 @@
 // @vitest-environment jsdom
-// Two or more cards from other conversations go behind a pager (M4-P4b): one shown at a time, the
-// rest not in the page. Only the arrows change the card shown; a decision, a card that comes, a
-// timer or a key do not. Each test here is an invariant of the brief (11–16) or of the design.
+// Two or more cards waiting go behind the dock's pager (M4-P4b, M5 The Dock Rule): one shown at a
+// time, the rest not in the page. Only the arrows change the card shown by choice; when the one
+// shown goes (decided here or elsewhere, expired), the next takes its place (T124 (c)). A card
+// that comes, a timer or a key change nothing. Each test here is an invariant of the brief
+// (11–16) or of the design, through App and the Dock together; the Dock alone is in
+// components/Dock.test.tsx.
 import { act } from "react";
 import { afterEach, describe, expect, test, vi } from "vite-plus/test";
 import { App } from "./App.tsx";
@@ -38,7 +41,10 @@ const request = (n: number, conv: string, effects = "read") =>
     },
   });
 
-/** The page open on 對話 9, with cards from other conversations as `n` asks (1 → conv-1 …). */
+/** The alert's sentence is made a task after the cards come (announce.ts). */
+const told = () => act(async () => new Promise((r) => setTimeout(r, 0)));
+
+/** The page open on 對話 5 (conv-9), with cards from other conversations as `n` asks (1 → conv-1 …). */
 async function dock(...ns: number[]) {
   const h = socketHarness();
   const r = await render(<App socket={h.socket} now={h.now} />);
@@ -49,28 +55,31 @@ async function dock(...ns: number[]) {
   });
   await act(async () =>
     (
-      [...r.root.querySelectorAll<HTMLButtonElement>(".conv-item")].find((b) =>
+      [...r.root.querySelectorAll<HTMLButtonElement>(".side-bar .conv")].find((b) =>
         b.textContent?.startsWith("對話 5"),
       ) as HTMLButtonElement
     ).click(),
   );
-  for (const n of ns) await act(async () => h.last().receive(request(n, `conv-${n}`)));
+  // Each in a task of its own: the alert says each as it comes, not together.
+  for (const n of ns) {
+    await act(async () => h.last().receive(request(n, `conv-${n}`)));
+    await told();
+  }
   const q = <T extends Element>(sel: string) => r.root.querySelector<T>(sel);
-  const cards = () => [...r.root.querySelectorAll<HTMLElement>(".pinned-approvals .approval-card")];
+  const cards = () => [...r.root.querySelectorAll<HTMLElement>("section.dock article.approval")];
   /** The scripts of the cards in the dock's page. */
-  const inPage = () =>
-    cards().map((c) => c.querySelector(".approval-subtitle")?.textContent?.split(" @")[0]);
+  const inPage = () => cards().map((c) => c.querySelector(".csub")?.textContent?.split(" @")[0]);
   const button = (which: "approve" | "deny") =>
-    cards()[0]?.querySelectorAll<HTMLButtonElement>(".approval-actions button")[
-      which === "deny" ? 0 : 1
-    ];
+    cards()[0]?.querySelector<HTMLButtonElement>(which === "deny" ? ".btn.deny" : ".split .act") ??
+    undefined;
   const press = (which: "approve" | "deny") =>
     act(async () => {
       const b = button(which);
       if (b === undefined) throw new Error(`no ${which} button`);
       b.click();
     });
-  const arrow = (dir: "prev" | "next") => q<HTMLButtonElement>(`.pager-${dir}`);
+  const arrow = (dir: "prev" | "next") =>
+    q<HTMLButtonElement>(`.dock [aria-label="${dir === "prev" ? "上一張" : "下一張"}"]`);
   const go = (dir: "prev" | "next") => act(async () => arrow(dir)?.click());
   const decisions = () =>
     h
@@ -89,25 +98,43 @@ async function dock(...ns: number[]) {
           server("approval.resolved", { approvalId: `approval-${n}`, state, via: "remote" }),
         ),
     );
-  const close = () =>
-    act(async () => q<HTMLButtonElement>('.pinned-approvals button[aria-label="關閉"]')?.click());
-  const meta = () => q(".pager-meta")?.textContent;
-  return { h, ...r, q, cards, inPage, button, press, arrow, go, decisions, resolve, close, meta };
+  /** The pager's place, as 1／3; undefined without a pager. */
+  const num = () => q(".dock .pager .num")?.textContent ?? undefined;
+  /** The card shown's state tag. */
+  const status = () => cards()[0]?.querySelector(".tags .tag:last-child")?.textContent;
+  const frame = () => q<HTMLElement>(".dock-page");
+  return {
+    h,
+    ...r,
+    q,
+    cards,
+    inPage,
+    button,
+    press,
+    arrow,
+    go,
+    decisions,
+    resolve,
+    num,
+    status,
+    frame,
+  };
 }
 
 describe("one card from another conversation", () => {
-  test("no pager: the card as before; decided, it goes with its result", async () => {
+  test("no pager: the card with where it is from; decided, it goes with its result", async () => {
     const t = await dock(1);
-    expect(t.q(".pager")).toBeNull();
-    expect(t.q(".pinned-approvals")?.classList.contains("paged")).toBe(false);
-    expect(t.q(".approval-origin-title")?.textContent).toBe("對話 1");
+    expect(t.num()).toBeUndefined();
+    expect(t.arrow("next")).toBeNull();
+    expect(t.q(".dock .label.from")?.textContent).toBe("待核准，來自「對話 1」");
     await t.press("deny");
-    // Waiting for its result, the card and its bar stay.
-    expect(t.q(".approval-origin-actions")?.textContent).toBe("跳至該對話");
-    // Until 2026-11-26 it then stayed decided, with 關閉 after 跳至該對話; the owner: nothing
-    // waiting, no dock. One decided is shown only beside one waiting, so behind the pager.
+    // Waiting for its result, the card and where it is from stay.
+    expect(t.inPage()).toEqual(["s1"]);
+    expect(t.status()).toBe("送出決定中…");
+    expect(t.q(".dock .pager")?.textContent).toContain("跳至該對話");
+    // Nothing waiting, no dock; the thread keeps the record.
     await t.resolve(1, "denied");
-    expect(t.q(".pinned-approvals")).toBeNull();
+    expect(t.q("section.dock")).toBeNull();
     t.unmount();
   });
 });
@@ -116,52 +143,38 @@ describe("two or more: behind the pager", () => {
   test("one card in the page; the others' buttons are not there to press, focus or click (11)", async () => {
     const t = await dock(1, 2, 3);
     expect(t.inPage()).toEqual(["s1"]);
-    const approve = [...t.root.querySelectorAll(".pinned-approvals button")].filter(
-      (b) => b.textContent?.includes("核准執行") || b.textContent?.includes("拒絕"),
+    const decide = [...t.root.querySelectorAll("section.dock button")].filter(
+      (b) => b.textContent === "允許一次" || b.textContent === "拒絕（預設）",
     );
-    expect(approve).toHaveLength(2);
+    expect(decide).toHaveLength(2);
     expect(t.root.textContent).not.toContain("s2 @");
     expect(t.root.textContent).not.toContain("s3 @");
     t.unmount();
   });
 
-  test("the header: a named group, 1/3, its state, arrows named with what waits that way", async () => {
+  test("the header: a named group, 1／3, the card's state, arrows named for the way they go", async () => {
     const t = await dock(1, 2, 3);
-    expect(t.q('[role="group"]')?.getAttribute("aria-label")).toBe("待核准 1／3");
-    expect(t.q(".pinned-head")?.textContent).toBe("其他對話的核准（3） · 共 3 張待核准");
-    expect(t.meta()).toContain("1/3· 待核准");
-    expect(t.arrow("prev")?.getAttribute("aria-label")).toBe("上一張待核准");
-    expect(t.arrow("next")?.getAttribute("aria-label")).toBe(
-      "下一張待核准（這個方向還有 2 張待核准）",
-    );
-    expect(t.arrow("next")?.querySelector(".pager-badge")?.textContent).toBe("2");
+    expect(t.q('.dock [role="group"]')?.getAttribute("aria-label")).toBe("第 1 張，共 3 張");
+    expect(t.num()).toBe("1／3");
+    expect(t.status()).toBe("待核准");
+    expect(t.arrow("prev")).not.toBeNull();
+    expect(t.arrow("next")).not.toBeNull();
     // Not a tablist: no roles a screen reader would take for one.
     expect(t.q('[role="tablist"], [role="tab"]')).toBeNull();
     t.unmount();
   });
 
-  test("the head's count is all those waiting: changing card leaves it, and it is not live", async () => {
+  test("the count is those still waiting; only the pager's own line is live in the dock", async () => {
     const t = await dock(1, 2, 3);
     await t.resolve(2);
-    const head = () => t.q(".pinned-head")?.textContent;
-    expect(head()).toBe("其他對話的核准（3） · 共 2 張待核准");
+    expect(t.num()).toBe("1／2");
     await t.go("next");
-    expect(head()).toBe("其他對話的核准（3） · 共 2 張待核准");
+    expect(t.num()).toBe("2／2");
     // Only the pager's own line speaks on a change of card.
-    expect(t.q(".pinned-head [aria-live], .pinned-head[aria-live]")).toBeNull();
-    expect(t.root.querySelectorAll(".pinned-approvals [aria-live]")).toHaveLength(1);
+    expect(t.root.querySelectorAll("section.dock [aria-live]")).toHaveLength(1);
     for (const n of [1, 3]) await t.resolve(n);
-    // Nothing waiting, no dock and no head (owner, 2026-11-26).
-    expect(head()).toBeUndefined();
-    t.unmount();
-  });
-
-  test("decided, the card goes back to its top, where its × comes", async () => {
-    const t = await dock(1, 2);
-    const scroll = t.q(".pinned-scroll") as HTMLElement;
-    scroll.scrollTop = 500;
-    await t.press("approve");
-    expect(scroll.scrollTop).toBe(0);
+    // Nothing waiting, no dock and no pager (owner, 2026-11-26).
+    expect(t.q("section.dock")).toBeNull();
     t.unmount();
   });
 
@@ -182,24 +195,25 @@ describe("two or more: behind the pager", () => {
     t.unmount();
   });
 
-  test("a decision does not move on: the card stays, sent, then decided, with no buttons", async () => {
+  test("a decision does not move on: the card stays while sent, with its buttons off; its result takes it away", async () => {
     const t = await dock(1, 2);
     await t.press("approve");
     expect(t.inPage()).toEqual(["s1"]);
-    expect(t.meta()).toContain("1/2· 等待本機回應");
+    expect([t.num(), t.status()]).toEqual(["1／2", "送出決定中…"]);
+    expect(t.button("approve")?.disabled).toBe(true);
+    expect(t.button("deny")?.disabled).toBe(true);
     await t.resolve(1);
-    expect(t.inPage()).toEqual(["s1"]);
-    expect(t.meta()).toContain("1/2· 已決定（已核准）");
-    expect(t.button("approve")).toBeUndefined();
+    expect(t.inPage()).toEqual(["s2"]);
+    expect(t.num()).toBeUndefined();
     expect(t.decisions()).toEqual(["approved@approval-1"]);
     t.unmount();
   });
 
-  test("decided, the focus stays on that card's box, in no other card (12)", async () => {
+  test("decided, the focus stays on that card's frame, in no other card (12)", async () => {
     const t = await dock(1, 2);
     t.button("deny")?.focus();
     await t.press("deny");
-    expect(document.activeElement?.classList.contains("pager-card")).toBe(true);
+    expect(document.activeElement).toBe(t.frame());
     expect(document.activeElement?.textContent).toContain("s1 @");
     // A second Enter on it presses nothing.
     await act(async () => (document.activeElement as HTMLElement).click());
@@ -241,25 +255,32 @@ describe("two or more: behind the pager", () => {
     t.unmount();
   });
 
-  test("the first decided elsewhere, then › : the next card's deny does not take the focus (12)", async () => {
+  test("one decided elsewhere, then › : the next card's deny does not take the focus (12)", async () => {
     // Held, Enter on › would change the card and then deny the one changed to, unread.
-    const t = await dock(1, 2);
+    const t = await dock(1, 2, 3);
     await t.resolve(1, "denied");
+    expect(t.inPage()).toEqual(["s2"]);
     const next = t.arrow("next") as HTMLButtonElement;
     next.focus();
     await t.go("next");
-    expect(t.inPage()).toEqual(["s2"]);
+    expect(t.inPage()).toEqual(["s3"]);
     expect(document.activeElement).toBe(next);
     t.unmount();
   });
 
-  test("decided behind the pager, a card waiting in the thread does not take the focus (12)", async () => {
+  test("a card of the open conversation behind the pager takes no focus; decided, the focus is on the frame (12)", async () => {
     const t = await dock(1, 2);
+    // s1 came alone and took the focus; nothing that comes after moves it.
+    const before = document.activeElement;
+    expect(before).toBe(t.button("deny"));
     await act(async () => t.h.last().receive(request(9, "conv-9")));
-    expect(document.activeElement?.closest(".thread-scroll")).not.toBeNull();
+    // In the dock as every card waiting is, not in the thread.
+    expect(t.q(".thread-scroll article.approval")).toBeNull();
+    expect(t.num()).toBe("1／3");
+    expect(document.activeElement).toBe(before);
     t.button("deny")?.focus();
     await t.press("deny");
-    expect(document.activeElement?.classList.contains("pager-card")).toBe(true);
+    expect(document.activeElement).toBe(t.frame());
     t.unmount();
   });
 
@@ -268,17 +289,36 @@ describe("two or more: behind the pager", () => {
     await t.go("next");
     await act(async () => t.h.last().receive(request(3, "conv-3")));
     expect(t.inPage()).toEqual(["s2"]);
-    expect(t.meta()).toContain("2/3");
-    expect(t.arrow("next")?.querySelector(".pager-badge")?.textContent).toBe("1");
+    expect(t.num()).toBe("2／3");
     t.unmount();
   });
 
-  test("decided elsewhere, or expired, the card shown stays shown (15)", async () => {
+  test("T124 (b) three cards from other conversations: one press of 下一張 shows the second", async () => {
     const t = await dock(1, 2, 3);
-    await t.resolve(1, "approved");
-    expect(t.inPage()).toEqual(["s1"]);
-    await t.resolve(1, "expired");
-    expect(t.inPage()).toEqual(["s1"]);
+    expect([t.num(), t.inPage()]).toEqual(["1／3", ["s1"]]);
+    await t.go("next");
+    expect([t.num(), t.inPage()]).toEqual(["2／3", ["s2"]]);
+    expect(t.q(".dock .label.from")?.textContent).toBe("待核准，來自「對話 2」");
+    t.unmount();
+  });
+
+  test("T124 (c) the card shown decided elsewhere: the next one shows at once; the last, the one before", async () => {
+    const t = await dock(1, 2, 3);
+    await t.go("next");
+    expect(t.inPage()).toEqual(["s2"]);
+    await act(async () =>
+      t.h.last().receive(
+        server("approval.resolved", {
+          approvalId: "approval-2",
+          state: "approved",
+          via: "remote",
+          source: "other_device",
+        }),
+      ),
+    );
+    expect([t.num(), t.inPage()]).toEqual(["2／2", ["s3"]]);
+    await t.resolve(3, "expired");
+    expect([t.num(), t.inPage()]).toEqual([undefined, ["s1"]]);
     t.unmount();
   });
 
@@ -291,7 +331,7 @@ describe("two or more: behind the pager", () => {
 
   test("arrow keys on the page or on the pager do not change the card", async () => {
     const t = await dock(1, 2);
-    for (const target of [document.body, t.q(".pager") as HTMLElement, t.arrow("next")!])
+    for (const target of [document.body, t.q(".dock .pager") as HTMLElement, t.arrow("next")!])
       for (const key of ["ArrowRight", "ArrowLeft", "ArrowDown", "PageDown"]) {
         await act(
           async () =>
@@ -304,10 +344,13 @@ describe("two or more: behind the pager", () => {
 
   test("changed to, a card starts at its top", async () => {
     const t = await dock(1, 2);
-    const scroll = t.q(".pinned-scroll") as HTMLElement;
-    scroll.scrollTop = 400;
+    const body = t.q(".dock .cbody") as HTMLElement;
+    body.scrollTop = 400;
     await t.go("next");
-    expect(scroll.scrollTop).toBe(0);
+    const now = t.q(".dock .cbody") as HTMLElement;
+    // A card of its own, not the last one's scrolled body.
+    expect(now).not.toBe(body);
+    expect(now.scrollTop).toBe(0);
     t.unmount();
   });
 
@@ -320,7 +363,7 @@ describe("two or more: behind the pager", () => {
       await t.press("approve");
       expect(t.decisions(), `${gap} ms`).toEqual(["approved@approval-1"]);
       // Nothing about it changed: still waiting.
-      expect(t.meta()).toContain("2/2· 待核准");
+      expect([t.num(), t.status()]).toEqual(["2／2", "待核准"]);
       t.unmount();
     }
     const t = await dock(1, 2);
@@ -334,11 +377,9 @@ describe("two or more: behind the pager", () => {
 });
 
 describe("the card shown goes: which takes its place (15)", () => {
-  test("closed: the next one waiting from its place, held 1000 ms as not chosen, the wait restarting", async () => {
+  test("the next one waiting from its place, held 1000 ms as not chosen, the wait restarting", async () => {
     const t = await dock(1, 2, 3);
     await t.resolve(1);
-    await act(async () => t.h.advance(5_000));
-    await t.close();
     expect(t.inPage()).toEqual(["s2"]);
     await t.press("approve");
     expect(t.decisions()).toEqual([]);
@@ -353,11 +394,10 @@ describe("the card shown goes: which takes its place (15)", () => {
 
   test("none waiting after it: the nearest one waiting before it", async () => {
     const t = await dock(1, 2, 3);
-    await t.resolve(3);
     await t.go("next");
     await t.go("next");
     expect(t.inPage()).toEqual(["s3"]);
-    await t.close();
+    await t.resolve(3);
     expect(t.inPage()).toEqual(["s2"]);
     t.unmount();
   });
@@ -366,9 +406,10 @@ describe("the card shown goes: which takes its place (15)", () => {
   test("none waiting at all: no dock, and one that comes after is shown", async () => {
     const t = await dock(1, 2, 3);
     for (const n of [1, 2, 3]) await t.resolve(n);
-    expect(t.q(".pinned-approvals")).toBeNull();
+    expect(t.q("section.dock")).toBeNull();
     await act(async () => t.h.last().receive(request(4, "conv-4")));
-    expect(t.q(".pinned-head")?.textContent).toBe("其他對話的核准（4） · 共 1 張待核准");
+    expect(t.q(".dock .label.from")?.textContent).toBe("待核准，來自「對話 4」");
+    expect(t.num()).toBeUndefined();
     expect(t.inPage()).toEqual(["s4"]);
     t.unmount();
   });
@@ -383,7 +424,7 @@ describe("the card shown goes: which takes its place (15)", () => {
           server("conv.snapshot", { epoch: "epoch-2", more: false, items: [] }, { conv: "conv-9" }),
         ),
     );
-    expect(t.q(".pinned-approvals")).toBeNull();
+    expect(t.q("section.dock")).toBeNull();
     for (const n of [4, 1]) await act(async () => t.h.last().receive(request(n, `conv-${n}`)));
     expect(t.inPage()).toEqual(["s4"]);
     // Not held: it was shown as the dock came, not put in another's place.
@@ -394,14 +435,12 @@ describe("the card shown goes: which takes its place (15)", () => {
 });
 
 describe("held: each way a card is put before a hand that was pressing (pager_review.md 6)", () => {
-  test("two, the first decided and closed: the one left, put there, is held 1000 ms (M4)", async () => {
-    // Pressed on by keyboard, Enter on × then again would deny the one left, unread.
+  test("two, the first decided and its result in: the one left, put there, is held 1000 ms (M4)", async () => {
+    // Pressed on by keyboard, Enter held on deny would deny the one put there, unread.
     const t = await dock(1, 2);
     await t.press("deny");
     await t.resolve(1, "denied");
-    await act(async () => t.h.advance(5_000));
-    await t.close();
-    expect(t.q(".pager")).toBeNull();
+    expect(t.num()).toBeUndefined();
     expect(t.inPage()).toEqual(["s2"]);
     await t.press("deny");
     await act(async () => t.h.advance(999));
@@ -416,8 +455,6 @@ describe("held: each way a card is put before a hand that was pressing (pager_re
   test("a card put there, pressed at 600 ms and again at 1100 ms: the wait starts again, not sent (M5)", async () => {
     const t = await dock(1, 2, 3);
     await t.resolve(1);
-    await act(async () => t.h.advance(5_000));
-    await t.close();
     expect(t.inPage()).toEqual(["s2"]);
     await act(async () => t.h.advance(600));
     await t.press("approve");
@@ -469,85 +506,100 @@ describe("held: each way a card is put before a hand that was pressing (pager_re
       onClick?.({ preventDefault: vi.fn(), stopPropagation: vi.fn(), currentTarget: approve }),
     );
     expect(t.decisions()).toEqual([]);
-    expect(document.activeElement?.classList.contains("pager-card")).toBe(false);
+    expect(document.activeElement).not.toBe(t.frame());
     t.unmount();
   });
 });
 
 describe("the focus does not drop to the page (pager_review.md 2)", () => {
-  test("× on a decided card, two left: the focus goes to the box of the one put there", async () => {
+  test("decided here, its result in, two left: the focus stays on the frame, now the one put there", async () => {
     const t = await dock(1, 2, 3);
+    t.button("deny")?.focus();
     await t.press("deny");
     await t.resolve(1, "denied");
-    const shut = t.q<HTMLButtonElement>('.pinned-approvals button[aria-label="關閉"]');
-    shut?.focus();
-    expect(document.activeElement).toBe(shut);
-    await t.close();
     expect(t.inPage()).toEqual(["s2"]);
     expect(document.activeElement).not.toBe(document.body);
-    expect(document.activeElement?.classList.contains("pager-card")).toBe(true);
+    expect(document.activeElement).toBe(t.frame());
     expect(document.activeElement?.textContent).toContain("s2 @");
     t.unmount();
   });
 
-  test("the card shown decided elsewhere, its deny focused: the focus goes to its box", async () => {
-    const t = await dock(1, 2);
+  test("the card shown decided elsewhere, its deny focused: the focus goes to the frame", async () => {
+    const t = await dock(1, 2, 3);
     t.button("deny")?.focus();
     await t.resolve(1, "approved");
-    expect(t.button("deny")).toBeUndefined();
+    expect(t.inPage()).toEqual(["s2"]);
     expect(document.activeElement).not.toBe(document.body);
-    expect(document.activeElement?.classList.contains("pager-card")).toBe(true);
+    expect(document.activeElement).toBe(t.frame());
     t.unmount();
   });
 
-  test("the focus elsewhere (the composer): a card closed or decided there does not take it", async () => {
+  test("the focus elsewhere (the composer): a card put there or decided does not take it", async () => {
     const t = await dock(1, 2, 3);
-    await t.resolve(1);
     const area = t.q<HTMLTextAreaElement>("textarea");
     area?.focus();
-    await t.close();
+    await t.resolve(1);
     await t.resolve(2);
+    expect(t.inPage()).toEqual(["s3"]);
     expect(document.activeElement).toBe(area);
     t.unmount();
   });
 });
 
 describe("what a screen reader is told (16)", () => {
-  test("a card that comes is announced as before; changing card says which, once", async () => {
+  const alert = () => document.querySelector('[role="alert"]')?.textContent;
+
+  test("a card that comes is announced; changing card says which, once", async () => {
     const t = await dock(1);
-    const alert = () => document.querySelector('[role="alert"]')?.textContent;
     await act(async () => t.h.last().receive(request(2, "conv-2")));
+    await told();
     expect(alert()).toContain("s2");
-    const said = () => t.q('.pinned-approvals .sr-only[aria-live="polite"]')?.textContent;
+    const said = () => t.q('section.dock .sr-only[aria-live="polite"]')?.textContent;
     expect(said()).toBe("");
     await t.go("next");
-    expect(said()).toBe("第 2 張，共 2 張：對話 2，s2，待核准");
+    expect(said()).toBe("第 2 張，共 2 張：做一件事，s2 @ v1，待核准");
     await act(async () => t.h.last().receive(request(3, "conv-3")));
-    expect(said()).toBe("第 2 張，共 2 張：對話 2，s2，待核准");
+    expect(said()).toBe("第 2 張，共 2 張：做一件事，s2 @ v1，待核准");
     t.unmount();
   });
 
   test("one not shown that comes says where it is, and names no focus: Enter would decide the one shown", async () => {
     const t = await dock(1);
-    const alert = () => document.querySelector('[role="alert"]')?.textContent;
-    // One pinned: as before.
+    await told();
+    // One alone: its focus is on deny.
     expect(alert()).toBe("需要核准：執行腳本 s1，影響read，不連線。預設焦點在拒絕按鈕。");
     await act(async () => t.h.last().receive(request(2, "conv-2", "external-write")));
+    await told();
     expect(alert()).toBe(
       "另有一張待核准（第 2 張，共 2 張）：執行腳本 s2，影響寫外部，不連線。按下一張查看。",
     );
     expect(alert()).not.toContain("焦點");
     await t.go("next");
     await act(async () => t.h.last().receive(request(3, "conv-3")));
+    await told();
     expect(alert()).toContain("另有一張待核准（第 3 張，共 3 張）");
     t.unmount();
   });
 
-  test("a card of the conversation open, behind the pager or not, is announced as before", async () => {
+  test("a card of the open conversation behind the pager is said as any other card not shown", async () => {
     const t = await dock(1, 2);
     await act(async () => t.h.last().receive(request(9, "conv-9")));
-    expect(document.querySelector('[role="alert"]')?.textContent).toBe(
-      "需要核准：執行腳本 s9，影響read，不連線。預設焦點在拒絕按鈕。",
+    await told();
+    expect(alert()).toBe(
+      "另有一張待核准（第 3 張，共 3 張）：執行腳本 s9，影響read，不連線。按下一張查看。",
+    );
+    t.unmount();
+  });
+
+  test("T124 (a) two approval.request in one tick: the alert says 需要核准 2 張 with both actions", async () => {
+    const t = await dock();
+    await act(async () => {
+      t.h.last().receive(request(1, "conv-1"));
+      t.h.last().receive(request(2, "conv-9", "external-write"));
+    });
+    await told();
+    expect(alert()).toBe(
+      "需要核准 2 張：執行腳本 s1，影響read，不連線；執行腳本 s2，影響寫外部，不連線。預設焦點在拒絕按鈕。",
     );
     t.unmount();
   });

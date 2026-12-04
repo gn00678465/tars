@@ -17,27 +17,47 @@ import {
   type WireStatus,
 } from "@tars/protocol";
 import { sha256 } from "../../core/hash.ts";
-import type { TarsPaths } from "../../core/paths.ts";
+import type { Env, TarsPaths } from "../../core/paths.ts";
 import * as approvals from "../agent/approvals.ts";
+import * as questions from "../agent/questions.ts";
 import { findModel, loadCatalog, resolve, type Catalog } from "../agent/catalog.ts";
 import { isEffort, supported } from "../agent/effort.ts";
 import { defaultStart, modelChoices } from "../agent/start.ts";
 import { PROVIDERS, type SecretStore } from "../../core/secrets.ts";
+import type { McpService } from "../mcp/service.ts";
 import type { TarsConfig } from "../agent/config.ts";
 import { budgetStatuses } from "../agent/cost-command.ts";
 import { latestAdjustment, spent } from "../agent/ledger.ts";
-import type { Engine, TurnInput } from "../agent/engine.ts";
+import type { Engine, TurnInput } from "../agent/core/engine.ts";
 import type { Log } from "../agent/log.ts";
 import { loadSkillIndex } from "../agent/prompt.ts";
 import * as store from "../agent/store.ts";
 import { formMessage } from "../agent/ui-form.ts";
 import type { AccessVerifier, Registry } from "./access.ts";
-import { alreadyDecided, broadcast, message, RemoteFrontend, type Hub } from "./remote-frontend.ts";
+import {
+  broadcast,
+  decideApproval,
+  message,
+  RemoteFrontend,
+  sourceOf,
+  wireVia,
+  type Hub,
+} from "./remote-frontend.ts";
+import { answerMcp, type McpRequest } from "./mcp.ts";
 import { answerWiki, type WikiRequest } from "./wiki.ts";
-import type { ReasonData } from "../agent/types.ts";
+import type { ReasonData, UserItem } from "../agent/types.ts";
 import { convContext } from "./context.ts";
 import { catalogTable, priceWarnings } from "./prices.ts";
-import { toWire, wireApproval, wireBytes, wireConv, wireData, wireRunning } from "./wire.ts";
+import {
+  toWire,
+  wireApproval,
+  wireBytes,
+  wireConv,
+  wireData,
+  wireQuestion,
+  wireRunning,
+} from "./wire.ts";
+import { transcribe, voiceStatus, type VoiceOutcome, type VoiceStatus } from "./voice.ts";
 
 /** Close codes the local end gives a browser connection. */
 export const DROP = { auth: 4003, keys: 4004, flood: 4005 } as const;
@@ -75,6 +95,11 @@ export interface DispatchDeps {
   certExpiresAt?(): number | undefined;
   /** The keyring, to tell models.get which providers have a key. */
   readonly secrets: Pick<SecretStore, "get">;
+  /** The owner's MCP servers, for the Plugin page. */
+  readonly mcp: McpService;
+  /** For the OpenRouter endpoint a transcription goes to: e2e points it at a fake. */
+  readonly env: Env;
+  warn(line: string): void;
 }
 
 interface Current {
@@ -89,10 +114,12 @@ type Of<K extends ClientMessage["kind"]> = Extract<ClientMessage, { kind: K }>;
 /** How a turn starts besides its text; uiCall only with a conversation (a sent form). */
 interface Start {
   readonly model: { readonly provider: string; readonly id: string } | undefined;
-  readonly parent: store.Conversation | undefined;
-  readonly keepLast: number | undefined;
+  /** Contract 10: the conversation a new one forks from, at its reply `entry` or its last one. */
+  readonly fork: { readonly source: store.Conversation; readonly entry?: number } | undefined;
   readonly effort: string | undefined;
   readonly uiCall: string | undefined;
+  /** Full access for the new conversation, a fork included (M5-D2). */
+  readonly fullAccess: boolean;
 }
 
 /**
@@ -118,13 +145,42 @@ export class Dispatch {
   private readonly queues = new Map<string, Queue>();
   private readonly epoch: string;
   private skillCache: { at: number; skills: NonNullable<WireStatus["skills"]> } | undefined;
+  private voiceCache: { at: number; voice: VoiceStatus } | undefined;
+  /**
+   * Each connection's transcription under way: one at a time, run beside the connection's
+   * queue, since a transcription may take a minute and the page's other requests must not wait.
+   */
+  private readonly voices = new Map<string, AbortController>();
 
   constructor(private readonly d: DispatchDeps) {
     this.epoch = store.readEpoch(d.db);
+    // Every page, not only the one that asked: full access shows on each device (M5-D5).
+    d.engine.onAccessChange((conv) =>
+      broadcast(d.hub, () => message(d.hub, "conv.access", this.accessOf(conv))),
+    );
+  }
+
+  private accessOf(conv: string): Extract<ServerMessage, { kind: "conv.access" }>["p"] {
+    const a = this.d.engine.access(conv);
+    return { conv, full: a.full, allows: a.allows.map((r) => ({ id: r.id, label: r.label })) };
   }
 
   get registry(): Registry {
     return this.d.hub.registry;
+  }
+
+  /**
+   * A turn runs and has no card pending: a tool's child may be running. Read from approvals, the
+   * cards' only owner, since the engine's gate waits on a card without telling this side.
+   */
+  mayRunTool(): boolean {
+    const c = this.current;
+    if (c === undefined) return false;
+    const convId = c.frontend.convId ?? c.convId;
+    return (
+      !approvals.listPending(this.d.db).some((a) => a.convId === convId) &&
+      !questions.pending(this.d.db).some((q) => q.convId === convId)
+    );
   }
 
   /**
@@ -178,6 +234,7 @@ export class Dispatch {
    * including an open still being checked and the frames queued behind it.
    */
   reset(): void {
+    for (const v of this.voices.values()) v.abort();
     for (const q of this.queues.values()) q.cancelled = true;
     this.queues.clear();
     this.registry.clear();
@@ -189,6 +246,7 @@ export class Dispatch {
       if (frame.t === "open") await this.open(frame, q);
       else if (frame.t === "close") {
         this.registry.remove(frame.conn);
+        this.voices.get(frame.conn)?.abort();
         this.d.log.log("conn", { state: "closed", connId: store.shortId(frame.conn) });
         this.d.changed();
       } else await this.message(frame.conn, frame.m);
@@ -319,16 +377,25 @@ export class Dispatch {
       case "ui.submit":
         return this.uiSubmit(conn, m);
       case "approval.decide":
-        if (this.current === undefined) {
-          if (!this.registry.valid(conn)) return this.reply(conn, "nack", "auth_expired", m.id);
-          return this.d.hub.send(
-            conn,
-            alreadyDecided(this.d.hub, m.p.approvalId, { re: m.id }, conn, undefined),
-          );
-        }
-        return this.current.frontend.decide(conn, m, (out) => this.d.hub.send(conn, out));
+        return this.d.hub.send(conn, await decideApproval(this.d.hub, this.d.engine, conn, m));
       case "approval.mode":
         return this.approvalMode(conn, m);
+      case "question.answer":
+        return this.answer(conn, m);
+      case "pending.check":
+        if (!this.registry.valid(conn)) return this.reply(conn, "nack", "auth_expired", m.id);
+        this.reportPending(conn, m.p.ids);
+        return this.ack(conn, m.id);
+      case "conv.access.set": {
+        if (!this.registry.valid(conn)) return this.reply(conn, "nack", "auth_expired", m.id);
+        const out = this.d.engine.setFullAccess(m.conv, m.p.full);
+        return out === "ok" ? this.ack(conn, m.id) : this.reply(conn, "nack", out, m.id);
+      }
+      case "conv.allow.revoke": {
+        if (!this.registry.valid(conn)) return this.reply(conn, "nack", "auth_expired", m.id);
+        const out = this.d.engine.revokeAllow(m.conv, m.p.ruleId);
+        return out === "ok" ? this.ack(conn, m.id) : this.reply(conn, "nack", out, m.id);
+      }
       case "status.get":
         return this.d.hub.send(conn, await this.status(m.id));
       case "models.get":
@@ -339,7 +406,29 @@ export class Dispatch {
       case "wiki.search":
       case "wiki.source":
         return this.wiki(conn, m);
+      case "voice.transcribe":
+        return this.voice(conn, m);
+      case "plugin.list":
+      case "mcp.list":
+      case "mcp.add":
+      case "mcp.signin.start":
+      case "mcp.signin.complete":
+      case "mcp.reconnect":
+      case "mcp.refresh":
+      case "mcp.unlink":
+      case "mcp.remove":
+        return this.plugin(conn, m);
     }
+  }
+
+  /**
+   * The Plugin page (serve/mcp.ts). Two pages' requests run side by side: the service's serial
+   * per server keeps them consistent, so nothing here waits for another.
+   */
+  private async plugin(conn: string, m: McpRequest): Promise<void> {
+    if (!this.registry.valid(conn)) return this.reply(conn, "nack", "auth_expired", m.id);
+    const a = await answerMcp(this.d.mcp, m);
+    this.d.hub.send(conn, message(this.d.hub, a.kind, a.p, { re: m.id }));
   }
 
   /** The knowledge base, read only and never through a model (serve/wiki.ts). */
@@ -388,9 +477,85 @@ export class Dispatch {
       this.d.hub.send(
         conn,
         message(this.d.hub, "approval.request", {
-          approval: wireApproval(a),
+          approval: wireApproval(a, this.d.hub.lookup),
         }),
       );
+    for (const q of questions.pending(this.d.db))
+      this.d.hub.send(conn, message(this.d.hub, "question.request", { question: wireQuestion(q) }));
+    this.reportPending(conn, m.p.pending ?? []);
+  }
+
+  /**
+   * Contract 7: the cards the page still shows waiting, from hello.pending or pending.check. One
+   * settled after its CAS committed but before the broadcast (the process ended), or while this
+   * page was away, gets its result now; one still pending was sent again by hello.
+   */
+  private reportPending(conn: string, ids: readonly string[]): void {
+    for (const id of ids) {
+      const r = approvals.get(this.d.db, id);
+      if (r !== undefined) {
+        if (r.state === "pending") continue;
+        const source = sourceOf(r.state, { via: r.decidedVia, conn: r.decidedConn }, conn);
+        this.d.hub.send(
+          conn,
+          message(this.d.hub, "approval.resolved", {
+            approvalId: id,
+            state: r.state,
+            via: wireVia(r.decidedVia),
+            ...(r.decidedAt === null ? {} : { at: r.decidedAt }),
+            ...(source === undefined ? {} : { source }),
+          }),
+        );
+        continue;
+      }
+      const q = questions.get(this.d.db, id);
+      if (q === undefined || q.state === "pending") continue;
+      this.d.hub.send(
+        conn,
+        message(this.d.hub, "question.resolved", {
+          questionId: id,
+          state: q.state,
+          ...(q.decidedAt === null ? {} : { at: q.decidedAt }),
+          ...(q.state === "answered"
+            ? { source: q.decidedConn === conn ? ("this" as const) : ("other_device" as const) }
+            : {}),
+        }),
+      );
+    }
+  }
+
+  /** question.answer: engine.answer's compare-and-set judges; the ack goes after it committed. */
+  private async answer(conn: string, m: Of<"question.answer">): Promise<void> {
+    if (!this.registry.valid(conn)) return this.reply(conn, "nack", "auth_expired", m.id);
+    const out = await this.d.engine.answer({
+      questionId: m.p.questionId,
+      answers: m.p.answers,
+      conn,
+    });
+    switch (out.kind) {
+      case "ok":
+        return this.ack(conn, m.id);
+      case "invalid":
+        return this.reply(conn, "nack", "bad_message", m.id);
+      case "not_found":
+        return this.reply(conn, "nack", "not_found", m.id);
+      case "already_decided":
+        return this.d.hub.send(
+          conn,
+          message(
+            this.d.hub,
+            "nack",
+            {
+              reason: "already_decided",
+              state: out.state,
+              ...(out.state === "answered"
+                ? { source: out.by?.conn === conn ? ("this" as const) : ("other_device" as const) }
+                : {}),
+            },
+            { re: m.id },
+          ),
+        );
+    }
   }
 
   /**
@@ -427,7 +592,7 @@ export class Dispatch {
     const kept: WireItem[] = [];
     let more = page.more;
     for (const item of page.items.toReversed()) {
-      const wire = toWire(item, this.d.hub.lookup);
+      const wire = toWire(item, this.d.hub.lookup, conv.id);
       if (wire === undefined) continue;
       const bytes = wireBytes(wire) + 1;
       if (bytes > budget) {
@@ -446,14 +611,21 @@ export class Dispatch {
           epoch: this.epoch,
           items: kept.toReversed(),
           more,
+          turns: [...new Set(kept.map((i) => i.turn))].flatMap((turn) => {
+            const t = this.d.hub.lookup.turnTimes?.(turn);
+            return t === undefined ? [] : [{ turn, ...t }];
+          }),
           ...(running === undefined ? {} : { running }),
           ...(compacting ? { compacting: true as const } : {}),
         },
         { conv: conv.id, re: m.id },
       ),
     );
-    // An older page of items changes nothing about the context.
-    if (m.p.before === undefined) await this.context(conv.id, [conn]);
+    // An older page of items changes nothing about the context or the access.
+    if (m.p.before === undefined) {
+      this.d.hub.send(conn, message(this.d.hub, "conv.access", this.accessOf(conv.id)));
+      await this.context(conv.id, [conn]);
+    }
   }
 
   /** Who has the conversation open. */
@@ -576,6 +748,8 @@ export class Dispatch {
       if (store.archiveConversation(this.d.db, m.conv, now) !== "archived")
         return this.reply(conn, "nack", "conv_active", m.id);
       if (reg !== undefined) reg.lastArchived = { conv: m.conv, at: now };
+      // Gone for good: taking the archive back does not bring full access or a rule back.
+      this.d.engine.clearAccess(m.conv);
       for (const c of this.subscribers(m.conv))
         this.d.hub.send(
           c,
@@ -633,53 +807,59 @@ export class Dispatch {
       }
     if (conv?.archivedAt !== undefined) return this.reply(conn, "nack", "conv_archived", m.id);
     const { requestId, text } = m.p;
-    // A conversation's model is its own (D17): another model is a new conversation, continued
-    // from it if the page says so.
-    if (conv !== undefined && (m.p.model !== undefined || m.p.from !== undefined))
+    // A conversation's model is its own (D17): another model is a new conversation, forked from
+    // it if the page says so.
+    if (conv !== undefined && (m.p.model !== undefined || m.p.fork !== undefined))
       return this.reply(conn, "nack", "bad_message", m.id);
-    let parent: store.Conversation | undefined;
-    if (m.p.from !== undefined)
+    let source: store.Conversation | undefined;
+    if (m.p.fork !== undefined)
       try {
-        parent = store.getConversation(this.d.db, m.p.from);
+        source = store.getConversation(this.d.db, m.p.fork.conv);
       } catch {
         return this.reply(conn, "nack", "not_found", m.id);
       }
-    if (parent?.archivedAt !== undefined) return this.reply(conn, "nack", "conv_archived", m.id);
-    // What a resend must match: the text, the model and the conversation it continues, the level.
+    if (source?.archivedAt !== undefined) return this.reply(conn, "nack", "conv_archived", m.id);
+    // What a resend must match: the text, the model and the fork, the level.
     const hash = sha256(
       JSON.stringify([
         text,
         m.p.model ?? null,
-        m.p.from ?? null,
-        m.p.keepLast ?? null,
+        m.p.fork ?? null,
         m.p.effort ?? null,
+        m.p.fullAccess ?? null,
       ]),
     );
-    // A resend: the table while the turn is not there yet, then the database.
+    // A resend: the table while the turn is not there yet, then the database. The engine finds
+    // the turn by requestId as well (contract 2); this only answers the page without a second run.
     const held = this.pending.get(requestId);
     if (held !== undefined)
       return held === hash ? this.ack(conn, m.id) : this.reply(conn, "nack", "bad_message", m.id);
     const turn = store.findTurnByRequest(this.d.db, requestId);
     if (turn !== undefined) {
-      const sent = store
-        .readItems(this.d.db, turn.convId)
-        .find((i) => i.turnId === turn.id && i.kind === "user" && i.body.carriedFrom === undefined);
       const made = store.getConversation(this.d.db, turn.convId);
+      const sent = sentItem(this.d.db, turn)?.body.text;
       const same =
+        (sent === undefined || sent === text) &&
         (m.p.model === undefined ||
           (made.provider === m.p.model.provider && made.model === m.p.model.id)) &&
-        (m.p.from === undefined || made.parentId === m.p.from);
-      return sent?.kind === "user" && sent.body.text === text && same
-        ? this.ack(conn, m.id, turn)
-        : this.reply(conn, "nack", "bad_message", m.id);
+        (m.p.fork === undefined ||
+          (made.fork?.of === m.p.fork.conv &&
+            (m.p.fork.entry === undefined || made.fork.entry === m.p.fork.entry)));
+      return same ? this.ack(conn, m.id, turn) : this.reply(conn, "nack", "bad_message", m.id);
     }
     if (this.current !== undefined) return this.reply(conn, "nack", "busy", m.id);
     this.start(conn, m.id, requestId, hash, conv, text, {
       model: m.p.model,
-      parent,
-      keepLast: m.p.keepLast,
+      fork:
+        source === undefined
+          ? undefined
+          : {
+              source,
+              ...(m.p.fork?.entry === undefined ? {} : { entry: m.p.fork.entry }),
+            },
       effort: m.p.effort,
       uiCall: undefined,
+      fullAccess: m.p.fullAccess === true,
     });
   }
 
@@ -745,10 +925,8 @@ export class Dispatch {
       return held === hash ? this.ack(conn, m.id) : this.reply(conn, "nack", "bad_message", m.id);
     const turn = store.findTurnByRequest(this.d.db, requestId);
     if (turn !== undefined) {
-      const sent = store
-        .readItems(this.d.db, turn.convId)
-        .find((i) => i.turnId === turn.id && i.kind === "user");
-      return sent?.kind === "user" && sent.body.uiCall === callId && sent.body.text === form.text
+      const sent = sentItem(this.d.db, turn);
+      return sent === undefined || (sent.body.uiCall === callId && sent.body.text === form.text)
         ? this.ack(conn, m.id, turn)
         : this.reply(conn, "nack", "bad_message", m.id);
     }
@@ -757,10 +935,10 @@ export class Dispatch {
     if (this.current !== undefined) return this.reply(conn, "nack", "busy", m.id);
     this.start(conn, m.id, requestId, hash, conv, form.text, {
       model: undefined,
-      parent: undefined,
-      keepLast: undefined,
+      fork: undefined,
       effort: undefined,
       uiCall: callId,
+      fullAccess: false,
     });
   }
 
@@ -793,15 +971,23 @@ export class Dispatch {
           this.pending.delete(requestId);
           return this.rejected(conn, requestId, "unknown_model");
         }
+        const fork = start.fork;
         input = {
           provider,
           model: start.model.id,
-          // A continuation keeps its conversation's level, as the terminal's /model does.
-          effort: start.parent?.effort ?? config.chat.effort,
+          // A fork keeps its conversation's level, as the terminal's /model does.
+          effort: fork?.source.effort ?? config.chat.effort,
           text,
           requestId,
-          ...(start.parent === undefined ? {} : { continueFrom: start.parent.id }),
-          ...(start.keepLast === undefined ? {} : { keepLast: start.keepLast }),
+          ...(start.fullAccess ? { fullAccess: true as const } : {}),
+          ...(fork === undefined
+            ? {}
+            : {
+                fork: {
+                  convId: fork.source.id,
+                  ...(fork.entry === undefined ? {} : { entry: fork.entry }),
+                },
+              }),
         };
       } else {
         const begin = defaultStart(config, await loadCatalog(this.d.paths));
@@ -815,6 +1001,7 @@ export class Dispatch {
           effort: begin.effort,
           text,
           requestId,
+          ...(start.fullAccess ? { fullAccess: true as const } : {}),
         };
       }
       if (start.effort !== undefined) {
@@ -834,9 +1021,7 @@ export class Dispatch {
       const out = await this.d.engine.runTurn(input, frontend, controller.signal);
       if (out.kind === "rejected") {
         this.pending.delete(requestId);
-        // The page gets codes only: which carry failed says what to do next.
-        const reason = out.carry === undefined ? out.reason : `carry_${out.carry}`;
-        return this.rejected(conn, requestId, reason, conv?.id, out.data);
+        return this.rejected(conn, requestId, out.reason, conv?.id, out.data);
       }
       await Promise.race([
         this.d.reconcile(input.provider).catch(() => undefined),
@@ -931,11 +1116,73 @@ export class Dispatch {
       skills: await this.skills(),
       archive: true,
       approvalMode: approvals.mode(this.d.db),
+      access: true,
+      timeZone: this.d.engine.timeZone.slice(0, 64),
+      voice: await this.voiceReady(config),
       ...(this.d.certExpiresAt?.() === undefined
         ? {}
         : { certExpiresAt: this.d.certExpiresAt() as number }),
     };
     return message(this.d.hub, "status", body, re === undefined ? {} : { re });
+  }
+
+  /**
+   * voice.transcribe, answered by voice.result when OpenRouter is done. The page waits for that
+   * itself; a second one from the same connection while one runs is busy.
+   */
+  private voice(conn: string, m: Of<"voice.transcribe">): void {
+    if (!this.registry.valid(conn)) return this.reply(conn, "nack", "auth_expired", m.id);
+    if (this.voices.has(conn)) return this.reply(conn, "nack", "busy", m.id);
+    const controller = new AbortController();
+    this.voices.set(conn, controller);
+    const deps = {
+      db: this.d.db,
+      paths: this.d.paths,
+      env: this.d.env,
+      secrets: this.d.secrets,
+      log: this.d.log,
+      config: this.d.config,
+      now: this.d.now,
+      warn: this.d.warn,
+    };
+    const req = { ...m.p, convId: m.conv ?? "" };
+    void transcribe(deps, req, controller.signal)
+      .catch((err: unknown): VoiceOutcome => {
+        this.d.log.log("warning", { kind: m.kind, ...errorName(err) });
+        return { ok: false, reason: "local_error" };
+      })
+      .then(async (out) => {
+        if (this.voices.get(conn) === controller) this.voices.delete(conn);
+        const p = out.ok
+          ? { state: "ok" as const, text: out.text, costUsd: out.costUsd }
+          : {
+              state: "failed" as const,
+              reason: out.reason,
+              ...(out.detail === undefined ? {} : { detail: out.detail }),
+              ...(out.costUsd === undefined ? {} : { costUsd: out.costUsd }),
+            };
+        this.d.hub.send(conn, message(this.d.hub, "voice.result", p, { re: m.id }));
+        // Something was spent: every page's figures, and OpenRouter's own figure for the books.
+        if (out.costUsd !== undefined && out.costUsd > 0) {
+          const status = await this.status().catch(() => undefined);
+          if (status !== undefined)
+            broadcast(this.d.hub, () => ({ ...status, id: this.d.hub.newId() }) as ServerMessage);
+          await this.d.reconcile("openrouter").catch(() => undefined);
+        }
+      });
+  }
+
+  /** Read at most once per SKILLS_TTL_MS, as the skills: every page asks for status often. */
+  private async voiceReady(config: TarsConfig): Promise<VoiceStatus> {
+    const now = this.d.now();
+    if (this.voiceCache !== undefined && now - this.voiceCache.at < SKILLS_TTL_MS)
+      return this.voiceCache.voice;
+    const voice = await voiceStatus(config, this.d.secrets).catch((): VoiceStatus => ({
+      ready: false,
+      reason: "no_key",
+    }));
+    this.voiceCache = { at: now, voice };
+    return voice;
   }
 
   /**
@@ -993,11 +1240,23 @@ export class Dispatch {
 
   /** SIGINT, SIGTERM: stop the running turn and wait for it, at most `ms`. */
   async stop(ms: number): Promise<void> {
+    for (const v of this.voices.values()) v.abort();
     const c = this.current;
     if (c === undefined) return;
     c.controller.abort();
     await Promise.race([this.running, this.d.sleep(ms)]);
   }
+}
+
+/**
+ * The owner's message of a turn, once the engine projected it (contract 3): a turn cut off
+ * before its input reached Pi has none, and a resend of it is taken as it.
+ */
+function sentItem(db: Database, turn: store.TurnRow): UserItem | undefined {
+  const sent = store
+    .readItems(db, turn.convId)
+    .find((i) => i.turnId === turn.id && i.kind === "user");
+  return sent?.kind === "user" ? sent : undefined;
 }
 
 const errorName = (err: unknown) => {

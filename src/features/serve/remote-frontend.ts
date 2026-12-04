@@ -8,11 +8,20 @@ import {
   type ServerMessage,
 } from "@tars/protocol";
 import { cutUtf8, utf8Bytes } from "../agent/bytes.ts";
+import type { Engine } from "../agent/core/engine.ts";
 import type { Frontend, FrontendEvent } from "../agent/frontend.ts";
+import type { QuestionRecord } from "../agent/questions.ts";
 import type { ApprovalRecord } from "../agent/types.ts";
 import type { Registry, Timers } from "./access.ts";
 import type { Notifier } from "./notify.ts";
-import { toWire, wireApproval, wireBytes, wireData, type WireLookup } from "./wire.ts";
+import {
+  toWire,
+  wireApproval,
+  wireBytes,
+  wireData,
+  wireQuestion,
+  type WireLookup,
+} from "./wire.ts";
 
 const DELTA_EVERY_MS = 80;
 
@@ -53,36 +62,74 @@ export const broadcast = (hub: Hub, m: () => ServerMessage) => {
   for (const r of hub.registry.ready()) hub.send(r.conn, m());
 };
 
-type Decision = "approved" | "denied" | "cancelled";
-
-/**
- * already_decided, with what was decided: the decision still being carried out, else the row.
- * Which connection decided is known only for the former; for a row it is left out.
- */
-export function alreadyDecided(
-  hub: Hub,
-  approvalId: string,
-  re: { re: string },
-  conn: string,
-  by: { conn: string; decision: "approved" | "denied" } | undefined,
-): ServerMessage {
-  const state = by?.decision ?? hub.lookup.decided(approvalId);
-  return message(
-    hub,
-    "nack",
-    {
-      reason: "already_decided",
-      ...(state === undefined ? {} : { state }),
-      ...(by === undefined ? {} : { source: by.conn === conn ? "this" : "other_device" }),
-    },
-    re,
-  );
-}
 type Decide = Extract<ClientMessage, { kind: "approval.decide" }>;
 
+type Source = "this" | "other_device";
+
 /**
- * The loop's frontend for one turn started from a browser. Its answers to approvals are recorded
- * as decided via "remote".
+ * Contract 7: a decision as one connection sees it, by the connection that made it. Ids change on
+ * reconnect, so the same browser after a reconnect reads other_device: the local end cannot tell
+ * the two apart. A card that ran out has no source.
+ */
+export function sourceOf(
+  state: string,
+  by: { via: string | null; conn?: string | null } | undefined,
+  conn: string,
+): Source | undefined {
+  if (state !== "approved" && state !== "denied") return undefined;
+  return by?.via === "remote" && by.conn === conn ? "this" : "other_device";
+}
+
+/** The protocol has no terminal or auto: tars chat cannot run beside tars serve (the lock). */
+export const wireVia = (via: string | null): "remote" | "timeout" | "abort" | "restart" =>
+  via === "timeout" || via === "abort" || via === "restart" ? via : "remote";
+
+/**
+ * A browser's decision, whatever turn is running or none: engine.decide's compare-and-set is the
+ * only judge (contract 7), so the ack goes out only after it committed.
+ */
+export async function decideApproval(
+  hub: Hub,
+  engine: Pick<Engine, "decide">,
+  conn: string,
+  m: Decide,
+): Promise<ServerMessage> {
+  const re = { re: m.id };
+  if (!hub.registry.valid(conn)) return message(hub, "nack", { reason: "auth_expired" }, re);
+  // approved wakes the gate and starts the tool's child, and the script runner is not re-entrant.
+  await hub.notifier.idle();
+  const out = await engine.decide({
+    approvalId: m.p.approvalId,
+    decision: m.p.decision,
+    hash: m.p.hash,
+    via: "remote",
+    conn,
+    ...(m.p.scope === undefined ? {} : { scope: m.p.scope }),
+  });
+  switch (out.kind) {
+    case "ok":
+      return message(hub, "ack", {}, re);
+    case "already_decided": {
+      const source = sourceOf(out.state, out.by, conn);
+      return message(
+        hub,
+        "nack",
+        {
+          reason: "already_decided",
+          state: out.state,
+          ...(source === undefined ? {} : { source }),
+        },
+        re,
+      );
+    }
+    default:
+      return message(hub, "nack", { reason: out.kind }, re);
+  }
+}
+
+/**
+ * The loop's frontend for one turn started from a browser. It only shows a card; the answer comes
+ * back as approval.decide through decideApproval.
  */
 export class RemoteFrontend implements Frontend {
   readonly via = "remote";
@@ -100,22 +147,6 @@ export class RemoteFrontend implements Frontend {
   private readonly openCalls = new Set<string>();
   private pendingDelta = "";
   private deltaTimer: unknown;
-  private waiting:
-    | {
-        record: ApprovalRecord;
-        /** The connection whose decision was taken, and what it decided. */
-        decided?: { conn: string; decision: "approved" | "denied" };
-        resolve: (d: Decision) => void;
-      }
-    | undefined;
-  /**
-   * The last decision taken, kept past the wait: for approval_resolved, and for a late decide
-   * that arrives before the loop's transaction has written it.
-   */
-  private decidedBy:
-    | { approvalId: string; conn: string; decision: "approved" | "denied" }
-    | undefined;
-
   constructor(
     private readonly hub: Hub,
     /** The connection that sent turn.submit; it follows the conversation once it exists. */
@@ -123,11 +154,6 @@ export class RemoteFrontend implements Frontend {
     private readonly requestId: string,
     private readonly onTurnStart: (turnId: string) => void,
   ) {}
-
-  /** Waiting for an approval: no tool's child runs meanwhile. */
-  get awaitingApproval(): boolean {
-    return this.waiting !== undefined;
-  }
 
   private subscribed(): string[] {
     return this.hub.registry
@@ -160,11 +186,17 @@ export class RemoteFrontend implements Frontend {
         this.compacting = false;
         this.running = "";
         this.onTurnStart(e.turnId);
+        const startedAt = this.hub.lookup.turnTimes?.(e.turnId)?.startedAt;
         broadcast(this.hub, () =>
           message(
             this.hub,
             "turn",
-            { turn: e.turnId, requestId: this.requestId, state: "started" },
+            {
+              turn: e.turnId,
+              requestId: this.requestId,
+              state: "started",
+              ...(startedAt === undefined ? {} : { at: startedAt }),
+            },
             this.conv(),
           ),
         );
@@ -215,22 +247,38 @@ export class RemoteFrontend implements Frontend {
         return;
       case "approval_resolved": {
         if (e.state === "approved") this.setPhase("running_script");
-        const by =
-          (e.via === "remote" || e.via === "tty") && this.decidedBy?.approvalId === e.approvalId
-            ? this.decidedBy.conn
-            : undefined;
-        for (const r of this.hub.registry.ready())
+        const by = { via: e.via, conn: this.hub.lookup.decidedConn(e.approvalId) ?? null };
+        for (const r of this.hub.registry.ready()) {
+          const source = sourceOf(e.state, by, r.conn);
           this.hub.send(
             r.conn,
             message(this.hub, "approval.resolved", {
               approvalId: e.approvalId,
               state: e.state,
-              // A remote frontend's decisions are all remote; timeout and abort pass as they are.
-              via: e.via === "tty" ? "remote" : e.via,
+              via: wireVia(e.via),
               at: e.at,
-              ...(by === undefined ? {} : { source: by === r.conn ? "this" : "other_device" }),
+              ...(source === undefined ? {} : { source }),
             }),
           );
+        }
+        return;
+      }
+      case "question_resolved": {
+        if (e.state === "answered") this.setPhase("thinking");
+        const conn = this.hub.lookup.answeredConn?.(e.questionId);
+        for (const r of this.hub.registry.ready()) {
+          const source =
+            e.state !== "answered" ? undefined : conn === r.conn ? "this" : "other_device";
+          this.hub.send(
+            r.conn,
+            message(this.hub, "question.resolved", {
+              questionId: e.questionId,
+              state: e.state,
+              at: e.at,
+              ...(source === undefined ? {} : { source }),
+            }),
+          );
+        }
         return;
       }
       case "turn_end":
@@ -240,12 +288,15 @@ export class RemoteFrontend implements Frontend {
         this.phase = undefined;
         this.ended = true;
         this.compacting = false;
+        const endedAt =
+          this.turnId === undefined ? undefined : this.hub.lookup.turnTimes?.(this.turnId)?.endedAt;
         broadcast(this.hub, () =>
           message(
             this.hub,
             "turn",
             {
               ...(this.turnId === undefined ? {} : { turn: this.turnId }),
+              ...(endedAt === undefined ? {} : { at: endedAt }),
               requestId: this.requestId,
               // A turn that ends is never running; that would be a failure.
               state: e.state === "running" ? "failed" : e.state,
@@ -261,7 +312,8 @@ export class RemoteFrontend implements Frontend {
   }
 
   private item(item: Parameters<typeof toWire>[0]): void {
-    const wire = toWire(item, this.hub.lookup);
+    const conv = this.convId;
+    const wire = conv === undefined ? undefined : toWire(item, this.hub.lookup, conv);
     if (wire !== undefined)
       this.toSubscribed(() => message(this.hub, "item", { item: wire }, this.conv()));
   }
@@ -281,47 +333,31 @@ export class RemoteFrontend implements Frontend {
     }
   }
 
-  async askApproval(record: ApprovalRecord, signal: AbortSignal): Promise<Decision> {
+  async showApproval(record: ApprovalRecord): Promise<void> {
     this.setPhase("waiting_approval");
     broadcast(this.hub, () =>
-      message(this.hub, "approval.request", { approval: wireApproval(record) }),
+      message(this.hub, "approval.request", {
+        approval: wireApproval(record, this.hub.lookup),
+      }),
     );
-    const answer = new Promise<Decision>((resolve) => {
-      this.waiting = { record, resolve };
-      if (signal.aborted) resolve("cancelled");
-      signal.addEventListener("abort", () => resolve("cancelled"), { once: true });
-    });
-    void this.hub.notifier.approval(record);
-    // A notification put off while a tool might run can go now.
+    // A notification put off while a tool might run can go now: the card is pending.
     this.hub.notifier.poke();
-    try {
-      return await answer;
-    } finally {
-      this.waiting = undefined;
-    }
   }
 
-  /**
-   * A browser's decision. The hash and the connection's login are checked here only; the loop's
-   * transaction then decides whether the approval was still pending and unexpired (S3-16).
-   */
-  async decide(conn: string, m: Decide, reply: (m: ServerMessage) => void): Promise<void> {
-    const re = { re: m.id };
-    const nack = (reason: "auth_expired" | "hash_mismatch") =>
-      reply(message(this.hub, "nack", { reason }, re));
-    if (!this.hub.registry.valid(conn)) return nack("auth_expired");
-    const w = this.waiting;
-    if (w === undefined || w.decided !== undefined || w.record.id !== m.p.approvalId) {
-      const by = this.decidedBy?.approvalId === m.p.approvalId ? this.decidedBy : undefined;
-      return reply(alreadyDecided(this.hub, m.p.approvalId, re, conn, by));
-    }
-    if (m.p.hash !== w.record.hash) return nack("hash_mismatch");
-    w.decided = { conn, decision: m.p.decision };
-    this.decidedBy = { approvalId: w.record.id, ...w.decided };
-    reply(message(this.hub, "ack", {}, re));
-    // approved starts the tool's child at once, and the script runner is not re-entrant.
-    await this.hub.notifier.idle();
-    w.resolve(m.p.decision);
+  push(record: ApprovalRecord): Promise<void> {
+    return this.hub.notifier.approval(record);
+  }
+
+  pushQuestion(record: QuestionRecord): Promise<void> {
+    return this.hub.notifier.question(record);
+  }
+
+  async showQuestion(record: QuestionRecord): Promise<void> {
+    this.setPhase("waiting_approval");
+    broadcast(this.hub, () =>
+      message(this.hub, "question.request", { question: wireQuestion(record) }),
+    );
+    this.hub.notifier.poke();
   }
 
   dispose(): void {

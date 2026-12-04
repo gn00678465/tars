@@ -577,7 +577,17 @@ describe("config.toml is out of the model's reach", () => {
   // [hosts] decides where a key goes; only the owner edits config.toml.
   test("tars chat has no tool that writes a file", async () => {
     const { TOOL_NAMES } = await import("../../../src/features/agent/types.ts");
-    expect([...TOOL_NAMES]).toEqual(["skill_load", "file_read", "tars", "ui_show"]);
+    // The MCP tools write only through the owner's servers, never to this machine's files.
+    expect([...TOOL_NAMES]).toEqual([
+      "skill_load",
+      "file_read",
+      "tars",
+      "ui_show",
+      "ask_owner",
+      "mcp_list",
+      "mcp_describe",
+      "mcp_call",
+    ]);
   });
 
   test.each([[["config", "init"]], [["config", "set", "hosts.memos", "https://x.example"]]])(

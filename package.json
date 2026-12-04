@@ -21,6 +21,10 @@
   "dependencies": {
     "@anthropic-ai/sandbox-runtime": "0.0.81",
     "@anthropic-ai/sdk": "1.8.0",
+    "@earendil-works/chord": "1.7.0",
+    "@earendil-works/pi-ai": "1.7.0",
+    "@earendil-works/pi-durable": "1.7.0",
+    "@earendil-works/pi-mcp": "1.7.0",
     "@tars/protocol": "workspace:*",
     "commander": "15.1.0",
     "jose": "6.2.17",
@@ -34,7 +38,7 @@
   },
   "trustedDependencies": [],
   "overrides": {
-    "dompurify": "3.4.17",
+    "dompurify": "3.5.0",
     "node-forge": "1.4.4",
     "vite": "npm:@voidzero-dev/vite-plus-core@1.6.0",
     "vitest": "5.1.0",

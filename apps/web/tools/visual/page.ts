@@ -8,6 +8,7 @@ import react from "@vitejs/plugin-react";
 import type { Page } from "playwright-core";
 import { build, type Plugin } from "vite-plus";
 import { assetsInlineLimit, headersFile } from "../../headers.ts";
+import type { Step } from "./scenes.ts";
 
 /** The scene page's local end goes before main.tsx; the app itself is the tree's own. */
 const scenePage = (): Plugin => ({
@@ -78,6 +79,23 @@ export async function serve(dir: string): Promise<{ url: string; server: Server 
   return { url: `http://127.0.0.1:${a.port}`, server };
 }
 
+/** Takes one of a scene's steps: on the first visible match, as a finger or the keyboard would. */
+export async function takeStep(page: Page, step: Step): Promise<void> {
+  const at = (selector: string) => page.locator(selector).filter({ visible: true }).first();
+  if ("click" in step) await at(step.click).click({ timeout: 5_000 });
+  else if ("fill" in step) await at(step.fill).fill(step.text, { timeout: 5_000 });
+  else if ("press" in step) await page.keyboard.press(step.press);
+  else if ("reveal" in step) await at(step.reveal).scrollIntoViewIfNeeded({ timeout: 5_000 });
+  else if ("push" in step)
+    await page.evaluate(
+      (m) => (globalThis as { visualPush?: (m: unknown) => void }).visualPush?.(m),
+      step.push,
+    );
+  else if ("top" in step)
+    await page.locator(".thread-scroll").evaluate((e) => e.scrollTo({ top: 0 }));
+  else await page.waitForTimeout(step.wait);
+}
+
 /** CSP violations and page errors, collected per page. */
 export function watch(page: Page, problems: string[]) {
   page.on("console", (m) => {
@@ -117,19 +135,31 @@ export const COLLECT = () => {
 
 /**
  * zod 4's eval probe (zod/v4/core/util.js allowsEval, 4.6.7): `try { return Function(""), true }`
- * in the first-load entry, once per load (cached). A violation is it only when it is script-src
- * refusing eval, raised in the entry chunk, on that code. Anything else counts, eval or not.
+ * in the first load (the entry or a chunk it preloads), once per load (cached). A violation is it
+ * only when it is script-src refusing eval, raised in that chunk, on that code. Anything else
+ * counts, eval or not.
  */
 const PROBE_CODE = "try{return Function(``),!0}catch{return!1}";
 export function zodProbe(dir: string, url: string) {
-  const entry = /<script type="module"[^>]*src="(\/assets\/index-[\w-]+\.js)"/.exec(
-    readFileSync(join(dir, "index.html"), "utf8"),
-  )?.[1];
-  if (entry === undefined) throw new Error("no entry script in index.html");
-  const code = readFileSync(join(dir, entry), "utf8");
-  const at = code.indexOf(PROBE_CODE);
-  if (at < 0 || code.indexOf(PROBE_CODE, at + 1) >= 0)
-    throw new Error(`zod's probe is not once in ${entry}: update PROBE_CODE`);
+  const html = readFileSync(join(dir, "index.html"), "utf8");
+  const first = [
+    ...html.matchAll(/<script type="module"[^>]*src="(\/assets\/[\w-]+\.js)"/g),
+    ...html.matchAll(/<link rel="modulepreload"[^>]*href="(\/assets\/[\w-]+\.js)"/g),
+  ].map((m) => m[1] as string);
+  if (first.length === 0) throw new Error("no entry script in index.html");
+  const found = first.flatMap((chunk) => {
+    const code = readFileSync(join(dir, chunk), "utf8");
+    const at = code.indexOf(PROBE_CODE);
+    if (at < 0) return [];
+    return [
+      { chunk, code, at },
+      ...(code.indexOf(PROBE_CODE, at + 1) >= 0 ? [{ chunk, code, at }] : []),
+    ];
+  });
+  const [hit] = found;
+  if (found.length !== 1 || hit === undefined)
+    throw new Error(`zod's probe is not once in the first load: update PROBE_CODE`);
+  const { chunk: entry, code, at } = hit;
   const line = code.slice(0, at).split("\n").length;
   const column = at - code.lastIndexOf("\n", at - 1);
   const isProbe = (v: Violation) =>

@@ -9,8 +9,11 @@ import {
 } from "@tars/protocol";
 import { Registry } from "../../../src/features/serve/access.ts";
 import type { Item } from "../../../src/features/agent/types.ts";
+import type { DecideInput } from "../../../src/features/agent/core/engine.ts";
+import type { DecideOutcome } from "../../../src/features/agent/approvals.ts";
 import {
   broadcast,
+  decideApproval,
   linkSend,
   RemoteFrontend,
   type Hub,
@@ -200,89 +203,152 @@ describe("RemoteFrontend: approvals", () => {
     p: { approvalId, decision, hash },
   });
 
-  test("the request goes to everyone; the first good decision is acked and wins", async () => {
+  /** engine.decide's stand-in: records each call and answers `out`. */
+  const engineWith = (out: () => DecideOutcome | Promise<DecideOutcome>) => {
+    const calls: DecideInput[] = [];
+    return {
+      calls,
+      decide: async (d: DecideInput) => {
+        calls.push(d);
+        return out();
+      },
+    };
+  };
+
+  test("showApproval: the request to everyone, drawn under its call; push is the notification", async () => {
     const { hub, fe } = setup();
-    const ctl = new AbortController();
-    const answer = fe.askApproval(approvalRecord(), ctl.signal);
-    expect(fe.awaitingApproval).toBe(true);
+    start(fe);
+    await fe.showApproval(approvalRecord());
     for (const conn of [CONN_A, CONN_B]) expect(hub.to(conn, "approval.request")).toHaveLength(1);
-    // The page draws the card under this tool call.
     const [sent] = hub.to(CONN_A, "approval.request");
     expect((sent?.p as { approval?: { callId?: string } } | undefined)?.approval?.callId).toBe(
       "call-1",
     );
-    const replies: ServerMessage[] = [];
-    await fe.decide(CONN_B, decide("approved"), (m) => void replies.push(m));
-    await fe.decide(CONN_A, decide("denied"), (m) => void replies.push(m));
-    expect(await answer).toBe("approved");
-    expect(replies.map((m) => [m.kind, m.re, (m.p as { reason?: string }).reason])).toEqual([
-      ["ack", "d-approved-aa", undefined],
-      ["nack", "d-denied-aa", "already_decided"],
-    ]);
-    expect(fe.awaitingApproval).toBe(false);
+    expect(fe.phase).toBe("waiting_approval");
+    const notified: string[] = [];
+    hub.notifier.approval = async (r) => void notified.push(r.id);
+    await fe.push(approvalRecord());
+    expect(notified).toEqual([APPROVAL_ID]);
   });
 
-  test("a wrong hash is refused and the approval keeps waiting", async () => {
-    const { fe } = setup();
-    const answer = fe.askApproval(approvalRecord(), new AbortController().signal);
+  test("each outcome of engine.decide is the reply: ok acks, the rest nack with what decided", async () => {
+    const { hub } = setup();
+    const outcomes: DecideOutcome[] = [
+      { kind: "ok", state: "approved" },
+      { kind: "already_decided", state: "denied", at: 5, by: { via: "remote", conn: CONN_B } },
+      { kind: "already_decided", state: "expired", at: 5 },
+      { kind: "hash_mismatch" },
+      { kind: "not_found" },
+    ];
     const replies: ServerMessage[] = [];
-    await fe.decide(CONN_A, decide("approved", "b".repeat(64)), (m) => void replies.push(m));
-    expect((replies[0]!.p as { reason: string }).reason).toBe("hash_mismatch");
-    expect(fe.awaitingApproval).toBe(true);
-    await fe.decide(CONN_A, decide("denied"), (m) => void replies.push(m));
-    expect(await answer).toBe("denied");
+    for (const out of outcomes) {
+      const engine = engineWith(() => out);
+      replies.push(await decideApproval(hub, engine, CONN_A, decide("approved")));
+      expect(engine.calls).toEqual([
+        {
+          approvalId: APPROVAL_ID,
+          decision: "approved",
+          hash: "a".repeat(64),
+          via: "remote",
+          conn: CONN_A,
+        },
+      ]);
+    }
+    expect(replies.map((m) => [m.kind, m.re, m.p])).toEqual([
+      ["ack", "d-approved-aa", {}],
+      // CONN_B decided it: to CONN_A that is another device (contract 7).
+      [
+        "nack",
+        "d-approved-aa",
+        { reason: "already_decided", state: "denied", source: "other_device" },
+      ],
+      ["nack", "d-approved-aa", { reason: "already_decided", state: "expired" }],
+      ["nack", "d-approved-aa", { reason: "hash_mismatch" }],
+      ["nack", "d-approved-aa", { reason: "not_found" }],
+    ]);
+    expect(replies.every(valid)).toBe(true);
+  });
+
+  test("the ack waits for engine.decide: it goes out only once the decision is committed", async () => {
+    const { hub } = setup();
+    let commit!: () => void;
+    const committed = new Promise<void>((r) => (commit = r));
+    const engine = engineWith(async () => {
+      await committed;
+      return { kind: "ok", state: "approved" };
+    });
+    let reply: ServerMessage | undefined;
+    const done = decideApproval(hub, engine, CONN_A, decide("approved")).then((m) => (reply = m));
+    for (let i = 0; i < 5; i++) await Promise.resolve();
+    expect(engine.calls).toHaveLength(1);
+    expect(reply).toBeUndefined();
+    commit();
+    await done;
+    expect(reply?.kind).toBe("ack");
   });
 
   test("an expired login is refused before anything else", async () => {
-    const { hub, fe, timers } = setup();
+    const { hub, timers } = setup();
     hub.registry.add({ conn: CONN_B, exp: timers.now() + 10 });
     hub.registry.get(CONN_B)!.hello = true;
-    void fe.askApproval(approvalRecord(), new AbortController().signal);
     timers.advance(10);
-    const replies: ServerMessage[] = [];
-    await fe.decide(CONN_B, decide("approved"), (m) => void replies.push(m));
-    expect((replies[0]!.p as { reason: string }).reason).toBe("auth_expired");
+    const engine = engineWith(() => ({ kind: "ok", state: "approved" }));
+    const reply = await decideApproval(hub, engine, CONN_B, decide("approved"));
+    expect((reply.p as { reason: string }).reason).toBe("auth_expired");
+    expect(engine.calls).toEqual([]);
   });
 
-  test("a decision for another approval, or none waiting, is already_decided", async () => {
-    const { fe } = setup();
-    const replies: ServerMessage[] = [];
-    await fe.decide(CONN_A, decide("approved"), (m) => void replies.push(m));
-    void fe.askApproval(approvalRecord(), new AbortController().signal);
-    await fe.decide(
-      CONN_A,
-      decide("approved", "a".repeat(64), "other-approval"),
-      (m) => void replies.push(m),
-    );
-    expect(replies.map((m) => (m.p as { reason: string }).reason)).toEqual([
-      "already_decided",
-      "already_decided",
-    ]);
-  });
-
-  test("the abort signal cancels the wait", async () => {
-    const { fe } = setup();
-    const ctl = new AbortController();
-    const answer = fe.askApproval(approvalRecord(), ctl.signal);
-    ctl.abort();
-    expect(await answer).toBe("cancelled");
-  });
-
-  test("approved waits for a running notification before resolving", async () => {
-    const { hub, fe } = setup();
+  test("a decision waits for a running notification before it reaches the engine", async () => {
+    const { hub } = setup();
     let release!: () => void;
     const busy = new Promise<void>((r) => (release = r));
     (hub.notifier as unknown as { chain: Promise<void> }).chain = busy;
-    let settled: string | undefined;
-    void fe.askApproval(approvalRecord(), new AbortController().signal).then((d) => (settled = d));
-    const done = fe.decide(CONN_A, decide("approved"), () => undefined);
+    const engine = engineWith(() => ({ kind: "ok", state: "approved" }));
+    const done = decideApproval(hub, engine, CONN_A, decide("approved"));
     await Promise.resolve();
     await Promise.resolve();
-    expect(settled).toBeUndefined();
+    expect(engine.calls).toEqual([]);
     release();
-    await done;
-    await Promise.resolve();
-    expect(settled).toBe("approved");
+    expect((await done).kind).toBe("ack");
+    expect(engine.calls).toHaveLength(1);
+  });
+
+  test("approval_resolved of a page's decision says which connection, from the row's decided_conn", () => {
+    const timers = manualTimers();
+    const hub = testHub({
+      timers,
+      lookup: { ...testHub({ timers }).lookup, decidedConn: () => CONN_A },
+    });
+    ready(hub, CONN_A);
+    ready(hub, CONN_B);
+    const fe = new RemoteFrontend(hub, CONN_A, REQ, () => undefined);
+    const resolved = (via: "remote" | "tty" | "restart") =>
+      fe.emit({
+        type: "approval_resolved",
+        approvalId: APPROVAL_ID,
+        state: via === "restart" ? "expired" : "approved",
+        via,
+        at: 1,
+      });
+    resolved("remote");
+    expect(hub.to(CONN_A, "approval.resolved").at(-1)?.p).toMatchObject({ source: "this" });
+    expect(hub.to(CONN_B, "approval.resolved").at(-1)?.p).toMatchObject({
+      source: "other_device",
+    });
+    // The terminal's: another device to every page, under the protocol's remote.
+    resolved("tty");
+    expect(hub.to(CONN_A, "approval.resolved").at(-1)?.p).toMatchObject({
+      via: "remote",
+      source: "other_device",
+    });
+    resolved("restart");
+    expect(hub.to(CONN_B, "approval.resolved").at(-1)?.p).toEqual({
+      approvalId: APPROVAL_ID,
+      state: "expired",
+      via: "restart",
+      at: 1,
+    });
+    expect(hub.sent.every((x) => valid(x.m))).toBe(true);
   });
 });
 
@@ -361,7 +427,7 @@ describe("RemoteFrontend: the turn's phase", () => {
     fe.emit({ type: "item", item: call("c1", 3) });
     fe.emit({ type: "item", item: call("c2", 4) });
     fe.emit({ type: "item", item: result("c1", 5) });
-    const waiting = fe.askApproval(approvalRecord(), new AbortController().signal);
+    await fe.showApproval(approvalRecord());
     fe.emit({
       type: "approval_resolved",
       approvalId: APPROVAL_ID,
@@ -386,11 +452,10 @@ describe("RemoteFrontend: the turn's phase", () => {
     // Only who has the conversation open.
     expect(hub.to(CONN_B, "turn.phase")).toEqual([]);
     fe.dispose();
-    void waiting;
   });
 });
 
-describe("RemoteFrontend: a compaction under way, and a decision taken but not yet written", () => {
+describe("RemoteFrontend: a compaction under way", () => {
   test("compact_start sets it, for the conversation's pages; the item, a failure or the turn clears it", () => {
     const { hub, fe } = setup();
     ready(hub, CONN_B, CONV);
@@ -406,52 +471,5 @@ describe("RemoteFrontend: a compaction under way, and a decision taken but not y
     fe.emit({ type: "notice", code: "compact_start" });
     start(fe);
     expect(fe.compacting).toBe(false);
-  });
-
-  test("a late decide while the first is carried out, and after the wait ends but before the row: told what and that it was another", async () => {
-    const { hub, fe } = setup();
-    const record = approvalRecord();
-    const answer = fe.askApproval(record, new AbortController().signal);
-    const decide = (conn: string, id: string) =>
-      fe.decide(
-        conn,
-        {
-          v: PROTOCOL_VERSION,
-          id,
-          kind: "approval.decide",
-          p: { approvalId: record.id, decision: "denied", hash: record.hash },
-        },
-        (m) => hub.send(conn, m),
-      );
-    const first = fe.decide(
-      CONN_A,
-      {
-        v: PROTOCOL_VERSION,
-        id: "d-a",
-        kind: "approval.decide",
-        p: { approvalId: record.id, decision: "approved", hash: record.hash },
-      },
-      (m) => hub.send(CONN_A, m),
-    );
-    const nackOf = (re: string) => hub.to(CONN_B).find((m) => m.re === re)?.p;
-    await decide(CONN_B, "d-b1");
-    expect(nackOf("d-b1")).toEqual({
-      reason: "already_decided",
-      state: "approved",
-      source: "other_device",
-    });
-    await first;
-    expect(await answer).toBe("approved");
-    // The wait is over; the loop has not written the row yet (the stub lookup knows nothing).
-    expect(fe.awaitingApproval).toBe(false);
-    await decide(CONN_B, "d-b2");
-    expect(nackOf("d-b2")).toEqual({
-      reason: "already_decided",
-      state: "approved",
-      source: "other_device",
-    });
-    // The device that decided, asking again, is told it was this one.
-    await decide(CONN_A, "d-a2");
-    expect(hub.to(CONN_A).find((m) => m.re === "d-a2")?.p).toMatchObject({ source: "this" });
   });
 });

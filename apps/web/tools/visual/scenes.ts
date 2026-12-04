@@ -1,22 +1,29 @@
-// The scenes of ui_spec.md 7, one state each, as the fake local end (fake.ts) answers them and
-// the steps run.ts takes before its screenshot. Made-up data only: no real account or host.
+// The 20 screens of the M5 design (brief D14 14.2), one scene each and named after its screen in
+// the design baseline: what the fake local end (fake.ts) answers, the steps m5.ts takes before its
+// screenshot, and the words the screen must show. Made-up data only: no real account, host or
+// person; addresses are example.com's.
 import type {
+  Phase,
   WireApproval,
   WireCatalogEntry,
   WireContext,
   WireConv,
   WireItem,
+  WireMcpServer,
   WireModel,
+  WirePlugin,
+  WireQuestion,
   WireStatus,
 } from "@tars/protocol";
-import { skillInvocationText } from "@tars/protocol";
 import form from "../../src/components/ledger-form.sample.json" with { type: "json" };
 import { LIST, PAGE, SEARCH, STATUS as WIKI } from "../../src/wiki/fixtures.ts";
 
 /** The page's clock in every scene: 2026-11-23 12:00 in Taipei. */
 export const NOW = 1_795_406_400_000;
 export const EPOCH = "epoch-visual";
-const HOUR = 3_600_000;
+const SEC = 1_000;
+const MIN = 60 * SEC;
+const HOUR = 60 * MIN;
 
 /** A server message without its envelope: fake.ts adds v, id and re. */
 export interface Push {
@@ -25,13 +32,35 @@ export interface Push {
   readonly p: unknown;
 }
 
-/** What run.ts does before the screenshot: a Playwright selector to click, or text to type. */
+/** What a tool does before its screenshot. Selectors are Playwright's. */
 export type Step =
   | { readonly click: string }
   | { readonly fill: string; readonly text: string }
   | { readonly wait: number }
-  /** Scrolls the thread to its top: where a page that drew late leaves it differs by version. */
-  | { readonly top: true };
+  /** Scrolls the thread to its top. */
+  | { readonly top: true }
+  | { readonly press: string }
+  /** Scrolls the element into view: the end of a card that scrolls. */
+  | { readonly reveal: string }
+  /** A message from the local end after the page is drawn. */
+  | { readonly push: Push };
+
+/** What the screen must show once the steps are taken (m5.ts checks each). */
+export type Expect =
+  /** Words in the page's visible text (whitespace aside). */
+  | string
+  /** A pattern the page's visible text matches. */
+  | { readonly re: string }
+  /** A visible element with this aria-label. */
+  | { readonly label: string }
+  /** A visible element the Playwright selector finds. */
+  | { readonly visible: string }
+  /** The focused element's text or aria-label holds these words. */
+  | { readonly focused: string }
+  /** Words the page's visible text must not have. */
+  | { readonly absent: string }
+  /** No visible element with this aria-label. */
+  | { readonly noLabel: string };
 
 export interface Scene {
   readonly name: string;
@@ -45,24 +74,70 @@ export interface Scene {
     >
   >;
   readonly steps?: readonly Step[];
-  /** At phone width, in place of steps. */
+  /** At phone width, in place of steps. The M5 scenes have one width each and leave it out. */
   readonly phone?: readonly Step[];
-  /**
-   * Another scene whose data the page draws, by its number: a scene that only adds steps to it.
-   * The page reads that data from its own tree's scenes.ts, so a base without this scene draws
-   * it too; this scene's own relay and answers go unused.
-   */
+  readonly expect?: readonly Expect[];
+  /** Another scene whose data the page draws, by its number (older tools). */
   readonly data?: number;
-  /** Only for scroll.ts (M4-P3a): run.ts and zoom.ts leave it out, as a base has no such scene. */
+  /** Only for scroll.ts's measurements: no M5 scene has it. */
   readonly measure?: true;
-  /**
-   * Once `conv` opens, fake.ts sends its reply as the local end does, a delta every 50–100 ms,
-   * `chunks` of them, then the finished item.
-   */
+  /** Once `conv` opens, fake.ts streams a reply (scroll.ts): no M5 scene has it. */
   readonly stream?: { readonly conv: string; readonly turn: string; readonly chunks: number };
 }
 
-const conv = (id: string, title: string, model: string, ago: number): WireConv => ({
+/** The screens' names, in the design baseline's order: m5.ts checks SCENES against it. */
+export const M5_NAMES = [
+  "mobile-01-done",
+  "mobile-02-working",
+  "mobile-03-approval",
+  "mobile-04-details",
+  "mobile-04b-details-end",
+  "mobile-05-decided",
+  "mobile-06-slash",
+  "mobile-07-mode",
+  "mobile-07b-full",
+  "mobile-08-model",
+  "mobile-09-context",
+  "mobile-10-sidebar",
+  "mobile-11-voice",
+  "mobile-12-states",
+  "mobile-13-question",
+  "mobile-14-mcp-settings",
+  "desktop-01-approval",
+  "desktop-02-working",
+  "desktop-03-mcp-settings",
+  "desktop-03b-mcp-add",
+] as const;
+
+// The page's controls as the M5 design draws them. A guess until the components land: m5.ts says
+// which step failed, and these are the one place to fix.
+/** The phone's ☰, which opens the side panel. */
+export const DRAWER = '[aria-label="展開對話列表"]';
+/** A conversation in the side panel's list. */
+export const convIn = (title: string) => `[aria-label="對話列表"] >> text=${title}`;
+/** The composer's model-and-effort button, and the approval mode's left of it. */
+export const MODEL_BUTTON = "button.pill.model";
+export const MODE_BUTTON = "button.pill.mode";
+/** The composer's context ring. */
+export const CONTEXT_BUTTON = '[aria-label^="Context 已用"]';
+export const MIC_BUTTON = '[aria-label="語音輸入"]';
+export const COMPOSER = "textarea";
+/** The side panel's entry to the MCP page. */
+export const MCP_ENTRY = 'button:has-text("MCP 設定"), a:has-text("MCP 設定")';
+
+/** The conversation csp.ts fills the ledger form (A2UI) in, and the scene that lists it. */
+export const FORM_SCENE = "mobile-10-sidebar";
+export const FORM_CONV = "家用記帳表單";
+
+// Kept for the tools before M5 (mode.ts): the bases a tool step's autoBasis names.
+export const AUTO_BASIS = "01a1fd71-be41-71e7-809a-4bb1e56800aa";
+export const LISTED_BASIS = "allowlist:fava-ledger query";
+export const STREAM_TURN = "turn-stream";
+
+/** 64 hex digits that start with `head`. */
+const hex = (head: string) => (head + "9d3a6c1e5f0b7284".repeat(4)).slice(0, 64);
+
+const conv = (id: string, title: string, ago: number, model = "claude-sonnet-5-5"): WireConv => ({
   id,
   title,
   provider: model.startsWith("gpt") ? "openai" : model.includes("/") ? "openrouter" : "anthropic",
@@ -71,30 +146,44 @@ const conv = (id: string, title: string, model: string, ago: number): WireConv =
   effort: "medium",
 });
 
+const TITLES = {
+  camp: "秋季露營裝備清單",
+  club: "讀書會十二月選書",
+  roast: "咖啡烘焙紀錄整理",
+  cal: "家人行事曆同步",
+  garden: "陽台菜園澆水排程",
+};
+
 const CONVS: WireConv[] = [
-  conv("c-backup", "整理 NAS 備份腳本", "claude-sonnet-5-5", 0.2 * HOUR),
-  conv("c-ledger", "記一筆晚餐", "gpt-6", 3 * HOUR),
-  conv("c-fts", "SQLite FTS5 的中文斷詞", "qwen/qwen-4", 30 * HOUR),
-  conv("c-old", "上個月的帳單", "claude-old", 80 * HOUR),
+  conv("c-club", TITLES.club, 2 * MIN),
+  conv("c-camp", TITLES.camp, 4 * MIN),
+  conv("c-roast", TITLES.roast, 40 * MIN),
+  conv("c-garden", TITLES.garden, 2 * HOUR),
+  conv("c-cal", TITLES.cal, 3 * HOUR),
+  conv("c-mcp", "Remote MCP 連線測試", 20 * HOUR, "gpt-6"),
+  conv("c-photo", "照片備份方案比較", 30 * HOUR),
+  conv("c-laptop", "筆電開發環境盤點", 50 * HOUR, "qwen/qwen-4"),
+  conv("c-paper", "分散式共識論文筆記", 70 * HOUR),
+  conv("c-bike", "單車通勤路線評估", 90 * HOUR),
 ];
 
 const MODELS: WireModel[] = [
   {
     provider: "anthropic",
     id: "claude-sonnet-5-5",
-    label: "Claude Sonnet 5.5",
+    label: "Sonnet 5.5",
     window: 200_000,
     isDefault: true,
-    effortLevels: ["low", "medium", "high", "max"],
+    effortLevels: ["low", "medium", "high", "xhigh"],
     defaultEffort: "medium",
   },
   {
-    provider: "openai",
-    id: "gpt-6",
-    label: "GPT-6",
-    window: 400_000,
+    provider: "anthropic",
+    id: "claude-opus-5-5",
+    label: "Opus 5.5",
+    window: 200_000,
     isDefault: false,
-    effortLevels: ["low", "medium", "high"],
+    effortLevels: ["low", "medium", "high", "xhigh"],
     defaultEffort: "medium",
   },
   {
@@ -105,21 +194,27 @@ const MODELS: WireModel[] = [
     isDefault: false,
     effortLevels: [],
   },
+  {
+    provider: "openai",
+    id: "gpt-6",
+    label: "GPT-6",
+    window: 400_000,
+    isDefault: false,
+    unusable: "budget_stopped",
+    effortLevels: ["low", "medium", "high"],
+    defaultEffort: "medium",
+  },
 ];
 
-const CATALOG: WireCatalogEntry[] = [
-  ...MODELS.map((m): WireCatalogEntry => ({
-    provider: m.provider,
-    id: m.id,
-    label: m.label,
-    status: "active",
-    price: { input: 3, output: 15, cacheRead: 0.3 },
-    priceSource: "manual",
-    pricedAt: "2026-11-01",
-  })),
-  { provider: "openai", id: "gpt-6-mini", label: "GPT-6 mini", status: "candidate" },
-  { provider: "anthropic", id: "claude-old", label: "Claude Old", status: "retired" },
-];
+const CATALOG: WireCatalogEntry[] = MODELS.map((m) => ({
+  provider: m.provider,
+  id: m.id,
+  label: m.label,
+  status: "active",
+  price: { input: 3, output: 15, cacheRead: 0.3 },
+  priceSource: "manual",
+  pricedAt: "2026-11-01",
+}));
 
 const provider = (name: string, spentUsd: number, quotaUsd: number, stopped = false) => ({
   name,
@@ -128,480 +223,1214 @@ const provider = (name: string, spentUsd: number, quotaUsd: number, stopped = fa
   warnUsd: quotaUsd * 0.8,
   stopUsd: quotaUsd,
   stopped,
-  period: name === "openrouter" ? ("cumulative" as const) : ("month" as const),
+  period: "month" as const,
 });
 
 const STATUS: WireStatus = {
   now: NOW,
   providers: [
-    provider("anthropic", 3.2, 50),
-    provider("openai", 1.05, 30),
-    provider("openrouter", 2.4, 10),
+    provider("anthropic", 3.18, 10),
+    provider("openai", 1.2, 5),
+    provider("openrouter", 0.74, 5),
   ],
   pricesWarn: false,
   pendingApprovals: 0,
   turnRunning: false,
   notify: "ok",
   skills: [
-    { name: "fava-ledger", description: "讀寫 Beancount 帳本", localOnly: false },
-    { name: "tars-wiki", description: "查個人知識庫", localOnly: false },
+    { name: "coffee-log", description: "記錄烘豆曲線與杯測分數", localOnly: false },
+    { name: "family-calendar", description: "讀寫家人共用的行事曆", localOnly: false },
+    { name: "web-md", description: "把網頁轉成 Markdown 再讀", localOnly: false },
     { name: "screen-capture", description: "擷取本機螢幕", localOnly: true },
   ],
   archive: true,
+  approvalMode: "manual",
+  timeZone: "Asia/Taipei",
+  access: true,
+  voice: { ready: true },
+};
+
+/** OpenAI at its stop line: the model menu's provider that reached it. */
+const STOPPED: Partial<WireStatus> = {
+  providers: [
+    provider("anthropic", 3.18, 10),
+    provider("openai", 5, 5, true),
+    provider("openrouter", 0.74, 5),
+  ],
 };
 
 const CONTEXT: WireContext = {
-  contextUsed: 52_000,
+  contextUsed: 68_000,
   contextLimit: 200_000,
-  cacheHitPct: 82,
+  cacheHitPct: 76,
   warnRatio: 0.7,
   compactRatio: 0.8,
   stopRatio: 0.95,
   autoCompact: true,
 };
 
-const at = (seq: number, turn: string) => ({ seq, turn });
-const BACKUP: WireItem[] = [
-  { ...at(1, "t1"), kind: "user", text: "幫我看今晚的 NAS 備份會不會跑", truncated: false },
-  {
-    ...at(2, "t1"),
-    kind: "assistant",
-    text: "我先用 `--dry-run` 看一次備份腳本會做什麼。",
-    truncated: false,
-    state: "complete",
-  },
-  {
-    ...at(3, "t1"),
+// ---- Items ----
+
+const user = (seq: number, turn: string, at: number, text: string): WireItem => ({
+  seq,
+  turn,
+  at,
+  kind: "user",
+  text,
+  truncated: false,
+});
+const reply = (seq: number, turn: string, at: number, text: string): WireItem => ({
+  seq,
+  turn,
+  at,
+  kind: "assistant",
+  text,
+  truncated: false,
+  state: "complete",
+  entry: seq * 2,
+});
+const call = (seq: number, turn: string, at: number, callId: string, name: string, input: object) =>
+  ({
+    seq,
+    turn,
+    at,
     kind: "tool_call",
-    callId: "call-1",
-    name: "tars",
-    input: JSON.stringify({ argv: ["script", "run", "nas-backup", "--dry-run"] }),
+    callId,
+    name,
+    input: JSON.stringify(input),
     truncated: false,
-  },
-  {
-    ...at(4, "t1"),
-    kind: "tool_result",
-    callId: "call-1",
-    status: "done",
-    exit: 0,
-    text: "sending incremental file list\nphotos/2026-11/\ndocs/ledger.beancount\n\nsent 1,204 bytes  received 88 bytes",
-    truncated: false,
-    durationMs: 2_400,
-  },
-  {
-    ...at(5, "t1"),
-    kind: "assistant",
-    text: "預覽正常：今晚 03:00 會同步 **2 個目錄**，保留 30 天。要我正式跑一次嗎？",
-    truncated: false,
-    state: "complete",
-  },
-  {
-    ...at(6, "t1"),
-    kind: "usage",
-    inputTokens: 12_400,
-    outputTokens: 860,
-    costUsd: 0.05,
-    costSource: "manual",
-    cacheReadTokens: 9_000,
-    effort: "medium",
-  },
-];
+  }) satisfies WireItem;
+const result = (
+  seq: number,
+  turn: string,
+  at: number,
+  callId: string,
+  status: string,
+  text: string,
+  more: Partial<Extract<WireItem, { kind: "tool_result" }>> = {},
+): WireItem => ({
+  seq,
+  turn,
+  at,
+  kind: "tool_result",
+  callId,
+  status,
+  text,
+  truncated: false,
+  ...(status === "done" ? { durationMs: 1_800 } : {}),
+  ...more,
+});
+const usage = (
+  seq: number,
+  turn: string,
+  at: number,
+  inputTokens: number,
+  outputTokens: number,
+  costUsd: number,
+): WireItem => ({
+  seq,
+  turn,
+  at,
+  kind: "usage",
+  inputTokens,
+  outputTokens,
+  costUsd,
+  costSource: "provider",
+  effort: "medium",
+});
+const search = (query: string) => ({ server: "web-search", tool: "search", arguments: { query } });
 
-const ERRORS: WireItem[] = [
-  { ...at(1, "t1"), kind: "user", text: "幫我整理這個月的帳單", truncated: false },
-  { ...at(2, "t1"), kind: "error", code: "provider_unavailable", data: { provider: "anthropic" } },
-  { ...at(3, "t2"), kind: "user", text: "再試一次", truncated: false },
-  {
-    ...at(4, "t2"),
-    kind: "error",
-    code: "quota_exceeded",
-    data: { provider: "anthropic", spent: 50, quota: 50 },
-  },
-  { ...at(5, "t3"), kind: "user", text: "換個做法", truncated: false },
-  { ...at(6, "t3"), kind: "error", code: "context_too_long" },
-];
+interface TurnTime {
+  readonly turn: string;
+  readonly startedAt: number;
+  readonly endedAt?: number;
+  readonly state: string;
+}
+const done = (turn: string, startedAt: number, seconds: number): TurnTime => ({
+  turn,
+  startedAt,
+  endedAt: startedAt + seconds * SEC,
+  state: "completed",
+});
 
-const COMPACTED: WireItem[] = [
-  { ...at(1, "t1"), kind: "user", text: "FTS5 能不能處理中文？", truncated: false },
-  {
-    ...at(2, "t1"),
-    kind: "assistant",
-    text: "內建的 unicode61 斷詞器不會切中文，要用 trigram 或自訂斷詞器。",
-    truncated: false,
-    state: "complete",
-  },
-  {
-    ...at(3, "t2"),
-    kind: "compaction",
-    text: "1. 擁有者在找 SQLite FTS5 的中文搜尋做法。\n2. 已比較 unicode61 與 trigram。",
-    truncated: false,
-    at: NOW - 2 * HOUR,
-    trigger: "manual",
-    beforeTokens: 96_000,
-    keptTokens: 8_000,
-    count: 14,
-    costUsd: 0.02,
-    firstKeptSeq: 4,
-  },
-  { ...at(4, "t2"), kind: "user", text: "trigram 的索引會多大？", truncated: false },
-  {
-    ...at(5, "t2"),
-    kind: "assistant",
-    text: "大約是原文的 3 到 4 倍。",
-    truncated: false,
-    state: "complete",
-  },
-];
+/** A conversation as its snapshot, and what comes after it while the page watches. */
+interface Talk {
+  readonly items: readonly WireItem[];
+  readonly turns: readonly TurnTime[];
+  readonly running?: { readonly turn: string; readonly phase?: Phase };
+  /** Older items, for 載入更早的訊息. */
+  readonly older?: readonly WireItem[];
+  /** Sent after the snapshot: the running turn's phases and items. */
+  readonly after?: readonly Push[];
+  readonly full?: true;
+}
 
-export const approval = (conv: string, callId?: string): WireApproval => ({
+/** mobile-01, mobile-10: a finished turn with a long message, a table and a code block. */
+const R0 = NOW - 18 * MIN;
+const ROAST: Talk = {
+  older: [
+    user(91, "r-0", R0 - 2 * HOUR, "上週那批肯亞豆的一爆時間是幾分幾秒？"),
+    reply(92, "r-0", R0 - 2 * HOUR + 20 * SEC, "紀錄寫的是 8 分 42 秒，下豆在 10 分 15 秒。"),
+  ],
+  turns: [done("r-1", R0, 42)],
+  items: [
+    user(
+      101,
+      "r-1",
+      R0,
+      "幫我把這個月十二批烘豆紀錄整理成一張對照表：每批的生豆產區、入豆溫、一爆時間、發展時間比和下豆溫都要列出來，再對照我寫在工作區的杯測筆記，挑出風味分數最高的三批，說明它們的烘焙曲線有什麼共同點，最後輸出成可以直接貼進筆記庫的 Markdown 摘要。",
+    ),
+    call(102, "r-1", R0 + 2 * SEC, "call-r1", "mcp_call", search("淺焙 發展時間比 建議值")),
+    result(103, "r-1", R0 + 5 * SEC, "call-r1", "done", "3 筆結果：https://coffee.example.com/dtr"),
+    call(104, "r-1", R0 + 6 * SEC, "call-r2", "mcp_call", search("一爆後 降火 曲線")),
+    result(105, "r-1", R0 + 9 * SEC, "call-r2", "done", "2 筆結果：https://roast.example.com/rate"),
+    call(106, "r-1", R0 + 10 * SEC, "call-r3", "file_read", { path: "notes/roast-2026-11.md" }),
+    result(107, "r-1", R0 + 11 * SEC, "call-r3", "done", "# 十一月烘豆紀錄\n…"),
+    call(108, "r-1", R0 + 12 * SEC, "call-r4", "file_read", { path: "notes/cupping-week1.md" }),
+    result(109, "r-1", R0 + 13 * SEC, "call-r4", "done", "# 杯測第一週\n…"),
+    call(110, "r-1", R0 + 14 * SEC, "call-r5", "file_read", { path: "notes/cupping-week2.md" }),
+    result(111, "r-1", R0 + 15 * SEC, "call-r5", "done", "# 杯測第二週\n…"),
+    reply(
+      112,
+      "r-1",
+      R0 + 41 * SEC,
+      [
+        "已比對 12 批紀錄，風味分數最高的三批如下：",
+        "",
+        "| 批次 | 產區 | 發展時間比 | 杯測分數 |",
+        "|---|---|---|---|",
+        "| R-07 | 衣索比亞 古吉 | 18% | 86.5 |",
+        "| R-03 | 肯亞 涅里 | 20% | 85.0 |",
+        "| R-11 | 哥倫比亞 薇拉 | 21% | 84.5 |",
+        "",
+        "```markdown",
+        "## 十一月烘豆摘要",
+        "- 最佳三批：R-07、R-03、R-11",
+        "```",
+      ].join("\n"),
+    ),
+    usage(113, "r-1", R0 + 42 * SEC, 3_200, 410, 0.004),
+  ],
+};
+
+/** The camping conversation, finished: the scenes of its menus and sheets. */
+const M0 = NOW - 6 * MIN;
+const CAMP_DONE: Talk = {
+  turns: [done("m-1", M0, 31)],
+  items: [
+    user(201, "m-1", M0, "把三天兩夜的露營行程整理成 Markdown 草稿"),
+    call(202, "m-1", M0 + 3 * SEC, "call-m1", "file_read", { path: "notes/camp-gear.md" }),
+    result(203, "m-1", M0 + 4 * SEC, "call-m1", "done", "# 露營裝備\n…"),
+    reply(
+      204,
+      "m-1",
+      M0 + 30 * SEC,
+      "## 三天兩夜草稿\n\n1. 第一天：午後進營地、搭帳，晚上炊煮。\n2. 第二天：步道健行，傍晚收雨棚。\n3. 第三天：早餐後拔營，中午前離場。",
+    ),
+    usage(205, "m-1", M0 + 31 * SEC, 2_900, 380, 0.003),
+  ],
+};
+
+/** mobile-02: a turn under way, after a thought, with a step still running. */
+const W0 = NOW - 12 * SEC;
+const CAMP_WORKING: Talk = {
+  turns: [{ turn: "w-1", startedAt: W0, state: "started" }],
+  running: { turn: "w-1" },
+  items: [user(301, "w-1", W0, "查下週六武陵農場的天氣與營位，再看我那天有沒有別的行程")],
+  after: [
+    { kind: "turn.phase", conv: "c-camp", p: { turn: "w-1", phase: "thinking" } },
+    ...[
+      call(302, "w-1", W0 + 3 * SEC, "call-w1", "skill_load", { name: "web-md" }),
+      result(303, "w-1", W0 + 4 * SEC, "call-w1", "done", "已載入 web-md"),
+      call(304, "w-1", W0 + 5 * SEC, "call-w2", "mcp_call", search("武陵農場 週六 天氣 營位")),
+      result(305, "w-1", W0 + 8 * SEC, "call-w2", "done", "4 筆結果：https://weather.example.com"),
+      call(306, "w-1", W0 + 9 * SEC, "call-w3", "mcp_call", {
+        server: "family-calendar",
+        tool: "list_events",
+        arguments: { from: "2026-11-28", to: "2026-11-29" },
+      }),
+    ].map((item) => ({ kind: "item", conv: "c-camp", p: { item } })),
+    { kind: "turn.phase", conv: "c-camp", p: { turn: "w-1", phase: "running_script" } },
+  ],
+};
+
+/** desktop-02: the same conversation further along, three steps done and a search running. */
+const D0 = NOW - 37 * SEC;
+const CAMP_SEARCHING: Talk = {
+  turns: [{ turn: "w-2", startedAt: D0, state: "started" }],
+  running: { turn: "w-2", phase: "running_script" },
+  items: [
+    user(301, "w-2", D0, "幫我看下週六武陵農場的營位和天氣，順便整理要帶的雨具"),
+    call(302, "w-2", D0 + 2 * SEC, "call-d1", "skill_load", { name: "web-md" }),
+    result(303, "w-2", D0 + 3 * SEC, "call-d1", "done", "已載入 web-md"),
+    call(304, "w-2", D0 + 4 * SEC, "call-d2", "file_read", { path: "notes/camp-gear.md" }),
+    result(305, "w-2", D0 + 5 * SEC, "call-d2", "done", "# 露營裝備\n…"),
+    call(306, "w-2", D0 + 6 * SEC, "call-d3", "mcp_call", search("武陵農場 營位 週六")),
+    result(307, "w-2", D0 + 12 * SEC, "call-d3", "done", "3 筆結果：https://camp.example.com"),
+    call(308, "w-2", D0 + 13 * SEC, "call-d4", "mcp_call", search("武陵 十一月 夜間 氣溫")),
+  ],
+};
+
+/** mobile-04: a turn under way while two other conversations wait for approvals. */
+const CAMP_COMPARING: Talk = {
+  turns: [{ turn: "d-1", startedAt: D0, state: "started" }],
+  running: { turn: "d-1", phase: "thinking" },
+  items: [
+    user(301, "d-1", D0, "比較奧萬大和清境的營地，週六晚上哪邊比較不會下雨"),
+    call(302, "d-1", D0 + 2 * SEC, "call-c1", "mcp_call", search("奧萬大 週六 降雨機率")),
+    result(303, "d-1", D0 + 6 * SEC, "call-c1", "done", "2 筆結果：https://weather.example.com"),
+    call(304, "d-1", D0 + 7 * SEC, "call-c2", "mcp_call", search("清境 週六 降雨機率")),
+    result(305, "d-1", D0 + 11 * SEC, "call-c2", "done", "2 筆結果：https://weather.example.com"),
+    call(306, "d-1", D0 + 12 * SEC, "call-c3", "file_read", { path: "notes/camp-sites.md" }),
+    result(307, "d-1", D0 + 13 * SEC, "call-c3", "done", "# 營地比較\n…"),
+  ],
+};
+
+/** 回合狀態：等待核准: an MCP call waiting for its card, medium risk. */
+const A0 = NOW - 18 * SEC;
+const NOTES_URL = "https://notes.example.com/mcp";
+const CAMP_ASKING: Talk = {
+  turns: [{ turn: "a-1", startedAt: A0, state: "started" }],
+  running: { turn: "a-1", phase: "waiting_approval" },
+  items: [
+    user(301, "a-1", A0, "把這次露營的分工表貼到家庭共用筆記"),
+    call(302, "a-1", A0 + 4 * SEC, "call-a1", "mcp_call", {
+      server: "family-notes",
+      tool: "append_page",
+      arguments: { page: "十二月露營分工", content: "- 帳篷與天幕：小安\n- 炊具：阿哲" },
+    }),
+  ],
+};
+const MCP_CARD: WireApproval = {
+  approvalId: "3f9c2a71-8d4e-4b6a-a0c5-6e1f2d7b9c40",
+  conv: "c-camp",
+  hash: hex("e41b7a09"),
+  action: "mcp_call",
+  server: "family-notes",
+  serverUrl: NOTES_URL,
+  tool: "append_page",
+  title: "把露營分工表加到共用筆記",
+  description: "在指定的共用筆記頁尾附加一段 Markdown 內容。",
+  arguments: JSON.stringify({
+    page: "十二月露營分工",
+    content: "- 帳篷與天幕：小安\n- 炊具：阿哲",
+  }),
+  reasons: ["not_read_only"],
+  toolsSha256: hex("b7d20e4f"),
+  pinnedSha256: hex("b7d20e4f"),
+  expiresAt: NOW + 9 * MIN + 41 * SEC,
+  callId: "call-a1",
+  allowConversation: true,
+};
+
+type ScriptApproval = Extract<WireApproval, { action: "run_script" }>;
+
+/**
+ * mobile-03: 14.2 asks for 高風險, the warn 允許一次 and the 此對話皆允許 menu on one card. Only
+ * a script writing outside has all three: an MCP card is high only when destructive or changed,
+ * and those never offer the conversation scope (M4 D10.7, M5 D4).
+ */
+const CAMP_SCRIPT_ARGV = [
+  "append",
+  "--page",
+  "十二月露營分工",
+  "--text",
+  "- 帳篷與天幕：小安\n- 炊具：阿哲",
+];
+const CAMP_SCRIPT_ASKING: Talk = {
+  turns: [{ turn: "a-1", startedAt: A0, state: "started" }],
+  running: { turn: "a-1", phase: "waiting_approval" },
+  items: [
+    user(301, "a-1", A0, "把這次露營的分工表貼到家庭共用筆記"),
+    call(302, "a-1", A0 + 4 * SEC, "call-a1", "tars", {
+      argv: ["script", "run", "family-notes", "--", ...CAMP_SCRIPT_ARGV],
+    }),
+  ],
+};
+const CAMP_SCRIPT_CARD: ScriptApproval = {
+  approvalId: "3f9c2a71-8d4e-4b6a-a0c5-6e1f2d7b9c40",
+  conv: "c-camp",
+  hash: hex("e41b7a09"),
+  action: "run_script",
+  script: "family-notes",
+  version: "2",
+  summary: "在家庭共用筆記的指定頁尾附加一段 Markdown 內容。",
+  actionText: "把露營分工表加到共用筆記",
+  effects: "external-write",
+  domains: ["notes.example.com"],
+  secret: null,
+  argv: CAMP_SCRIPT_ARGV,
+  expiresAt: NOW + 9 * MIN + 41 * SEC,
+  callId: "call-a1",
+  allowConversation: true,
+};
+
+/** The reading club's push, waiting: a card from another conversation in most scenes. */
+const CLUB_BASE: ScriptApproval = {
+  approvalId: "8b2e6d14-0c7f-4a93-b5e2-71d9a3f04c68",
+  conv: "c-club",
+  hash: hex("c03f9e51"),
+  action: "run_script",
+  script: "club-notify",
+  version: "3",
+  summary: "把讀書會的通知推送到指定頻道，可附標題與 Markdown 附件。",
+  actionText: "推送十二月選書投票結果到 #book-club",
+  effects: "external-write",
+  domains: ["notify.example.com"],
+  secret: "club-bot-token",
+  argv: [
+    "post",
+    "--channel",
+    "#book-club",
+    "--title",
+    "十二月選書投票結果",
+    "--file",
+    "out/vote-12.md",
+    "--key",
+    "club-20261123-vote",
+  ],
+  expiresAt: NOW + 9 * MIN + 41 * SEC,
+};
+const CLUB_CARD: ScriptApproval = { ...CLUB_BASE, callId: "call-k2", allowConversation: true };
+
+const GARDEN_CARD: ScriptApproval = {
+  approvalId: "5d17a8c3-2e64-4f09-8b1a-c3e7f2906d55",
+  conv: "c-garden",
+  hash: hex("7a6f1d38"),
+  action: "run_script",
+  script: "garden-valve",
+  version: "2",
+  summary: "控制陽台滴灌閥，依指定分鐘數開啟後自動關閉。",
+  actionText: "開啟陽台滴灌 15 分鐘",
+  effects: "external-write",
+  domains: ["valve.example.com"],
+  secret: "garden-hub",
+  argv: ["open", "--zone", "balcony", "--minutes", "15"],
+  expiresAt: NOW + 7 * MIN + 12 * SEC,
+  callId: "call-g1",
+};
+
+/** A script card for the tools before M5 (decide.ts, dock.ts, pager.ts, scroll.ts). */
+export const approval = (conv: string, callId?: string): ScriptApproval => ({
+  ...CLUB_BASE,
   approvalId: `ap-${conv}`,
   conv,
-  hash: "a".repeat(64),
-  action: "run_script",
-  script: "nas-backup",
-  version: "3",
-  summary: "把 NAS 同步到外接硬碟，刪除 30 天前的快照",
-  effects: "external-write",
-  domains: ["nas.example.com", "*"],
-  secret: "nas-backup-key",
-  argv: ["--target", "/mnt/backup", "--keep", "30"],
-  expiresAt: NOW + 4 * 60_000,
   ...(callId === undefined ? {} : { callId }),
 });
 
-/** The ledger form (A2UI) as the model shows it: the repo's sample, made-up accounts. */
-const FORM: WireItem[] = [
-  { ...at(1, "t1"), kind: "user", text: "記一筆晚餐 190", truncated: false },
-  {
-    ...at(2, "t1"),
-    kind: "tool_call",
-    callId: "call-form",
-    name: "ui_show",
-    input: JSON.stringify(form),
-    truncated: false,
-  },
-  {
-    ...at(3, "t1"),
-    kind: "tool_result",
-    callId: "call-form",
-    status: "done",
-    text: "已顯示表單。",
-    truncated: false,
-  },
-];
-
-/**
- * M4-P3b: a tool step per result the local end ends one with, a long output, and one still
- * running in the turn under way (its line says 執行腳本).
- */
-const RESULTS = [
-  "done",
-  "failed",
-  "denied",
-  "expired",
-  "cancelled",
-  "skipped",
-  "refused",
-  "interrupted",
-] as const;
-const TOOLS: WireItem[] = [
-  { ...at(1, "t1"), kind: "user", text: "把每種結果都跑一次", truncated: false },
-  ...RESULTS.flatMap((status, i): WireItem[] => [
-    {
-      ...at(2 + i * 2, "t1"),
-      kind: "tool_call",
-      callId: `call-r${i}`,
-      name: "tars",
-      input: JSON.stringify({ argv: ["script", "run", `demo-${status}`] }),
-      truncated: false,
-    },
-    {
-      ...at(3 + i * 2, "t1"),
-      kind: "tool_result",
-      callId: `call-r${i}`,
-      status,
-      ...(status === "refused" ? { refusal: "changed" } : {}),
-      ...(status === "done" || status === "failed" ? { exit: status === "done" ? 0 : 2 } : {}),
-      text: status === "failed" ? "error: <target> 不存在\n**沒有寫入**" : "",
-      truncated: false,
-      ...(status === "done" || status === "failed" ? { durationMs: 1_250 + i * 100 } : {}),
-    },
-  ]),
-  {
-    ...at(20, "t1"),
-    kind: "tool_call",
-    callId: "call-long",
-    name: "tars",
-    input: JSON.stringify({ argv: ["script", "run", "nas-log", "--tail", "40"] }),
-    truncated: false,
-  },
-  {
-    ...at(21, "t1"),
-    kind: "tool_result",
-    callId: "call-long",
-    status: "done",
-    exit: 0,
-    text: Array.from(
-      { length: 40 },
-      (_, i) =>
-        `2026-11-23 03:${String(i).padStart(2, "0")} rsync photos/2026-11/IMG_${1000 + i}.heic`,
-    ).join("\n"),
-    truncated: false,
-    durationMs: 3_100,
-  },
-  {
-    ...at(22, "turn-9"),
-    kind: "tool_call",
-    callId: "call-now",
-    name: "tars",
-    input: JSON.stringify({ argv: ["script", "run", "nas-backup"] }),
-    truncated: false,
-  },
-];
-
-/** M5 story 3: the backup run again in the same conversation, on the page's Auto mode. */
-export const AUTO_BASIS = "01a1fd71-be41-71e7-809a-4bb1e56800aa";
-const AUTO: WireItem[] = [
-  ...BACKUP,
-  { ...at(7, "t2"), kind: "user", text: "再預覽一次，確認沒變", truncated: false },
-  {
-    ...at(8, "t2"),
-    kind: "tool_call",
-    callId: "call-2",
-    name: "tars",
-    input: JSON.stringify({ argv: ["script", "run", "nas-backup", "--dry-run"] }),
-    truncated: false,
-  },
-  {
-    ...at(9, "t2"),
-    kind: "tool_result",
-    callId: "call-2",
-    status: "done",
-    exit: 0,
-    text: "sending incremental file list\n\nsent 1,204 bytes  received 88 bytes",
-    truncated: false,
-    durationMs: 2_100,
-    autoBasis: AUTO_BASIS,
-  },
-  {
-    ...at(10, "t2"),
-    kind: "assistant",
-    text: "和剛才一樣，沒有變動。",
-    truncated: false,
-    state: "complete",
-  },
-];
-
-/** M5: a read-only subcommand on the owner's list in config.toml, run by Auto with no card. */
-export const LISTED_BASIS = "allowlist:fava-ledger query";
-const LISTED: WireItem[] = [
-  { ...at(1, "t1"), kind: "user", text: "我的台新帳戶還剩多少？", truncated: false },
-  {
-    ...at(2, "t1"),
-    kind: "tool_call",
-    callId: "call-1",
-    name: "tars",
-    input: JSON.stringify({
-      argv: ["script", "run", "fava-ledger", "--", "query", "--bql", "SELECT sum(position)"],
-    }),
-    truncated: false,
-  },
-  {
-    ...at(3, "t1"),
-    kind: "tool_result",
-    callId: "call-1",
-    status: "done",
-    exit: 0,
-    text: '{"rows":[["12,340 TWD"]]}',
-    truncated: false,
-    durationMs: 1_300,
-    autoBasis: LISTED_BASIS,
-  },
-  {
-    ...at(4, "t1"),
-    kind: "assistant",
-    text: "台新帳戶目前餘額 12,340 TWD。",
-    truncated: false,
-    state: "complete",
-  },
-];
-
-/** M5: a call whose script words its card ([tool.tars.cards]), with argv's values; the owner's
- * add line leaves the accounts to 細節. */
-export const ACTION_TEXT = "記帳：「午餐」 「128」 元；另有旗標：--source、--target";
-const ADD_ARGV = [
-  "script",
-  "run",
-  "fava-ledger",
-  "--",
-  "add",
-  "--narration",
-  "午餐",
-  "--amount",
-  "128",
-  "--source",
-  "Assets:TW:Cash",
-  "--target",
-  "Expenses:Food:Lunch",
-];
-const ADD: WireItem[] = [
-  { ...at(1, "t1"), kind: "user", text: "記一筆午餐 128 元，現金付", truncated: false },
-  {
-    ...at(2, "t1"),
-    kind: "tool_call",
-    callId: "call-1",
-    name: "tars",
-    input: JSON.stringify({ argv: ADD_ARGV }),
-    truncated: false,
-  },
-];
-/**
- * A narration written as the template's words, then the real amount given twice and another
- * flag: each value stays in its 「」, the repeat and the extra flag are named after the line.
- */
-const FAKE_ARGV = [
-  "add",
-  "--narration",
-  "午餐 128 元（Assets:TW:Cash → Expenses:Food:Lunch）／",
-  "--amount",
-  "128",
-  "--source",
-  "Assets:TW:Bank",
-  "--target",
-  "Expenses:Other",
-  "--date",
-  "2020-01-01",
-  "--amount",
-  "99999",
-];
-const fakeApproval = (approval: WireApproval): WireApproval => ({
-  ...approval,
-  approvalId: "ap-c-fake",
-  conv: "c-fake",
-  actionText:
-    "記帳：「午餐 128 元（Assets:TW:Cash → Expenses:Food…」 「128」、「99999」 元；重複旗標：--amount；另有 3 個旗標，見細節",
-  argv: [...approval.argv.slice(0, 8), ...FAKE_ARGV],
+const request = (a: WireApproval): Push => ({
+  kind: "approval.request",
+  conv: a.conv,
+  p: { approval: a },
 });
-const addApproval: WireApproval = {
-  ...approval("c-add", "call-1"),
-  script: "fava-ledger",
-  version: "7",
-  summary: "在 beancount fava 新增待核准交易、用 BQL 查詢、讀某一天的花費",
-  actionText: ACTION_TEXT,
-  domains: ["fava.example.com"],
-  secret: "ledger",
-  argv: [...ADD_ARGV.slice(0, 3), "--expect-version", "7", "--timeout", "30", ...ADD_ARGV.slice(3)],
+
+/** desktop-01: the club's conversation, a finished turn and the card for the next one. */
+const K0 = NOW - 22 * MIN;
+const K2 = NOW - 18 * SEC;
+const CLUB: Talk = {
+  turns: [done("k-1", K0, 42), { turn: "k-2", startedAt: K2, state: "started" }],
+  running: { turn: "k-2", phase: "waiting_approval" },
+  items: [
+    user(401, "k-1", K0, "把三位成員推薦的書和投票整理成表，先檢查有沒有漏掉誰的票"),
+    call(402, "k-1", K0 + 2 * SEC, "call-k0", "skill_load", { name: "web-md" }),
+    result(403, "k-1", K0 + 3 * SEC, "call-k0", "done", "已載入 web-md"),
+    call(404, "k-1", K0 + 4 * SEC, "call-k1", "file_read", { path: "club/votes-12.md" }),
+    result(405, "k-1", K0 + 5 * SEC, "call-k1", "done", "# 十二月投票\n…"),
+    reply(
+      406,
+      "k-1",
+      K0 + 41 * SEC,
+      [
+        "三位成員的票都在，結果如下：",
+        "",
+        "| 書名 | 推薦人 | 票數 |",
+        "|---|---|---|",
+        "| 雨天的圖書館 | 小安 | 5 |",
+        "| 海邊的燈塔 | 阿哲 | 3 |",
+        "| 慢慢走的貓 | 我 | 2 |",
+        "",
+        "```markdown",
+        "## 十二月選書",
+        "- 第一名：雨天的圖書館（5 票）",
+        "```",
+      ].join("\n"),
+    ),
+    usage(407, "k-1", K0 + 42 * SEC, 4_100, 520, 0.006),
+    user(408, "k-2", K2, "沒問題，把投票結果推送到讀書會頻道"),
+    call(409, "k-2", K2 + 3 * SEC, "call-k2", "tars", {
+      argv: ["script", "run", "club-notify", "--", ...CLUB_CARD.argv],
+    }),
+  ],
 };
-/** A skill's message: the model gets the instruction, the page shows what the owner typed. */
-const SKILL: WireItem[] = [
-  {
-    ...at(1, "t1"),
-    kind: "user",
-    text: skillInvocationText("beancount-ledger", "前一次認購永豐金控的成本是多少啊"),
-    truncated: false,
+
+/** mobile-05: five cards of one conversation, each decided or ended another way. */
+const C0 = NOW - 60 * MIN;
+const CAL_URL = "https://cal.example.com/mcp";
+const calCard = (n: number, tool: string, title: string): WireApproval => ({
+  approvalId: `c4a0e8f2-61b3-4d7e-9a05-3e8c7b1d20f${n}`,
+  conv: "c-cal",
+  hash: hex(`a${n}c2e5f7`),
+  action: "mcp_call",
+  server: "family-calendar",
+  serverUrl: CAL_URL,
+  tool,
+  title,
+  description: "家人共用行事曆的寫入工具。",
+  arguments: JSON.stringify({ title }),
+  reasons: ["not_read_only"],
+  toolsSha256: hex("4c91e80b"),
+  pinnedSha256: hex("4c91e80b"),
+  expiresAt: C0 + n * 10 * MIN + 10 * MIN,
+  callId: `call-cal${n}`,
+});
+const calScript: ScriptApproval = {
+  ...CLUB_BASE,
+  approvalId: "c4a0e8f2-61b3-4d7e-9a05-3e8c7b1d20f3",
+  conv: "c-cal",
+  hash: hex("a3c2e5f7"),
+  script: "family-remind",
+  version: "4",
+  summary: "在家人群組設定一次性提醒。",
+  actionText: "新增週日 09:00 倒垃圾提醒",
+  domains: ["remind.example.com"],
+  secret: "family-bot",
+  argv: ["add", "--at", "2026-11-29T09:00", "--text", "倒垃圾"],
+  expiresAt: C0 + 40 * MIN,
+  callId: "call-cal3",
+};
+const CAL_CARDS: WireApproval[] = [
+  calCard(1, "delete_event", "刪除重複的牙醫預約"),
+  calCard(2, "append_note", "把家庭會議結論寫進共用頁"),
+  calScript,
+  calCard(4, "mute_reminders", "把上個月的提醒全部改成靜音"),
+  calCard(5, "update_page", "更新這週的購物清單"),
+];
+const resolved = (a: WireApproval, state: string, via: string, at: number, source?: string) => ({
+  kind: "approval.resolved",
+  conv: a.conv,
+  p: {
+    approvalId: a.approvalId,
+    state,
+    via,
+    at,
+    ...(source === undefined ? {} : { source }),
   },
+});
+const CAL_DECIDED: Push[] = [
+  ...CAL_CARDS.map(request),
+  resolved(CAL_CARDS[0] as WireApproval, "denied", "remote", C0 + 10 * MIN + 30 * SEC, "this"),
+  resolved(CAL_CARDS[1] as WireApproval, "expired", "timeout", C0 + 30 * MIN),
+  resolved(CAL_CARDS[2] as WireApproval, "approved", "remote", C0 + 33 * MIN, "other_device"),
+  resolved(CAL_CARDS[3] as WireApproval, "cancelled", "abort", C0 + 41 * MIN),
+  resolved(CAL_CARDS[4] as WireApproval, "approved", "remote", C0 + 51 * MIN, "this"),
+];
+const calTurn = (
+  n: number,
+  start: number,
+  ask: string,
+  status: string,
+  text: string,
+  state = "completed",
+): { items: WireItem[]; turn: TurnTime } => {
+  const turn = `cal-${n}`;
+  const card = CAL_CARDS[n - 1] as WireApproval;
+  const name = card.action === "run_script" ? "tars" : "mcp_call";
+  const input =
+    card.action === "run_script"
+      ? { argv: ["script", "run", card.script, "--", ...card.argv] }
+      : { server: card.server, tool: card.tool, arguments: { title: card.title } };
+  const base = 500 + n * 10;
+  return {
+    turn: { turn, startedAt: start, endedAt: start + 40 * SEC, state },
+    items: [
+      user(base, turn, start, ask),
+      call(base + 1, turn, start + 5 * SEC, `call-cal${n}`, name, input),
+      result(base + 2, turn, start + 35 * SEC, `call-cal${n}`, status, text),
+    ],
+  };
+};
+const CAL_TURNS = [
+  calTurn(1, C0 + 10 * MIN, "把上週三那個重複的牙醫預約刪掉", "denied", "擁有者拒絕"),
+  calTurn(2, C0 + 20 * MIN, "把家庭會議的結論寫進共用頁", "expired", "沒有在時限內核准"),
+  calTurn(3, C0 + 32 * MIN, "新增週日早上九點倒垃圾的提醒", "done", "已新增提醒"),
+  calTurn(4, C0 + 40 * MIN, "順便把上個月的提醒全部改成靜音", "cancelled", "", "aborted"),
+  calTurn(5, C0 + 50 * MIN, "更新這週的購物清單", "done", "已更新"),
+];
+const CAL: Talk = {
+  turns: CAL_TURNS.map((t) => t.turn),
+  items: [
+    ...CAL_TURNS.flatMap((t) => t.items),
+    reply(560, "cal-5", C0 + 50 * MIN + 31 * SEC, "已更新共用頁的購物清單，新增 4 項。"),
+  ],
+};
+
+/** mobile-11: the conversation the owner dictates the next message into. */
+const V0 = NOW - 8 * MIN;
+const CAMP_SAVED: Talk = {
+  turns: [done("v-1", V0, 19)],
+  items: [
+    user(201, "v-1", V0, "把露營三天的菜單存成共用筆記"),
+    call(202, "v-1", V0 + 3 * SEC, "call-v1", "tars", {
+      argv: ["script", "run", "notes-save", "--", "append", "--page", "露營菜單"],
+    }),
+    result(203, "v-1", V0 + 9 * SEC, "call-v1", "done", "saved: 露營菜單"),
+    reply(
+      204,
+      "v-1",
+      V0 + 18 * SEC,
+      "已把三天的菜單存進共用筆記「露營菜單」，含早餐和宵夜的食材份量。",
+    ),
+    usage(205, "v-1", V0 + 19 * SEC, 2_400, 210, 0.002),
+  ],
+};
+
+/** mobile-12: a push the local end sent just before it restarted: whether it wrote is unknown. */
+const S0 = NOW - 14 * MIN;
+const CAMP_UNKNOWN: Talk = {
+  full: true,
+  turns: [{ turn: "s-1", startedAt: S0, endedAt: S0 + 14 * SEC, state: "interrupted" }],
+  items: [
+    user(301, "s-1", S0, "把整理好的週末待辦推送到家庭群組"),
+    call(302, "s-1", S0 + 5 * SEC, "call-s1", "tars", {
+      argv: [
+        "script",
+        "run",
+        "family-notify",
+        "--",
+        "post",
+        "--group",
+        "family",
+        "--file",
+        "out/weekend-todo.md",
+      ],
+    }),
+    result(303, "s-1", S0 + 14 * SEC, "call-s1", "interrupted", "", { unknownWrite: true }),
+  ],
+};
+
+/** mobile-13: the model asks before it plans. */
+const Q0 = NOW - 16 * SEC;
+const QUESTION: WireQuestion = {
+  questionId: "9e3b7c52-4a18-4d6f-8c20-b5f1e7a3d904",
+  conv: "c-camp",
+  callId: "call-q1",
+  title: "確認露營偏好",
+  questions: [
+    {
+      question: "第一晚想住哪一種營位？",
+      options: [
+        {
+          label: "有雨棚的棧板營位",
+          description: "搭帳快，下雨也不怕泥濘，但價格較高。",
+          recommended: true,
+        },
+        { label: "草地營位", description: "便宜、空間大，雨天要多帶地布。" },
+        { label: "小木屋", description: "不用搭帳，適合帶長輩，要提早訂。" },
+      ],
+    },
+    {
+      question: "晚餐想怎麼準備？",
+      multiple: true,
+      options: [{ label: "自己炊煮" }, { label: "營區餐廳" }, { label: "帶現成便當" }],
+    },
+  ],
+  expiresAt: NOW + 9 * MIN,
+};
+const CAMP_QUESTION: Talk = {
+  turns: [{ turn: "q-1", startedAt: Q0, state: "started" }],
+  running: { turn: "q-1" },
+  items: [
+    user(301, "q-1", Q0, "比較奧萬大跟武陵的營地，幫我排進三天兩夜"),
+    call(302, "q-1", Q0 + 4 * SEC, "call-q1", "ask_owner", {
+      title: QUESTION.title,
+      questions: QUESTION.questions,
+    }),
+  ],
+};
+
+/** The ledger form (A2UI) csp.ts fills in: the repo's sample, made-up accounts. */
+const H0 = NOW - 5 * HOUR;
+const HOME_FORM: Talk = {
+  turns: [done("h-1", H0, 9)],
+  items: [
+    user(601, "h-1", H0, "記一筆晚餐 190"),
+    call(602, "h-1", H0 + 3 * SEC, "call-form", "ui_show", form),
+    result(603, "h-1", H0 + 4 * SEC, "call-form", "done", "已顯示表單。"),
+  ],
+};
+
+// ---- MCP servers and built-in plugins ----
+
+const server = (
+  name: string,
+  url: string,
+  tools: number,
+  readOnly: number,
+  sha: string,
+): WireMcpServer => ({
+  id: `srv-${name}`,
+  name,
+  url,
+  description: "",
+  status: "active",
+  signInPending: false,
+  tools,
+  readOnlyTools: readOnly,
+  toolsSha256: hex(sha),
+  pinnedAt: NOW - 9 * 24 * HOUR,
+  updatedAt: NOW - 2 * HOUR,
+});
+const EXPIRED: WireMcpServer = {
+  id: "srv-web-lookup",
+  name: "web-lookup",
+  url: "https://search.example.com/mcp",
+  description: "",
+  status: "needs_auth",
+  signInPending: false,
+  toolsSha256: hex("2f6e0a9c"),
+  pinnedAt: NOW - 30 * 24 * HOUR,
+  updatedAt: NOW - HOUR,
+};
+const CALENDAR = server("family-calendar", CAL_URL, 6, 5, "4c91e80b");
+const NOTES = server("notes-archive", NOTES_URL, 4, 3, "9a18f210");
+const PHOTOS = server("photo-index", "https://photos.example.com/mcp", 11, 8, "7d02c41e");
+const PLUGINS: WirePlugin[] = [
   {
-    ...at(2, "t1"),
-    kind: "assistant",
-    text: "上一次認購永豐金控是 2026-10-15，成本 23,400 TWD。",
-    truncated: false,
-    state: "complete",
+    id: "web-reader",
+    name: "網頁讀取",
+    package: "@tars/plugin-web-reader",
+    version: "0.1.0",
+    description: "用無頭瀏覽器讀取網頁內容，轉成純文字。",
+    tools: ["web_read"],
   },
 ];
 
-const items: Record<string, WireItem[]> = {
-  "c-skill": SKILL,
-  "c-auto": AUTO,
-  "c-listed": LISTED,
-  "c-add": ADD,
-  "c-fake": ADD.map((i) =>
-    i.kind === "tool_call"
-      ? { ...i, input: JSON.stringify({ argv: [...ADD_ARGV.slice(0, 4), ...FAKE_ARGV] }) }
-      : i,
-  ),
-  "c-tools": TOOLS,
-  "c-form": FORM,
-  "c-backup": BACKUP,
-  "c-ledger": ERRORS,
-  "c-fts": COMPACTED,
-  "c-old": BACKUP.slice(0, 2),
-};
+// ---- Answers ----
 
 type Answers = Scene["answers"];
 const answers = (o: {
-  convs?: WireConv[];
-  status?: WireStatus;
-  context?: WireContext;
-  models?: WireModel[];
-  /** A turn under way in this conversation, as its snapshot says (a page opened mid-turn). */
-  running?: { readonly conv: string; readonly phase: string };
-}): Answers => ({
-  "conv.list": [{ kind: "conv.list.result", p: { convs: o.convs ?? CONVS } }],
-  "status.get": [{ kind: "status", p: o.status ?? STATUS }],
-  "models.get": [
-    {
-      kind: "models.result",
-      p: {
-        models: o.models ?? MODELS,
-        updatedAt: "2026-11-22",
-        catalog: CATALOG,
-        catalogTotal: CATALOG.length,
+  talks?: Readonly<Record<string, Talk>>;
+  convs?: readonly WireConv[];
+  status?: Partial<WireStatus>;
+  servers?: readonly WireMcpServer[];
+}): Answers => {
+  const talks: Record<string, Talk> = { "c-roast": ROAST, "c-camp": CAMP_DONE, ...o.talks };
+  const status = { ...STATUS, ...o.status };
+  const servers = [...(o.servers ?? [EXPIRED, CALENDAR, NOTES])];
+  return {
+    "conv.list": [{ kind: "conv.list.result", p: { convs: o.convs ?? CONVS } }],
+    "status.get": [{ kind: "status", p: status }],
+    "models.get": [
+      {
+        kind: "models.result",
+        p: {
+          models: MODELS,
+          updatedAt: "2026-11-22",
+          catalog: CATALOG,
+          catalogTotal: CATALOG.length,
+        },
       },
+    ],
+    "conv.open": (m) => {
+      const c = m.conv ?? "";
+      const t = talks[c];
+      if (m.p.before !== undefined)
+        return [
+          {
+            kind: "conv.snapshot",
+            conv: c,
+            p: { epoch: EPOCH, items: t?.older ?? [], more: false, turns: [] },
+          },
+        ];
+      return [
+        {
+          kind: "conv.snapshot",
+          conv: c,
+          p: {
+            epoch: EPOCH,
+            items: t?.items ?? [],
+            more: t?.older !== undefined,
+            turns: t?.turns ?? [],
+            ...(t?.running === undefined
+              ? {}
+              : {
+                  running: {
+                    turn: t.running.turn,
+                    text: "",
+                    truncated: false,
+                    ...(t.running.phase === undefined ? {} : { phase: t.running.phase }),
+                  },
+                }),
+          },
+        },
+        { kind: "conv.access", conv: c, p: { conv: c, full: t?.full === true, allows: [] } },
+        { kind: "conv.context", conv: c, p: CONTEXT },
+        ...(t?.after ?? []),
+      ];
     },
-  ],
-  "conv.open": (m) => [
-    {
-      kind: "conv.snapshot",
-      conv: m.conv,
-      p: {
-        epoch: EPOCH,
-        items: items[m.conv ?? ""] ?? [],
-        more: false,
-        ...(o.running?.conv === m.conv
-          ? { running: { turn: "turn-9", text: "", truncated: false, phase: o.running?.phase } }
-          : {}),
-      },
-    },
-    { kind: "conv.context", conv: m.conv, p: o.context ?? CONTEXT },
-  ],
-  "turn.submit": [{ kind: "ack", p: {} }],
-  "wiki.status": [{ kind: "wiki.status.result", p: WIKI }],
-  "wiki.list": [{ kind: "wiki.list.result", p: LIST }],
-  "wiki.page": [{ kind: "wiki.page.result", p: PAGE }],
-  "wiki.search": [{ kind: "wiki.search.result", p: SEARCH }],
-});
+    "turn.submit": [{ kind: "ack", p: {} }],
+    "approval.decide": [{ kind: "ack", p: {} }],
+    "question.answer": [{ kind: "ack", p: {} }],
+    "conv.access.set": [{ kind: "ack", p: {} }],
+    "conv.allow.revoke": [{ kind: "ack", p: {} }],
+    "pending.check": [{ kind: "ack", p: {} }],
+    "plugin.list": [{ kind: "plugin.list.result", p: { plugins: PLUGINS } }],
+    "mcp.list": [{ kind: "mcp.list.result", p: { servers } }],
+    "wiki.status": [{ kind: "wiki.status.result", p: WIKI }],
+    "wiki.list": [{ kind: "wiki.list.result", p: LIST }],
+    "wiki.page": [{ kind: "wiki.page.result", p: PAGE }],
+    "wiki.search": [{ kind: "wiki.search.result", p: SEARCH }],
+  };
+};
 
 const online = { online: true, localSince: NOW - 5 * HOUR };
-/** The conversation list's entry, on a phone behind the drawer. */
-const openConv = (title: string): Step[] => [{ click: `.conv-list >> text=${title}` }];
-const drawer: Step = { click: '[aria-label="展開對話列表"]' };
+/** Opens a conversation from the side panel: on a phone, the ☰ first. */
+const open = (title: string): Step[] => [{ click: DRAWER }, { click: convIn(title) }];
+const openWide = (title: string): Step[] => [{ click: convIn(title) }];
 
-/** The status button: on a desktop the one with the spending, on a phone the labelled one. */
-const sheet: Step = {
-  click: 'header .sg-btn.desktop-only:visible, [aria-label="開啟系統狀態與花費面板"]:visible',
-};
-const backup = openConv("整理 NAS 備份腳本");
-/** The composer's model-and-effort button, and the approval mode's right of it. */
-export const MODEL_BUTTON = ".model-anchor .run-seg";
-export const MODE_BUTTON = ".mode-anchor .run-seg";
-/** Opens a conversation: on a phone, the drawer first. */
+/** What every finished camping scene shows under its sheets. */
+const CAMP_DONE_SHOWN: Expect[] = ["已完成 · 31s"];
+
+export const M5_SCENES: Scene[] = [
+  {
+    name: "mobile-01-done",
+    relay: online,
+    answers: answers({}),
+    steps: open(TITLES.roast),
+    expect: [
+      "載入更早的訊息",
+      "顯示更多",
+      "已完成 · 42s",
+      { label: "切換自動換行" },
+      { label: "複製程式碼" },
+      { label: "複製回覆" },
+      { label: "從此處分叉" },
+      "11:42",
+      "in 3.2k · out 410 · $0.004",
+      { absent: "※" },
+    ],
+  },
+  {
+    name: "mobile-02-working",
+    relay: online,
+    answers: answers({
+      talks: { "c-camp": CAMP_WORKING },
+      status: { turnRunning: true },
+    }),
+    // The summary opens the timeline (14.2: the turn's line expanded), and the running step its
+    // detail, as the design draws them.
+    steps: [
+      ...open(TITLES.camp),
+      { wait: 300 },
+      { click: "text=正在處理：" },
+      { click: "text=正在呼叫 MCP" },
+    ],
+    expect: [
+      { re: "處理中 · \\d+s" },
+      "正在處理：",
+      "思考",
+      { visible: 'button:has-text("停止")' },
+    ],
+  },
+  {
+    name: "mobile-03-approval",
+    relay: online,
+    pushes: [request(CAMP_SCRIPT_CARD)],
+    answers: answers({
+      talks: { "c-camp": CAMP_SCRIPT_ASKING },
+      status: { turnRunning: true, pendingApprovals: 1 },
+    }),
+    steps: [...open(TITLES.camp), { click: '[aria-label="展開更多允許選項"]' }],
+    expect: [
+      { re: "處理中 · \\d+s" },
+      "本次動作",
+      "把露營分工表加到共用筆記",
+      "family-notes @ 2",
+      "高風險",
+      "待核准",
+      "寫外部",
+      "notes.example.com",
+      { absent: "中風險" },
+      // 允許一次 in the warn colour.
+      { visible: ".split.ext .act" },
+      "細節",
+      "剩 09:41",
+      { re: "核准 #[0-9a-z-]+ · sha256: [0-9a-f]{8}" },
+      "拒絕（預設）",
+      "允許一次",
+      "此對話皆允許",
+      "僅限此對話同動作（危險操作除外）",
+    ],
+  },
+  {
+    name: "mobile-04-details",
+    relay: online,
+    pushes: [request(CLUB_CARD), request(GARDEN_CARD)],
+    answers: answers({
+      talks: { "c-camp": CAMP_COMPARING },
+      status: { turnRunning: true, pendingApprovals: 2 },
+    }),
+    steps: [...open(TITLES.camp), { click: 'button:has-text("細節")' }],
+    expect: [
+      { re: "處理中 · \\d+s" },
+      "1／2",
+      "跳至該對話",
+      { label: "收合為通知條" },
+      `待核准，來自「${TITLES.club}」`,
+      "推送十二月選書投票結果到 #book-club",
+      "club-notify @ 3",
+      "目的（入庫時的腳本說明）",
+      CLUB_CARD.summary,
+      "這次 TARS 要帶的參數（純文字原樣顯示）",
+      "club-20261123-vote",
+      "拒絕（預設）",
+      "允許一次",
+    ],
+  },
+  {
+    name: "mobile-04b-details-end",
+    relay: online,
+    pushes: [request(CLUB_CARD), request(GARDEN_CARD)],
+    answers: answers({
+      talks: { "c-camp": CAMP_COMPARING },
+      status: { turnRunning: true, pendingApprovals: 2 },
+    }),
+    steps: [
+      ...open(TITLES.camp),
+      { click: 'button:has-text("細節")' },
+      { reveal: "text=無單鍵快捷鍵 · 預設焦點在拒絕" },
+    ],
+    expect: [
+      "1／2",
+      `待核准，來自「${TITLES.club}」`,
+      "入庫時你核可過的腳本屬性",
+      "對象與版本",
+      "影響範圍",
+      "連線對象",
+      "用到的金鑰",
+      "club-bot-token",
+      "無單鍵快捷鍵 · 預設焦點在拒絕",
+    ],
+  },
+  {
+    name: "mobile-05-decided",
+    relay: online,
+    pushes: CAL_DECIDED,
+    answers: answers({ talks: { "c-cal": CAL } }),
+    steps: open(TITLES.cal),
+    expect: [
+      "已拒絕，未執行",
+      "分鐘內沒有回應，未執行",
+      "已由其他裝置核准執行 · 新增週日 09:00 倒垃圾提醒",
+      "回合已中止，未執行",
+      "已核准並放行執行 · ",
+      "已完成 · 40s",
+    ],
+  },
+  {
+    name: "mobile-06-slash",
+    relay: online,
+    answers: answers({}),
+    steps: [{ fill: COMPOSER, text: "/co" }],
+    expect: ["/cost", "coffee-log", { absent: "以另一個模型接續對話" }],
+  },
+  {
+    name: "mobile-07-mode",
+    relay: online,
+    answers: answers({}),
+    steps: [...open(TITLES.camp), { click: MODE_BUTTON }],
+    expect: [
+      ...CAMP_DONE_SHOWN,
+      "核准模式",
+      "每次執行寫入／外部或須核准的動作都先問你",
+      "這個對話裡你核准過的相同動作，不再出卡",
+      "這個對話一律直接執行，不出核准卡。危險操作仍會問你（例如 MCP 破壞性或定義變更、危險子指令）",
+      "Manual 與 Auto 所有裝置共用。全面放行只對這個對話有效，本機端重啟後失效。",
+    ],
+  },
+  {
+    name: "mobile-07b-full",
+    relay: online,
+    answers: answers({}),
+    steps: [...open(TITLES.camp), { click: MODE_BUTTON }, { click: 'text="全面放行"' }],
+    expect: [
+      "這個對話開啟「全面放行」？",
+      "之後不再出卡，只擋危險清單。",
+      "若對話讀過外部網頁或搜尋結果，一般寫入也會直接送出不問你。",
+      "MCP 破壞性或定義變更呼叫、腳本危險子指令與重送仍會問你。",
+      "花費上限照樣擋。",
+      `只對「${TITLES.camp}」有效；本機端重開後回到原本模式。`,
+      "取消（預設）",
+      "開啟全面放行",
+      { focused: "取消（預設）" },
+    ],
+  },
+  {
+    name: "mobile-08-model",
+    relay: online,
+    answers: answers({ status: STOPPED }),
+    steps: [...open(TITLES.camp), { click: MODEL_BUTTON }],
+    expect: [
+      { visible: 'input[placeholder="搜尋模型…"]' },
+      "Sonnet 5.5",
+      "Opus 5.5",
+      { re: "本月 \\$[0-9.]+ · 達上限" },
+      { re: "超過本月 \\$[0-9.]+ 上限" },
+      "推理強度",
+      "low",
+      "med",
+      "high",
+      "xhigh",
+      "越往右，想得越久，花費越多。",
+      "推理強度可隨時調整；已有內容的對話若要換模型，請點回覆下方的分叉鈕。",
+    ],
+  },
+  {
+    name: "mobile-09-context",
+    relay: online,
+    answers: answers({}),
+    steps: [...open(TITLES.camp), { click: CONTEXT_BUTTON }],
+    expect: ["Context", "68k ／ 200k · 34%", "壓縮對話", { absent: "※" }],
+  },
+  {
+    name: FORM_SCENE,
+    relay: online,
+    pushes: [request(CLUB_CARD)],
+    answers: answers({
+      talks: { "c-home": HOME_FORM },
+      convs: [...CONVS, conv("c-home", FORM_CONV, 5 * HOUR, "gpt-6")],
+      status: { pendingApprovals: 1 },
+    }),
+    steps: [...open(TITLES.roast), { wait: 300 }, { click: DRAWER }],
+    expect: [
+      "TARS",
+      "新對話",
+      "Knowledge",
+      "MCP 設定",
+      "最近項目",
+      "待核准",
+      "本機在線",
+      { re: "本月花費 \\$[0-9.]+ ／ 預算 \\$[0-9.]+" },
+      { absent: "對話／知識庫" },
+    ],
+  },
+  {
+    name: "mobile-11-voice",
+    relay: online,
+    answers: answers({ talks: { "c-camp": CAMP_SAVED } }),
+    steps: [
+      ...open(TITLES.camp),
+      { fill: COMPOSER, text: "幫我補上第二天晚上的雨備方案，整理成待辦清單" },
+      { click: MIC_BUTTON },
+      { wait: 800 },
+    ],
+    expect: [
+      "已完成 · 19s",
+      "聆聽中 · 按停止鈕結束收音，內容留框編修",
+      { label: "停止錄音" },
+      { visible: ".voice-halo" },
+      { visible: ".voice-bars" },
+    ],
+  },
+  {
+    name: "mobile-12-states",
+    relay: online,
+    pushes: [request(CLUB_CARD)],
+    answers: answers({
+      talks: { "c-camp": CAMP_UNKNOWN },
+      status: { pendingApprovals: 1 },
+    }),
+    steps: [
+      ...open(TITLES.camp),
+      { click: '[aria-label="收合為通知條"]' },
+      { push: { kind: "relay.status", p: { online: false, lastSeenAt: NOW - 4 * MIN } } },
+      { wait: 500 },
+    ],
+    expect: [
+      { label: "本機離線" },
+      "無法連線至本機端的 tars 服務（11:56 中斷）",
+      "重新連線",
+      "中斷 · 14s",
+      "結果不明 · family-notify",
+      "本機中斷前已送出寫入請求",
+      "無法確定對方是否已寫入。",
+      "請模型重試（同參數沿用識別鍵）",
+      "略過並 Continue",
+      { re: `待核准（1）\\s*：來自「${TITLES.club}」` },
+      "檢視",
+      "全面放行中",
+      { absent: "帶原識別鍵重試" },
+    ],
+  },
+  {
+    name: "mobile-13-question",
+    relay: online,
+    pushes: [{ kind: "question.request", conv: "c-camp", p: { question: QUESTION } }],
+    answers: answers({
+      talks: { "c-camp": CAMP_QUESTION },
+      status: { turnRunning: true },
+    }),
+    steps: open(TITLES.camp),
+    expect: [
+      { re: "處理中 · \\d+s" },
+      "等待回覆：確認露營偏好",
+      "第一晚想住哪一種營位？",
+      "有雨棚的棧板營位",
+      "推薦",
+      "搭帳快，下雨也不怕泥濘，但價格較高。",
+      "自填其他做法或補充條件…",
+      "第 1 ／ 2 題 · 點選即送出",
+      "略過",
+    ],
+  },
+  {
+    name: "mobile-14-mcp-settings",
+    relay: online,
+    answers: answers({}),
+    steps: [
+      { click: DRAWER },
+      { click: MCP_ENTRY },
+      { click: '[aria-label="notes-archive 的更多動作"]' },
+    ],
+    expect: [
+      "Remote MCP 設定",
+      { label: "返回" },
+      { label: "新增伺服器" },
+      "僅支援遠端 HTTPS MCP 搭配 OAuth 2.1（PKCE），連線時釘選 tools/list SHA-256。",
+      "需處理",
+      "web-lookup",
+      "授權已過期",
+      "Remote MCP · OAuth 2.1",
+      "重新連線",
+      { re: "已啟用\\s*2" },
+      { re: "4 項工具（唯讀 3）\\s*· sha256: 9a18f210" },
+      "重新整理定義",
+      "取消連結",
+      "刪除",
+      "內建 Plugin",
+    ],
+  },
+  {
+    name: "desktop-01-approval",
+    relay: online,
+    pushes: [request(CLUB_CARD)],
+    answers: answers({
+      talks: { "c-club": CLUB },
+      status: { turnRunning: true, pendingApprovals: 1 },
+    }),
+    steps: openWide(TITLES.club),
+    expect: [
+      "Sonnet 5.5 · med",
+      "已完成 · 42s",
+      { re: "處理中 · \\d+s" },
+      "本次動作",
+      "推送十二月選書投票結果到 #book-club",
+      "club-notify @ 3",
+      "高風險",
+      "待核准",
+      "寫外部",
+      "剩 09:41",
+      { re: "sha256: [0-9a-f]{8}" },
+      "拒絕（預設）",
+      "允許一次",
+      { label: "展開更多允許選項" },
+      "最近項目",
+      "Manual",
+    ],
+  },
+  {
+    name: "desktop-02-working",
+    relay: online,
+    pushes: [request(CLUB_CARD)],
+    answers: answers({
+      talks: { "c-camp": CAMP_SEARCHING },
+      status: { turnRunning: true, pendingApprovals: 1 },
+    }),
+    // The model popover opens while the turn runs: its effort is for the next message (D8 4).
+    steps: [...openWide(TITLES.camp), { click: "text=正在處理：" }, { click: MODEL_BUTTON }],
+    expect: [
+      { re: "處理中 · \\d+s" },
+      "正在處理：",
+      `待核准，來自「${TITLES.club}」`,
+      "跳至該對話",
+      { noLabel: "收合為通知條" },
+      { absent: "1／1" },
+      "Sonnet 5.5 · med",
+      { visible: 'input[placeholder="搜尋模型…"]' },
+      "推理強度",
+      "越往右，想得越久，花費越多。",
+      "推理強度可隨時調整；已有內容的對話若要換模型，請點回覆下方的分叉鈕。",
+    ],
+  },
+  {
+    name: "desktop-03-mcp-settings",
+    relay: online,
+    answers: answers({ servers: [EXPIRED, CALENDAR, NOTES, PHOTOS] }),
+    steps: [{ click: MCP_ENTRY }, { click: '[aria-label="photo-index 的更多動作"]' }],
+    expect: [
+      "Remote MCP 設定",
+      "僅支援遠端 HTTPS 搭配 OAuth 2.1（PKCE）",
+      "新增伺服器",
+      "全系統僅支援遠端 HTTPS MCP（Streamable HTTP）搭配 OAuth 2.1（PKCE），連線時釘選 tools/list SHA-256，模型透過 mcp_list / mcp_describe / mcp_call 呼叫。",
+      "需處理",
+      "https://search.example.com/mcp · OAuth 2.1",
+      "授權已過期",
+      "重新連線",
+      "3 個遠端伺服器",
+      { re: "11 項工具（唯讀 8）\\s*· sha256: 7d02c41e" },
+      "重新整理定義",
+      "取消連結",
+      "刪除",
+      "內建 Plugin",
+      { absent: "github" },
+    ],
+  },
+  {
+    name: "desktop-03b-mcp-add",
+    relay: online,
+    answers: answers({ servers: [EXPIRED, CALENDAR, PHOTOS] }),
+    steps: [
+      { click: MCP_ENTRY },
+      { click: 'button:has-text("新增伺服器")' },
+      { fill: '[role="dialog"] input >> nth=0', text: "notes-archive" },
+      { fill: '[role="dialog"] input[type="url"]', text: NOTES_URL },
+      // The design draws the box ticked, which is what lets 建立並前往授權 be pressed.
+      { click: '[role="dialog"] >> text=我已瞭解並希望繼續' },
+    ],
+    expect: [
+      "新增 Remote MCP 伺服器",
+      "名稱",
+      "說明（選填）",
+      { visible: 'input[placeholder="簡短說明此伺服器的用途"]' },
+      "MCP 伺服器 URL",
+      "僅限 HTTPS（Streamable HTTP）",
+      "身分驗證",
+      "OAuth 2.1（PKCE 自動偵測）",
+      "DCR",
+      "自訂 Remote MCP 伺服器會帶來風險，請確認端點可信。",
+      "我已瞭解並希望繼續",
+      "請僅連線至你信任的伺服器；模型可能於查詢時傳出對話內容，且具寫入權限的工具仍受核准模式管制。",
+      "取消",
+      { visible: 'button:has-text("建立並前往授權"):enabled' },
+      { absent: "CIMD" },
+    ],
+  },
+];
+
+// ---- The other browser tools' scenes ----
+// For the checks beside m5.ts (wiki.ts, pull.ts, pager.ts, decide.ts, composer.ts, approval.ts,
+// font.ts, dock.ts, flash.ts, mode.ts, scroll.ts): the same made-up data, found by name. They go
+// after the 20 screens, so m5.ts and zoom.ts take M5_SCENES and a scene's number stays its own.
+
+/** Opens a conversation at both widths: on a phone, the ☰ first. */
 const both = (title: string, ...then: Step[]) => ({
-  steps: [...openConv(title), ...then],
-  phone: [drawer, ...openConv(title), ...then],
+  steps: [...openWide(title), ...then],
+  phone: [...open(title), ...then],
 });
-const pending = (conv: string, callId?: string): Push => ({
-  kind: "approval.request",
-  conv,
-  p: { approval: approval(conv, callId) },
-});
-const spent = {
-  ...STATUS,
-  providers: [
-    provider("anthropic", 42.5, 50),
-    provider("openai", 30, 30, true),
-    provider("openrouter", 2.4, 10),
-  ],
-};
+const KNOWLEDGE = 'button:has-text("Knowledge")';
+const WIKI_PAGE = '.wiki-side >> text="NAS 備份腳本"';
+/** The club's push, writing outside to any host: the card a tool decides in its own thread. */
+const ANY_HOST_CARD: ScriptApproval = { ...CLUB_CARD, domains: ["notify.example.com", "*"] };
 
 /** `count` groups from group `first`: a question and a reply of a few paragraphs, seqs 2g+1, 2g+2. */
 function talk(first: number, count: number): WireItem[] {
@@ -609,121 +1438,68 @@ function talk(first: number, count: number): WireItem[] {
     const g = first + k;
     const turn = `turn-g${g}`;
     return [
-      {
-        seq: g * 2 + 1,
+      user(g * 2 + 1, turn, NOW - HOUR, `第 ${g} 個問題：這段怎麼排比較好？`),
+      reply(
+        g * 2 + 2,
         turn,
-        kind: "user",
-        text: `第 ${g} 個問題：這段怎麼排比較好？`,
-        truncated: false,
-      },
-      {
-        seq: g * 2 + 2,
-        turn,
-        kind: "assistant",
-        text: Array.from(
+        NOW - HOUR,
+        Array.from(
           { length: 1 + (g % 3) },
           (_, i) => `第 ${g} 則回覆的第 ${i + 1} 段。先看現在的排程，再決定要不要拆開兩個步驟。`,
         ).join("\n\n"),
-        truncated: false,
-        state: "complete",
-      },
+      ),
     ];
   }).flat();
 }
-
-export const STREAM_TURN = "turn-stream";
 /** The question being answered, and a tool call a card can come for (scroll.ts pushes it). */
 const STREAM_ASKED: WireItem[] = [
-  { seq: 500, turn: STREAM_TURN, kind: "user", text: "幫我把備份腳本整理一下", truncated: false },
-  {
-    seq: 501,
-    turn: STREAM_TURN,
-    kind: "tool_call",
-    callId: "call-stream",
-    name: "run_script",
-    input: '{"script":"nas-backup"}',
-    truncated: false,
-  },
+  user(500, STREAM_TURN, NOW - MIN, "幫我把讀書會的通知腳本整理一下"),
+  call(501, STREAM_TURN, NOW - MIN, "call-stream", "tars", {
+    argv: ["script", "run", "club-notify", "--", ...CLUB_BASE.argv],
+  }),
+];
+/** A snapshot answered by hand, as answers() would send it, for the measuring scenes. */
+const snapshot = (conv: string | undefined, p: object): Push[] => [
+  { kind: "conv.snapshot", conv, p: { epoch: EPOCH, turns: [], ...p } },
+  { kind: "conv.access", conv, p: { conv, full: false, allows: [] } },
+  { kind: "conv.context", conv, p: CONTEXT },
 ];
 
-export const SCENES: Scene[] = [
+const TOOL_SCENES: Scene[] = [
   {
-    name: "對話進行中，工具卡展開",
+    // A finished turn: the conversation open and idle, its composer free.
+    name: "對話進行中：已完成的一回合",
     relay: online,
     answers: answers({}),
-    ...both("整理 NAS 備份腳本", { click: ".tool-step-summary" }),
+    ...both(TITLES.roast),
   },
   {
-    name: "對話列表（手機是抽屜）",
+    name: "回合狀態：等待核准",
     relay: online,
-    answers: answers({}),
-    steps: backup,
-    phone: [drawer],
-  },
-  {
-    name: "核准卡：等待中，寫外部加任意主機",
-    relay: online,
-    pushes: [pending("c-backup", "call-1")],
-    // A card waits only inside a running turn: the snapshot says so, or the page drops the card
-    // as one whose turn ended while it was away (state.ts, conv.snapshot).
+    pushes: [request(MCP_CARD)],
     answers: answers({
-      status: { ...STATUS, pendingApprovals: 1 },
-      running: { conv: "c-backup", phase: "waiting_approval" },
+      talks: { "c-camp": CAMP_ASKING },
+      status: { turnRunning: true, pendingApprovals: 1 },
     }),
-    ...both("整理 NAS 備份腳本"),
+    ...both(TITLES.camp),
   },
   {
     name: "別的對話的待核准卡",
     relay: online,
-    pushes: [pending("c-ledger")],
-    answers: answers({ status: { ...STATUS, pendingApprovals: 1 } }),
-    ...both("整理 NAS 備份腳本"),
+    pushes: [request(CLUB_CARD)],
+    answers: answers({ status: { pendingApprovals: 1 } }),
+    ...both(TITLES.roast),
   },
   {
-    name: "連線：本機端離線（列表載入不了）",
-    relay: { online: false },
-    answers: answers({}),
-  },
-  {
-    name: "花費：提醒與停用門檻，面板展開",
+    // A card waits only inside a running turn: the snapshot says so, or the page drops it.
+    name: "核准卡：等待中，寫外部加任意主機",
     relay: online,
-    answers: answers({ status: spent }),
-    steps: [...backup, sheet],
-    phone: [sheet],
-  },
-  {
-    name: "新對話與模型選單",
-    relay: online,
-    answers: answers({}),
-    steps: [{ click: 'button:has-text("新對話")' }, { click: MODEL_BUTTON }],
-    phone: [{ click: MODEL_BUTTON }],
-  },
-  {
-    name: "模型清單：價目過期、候選與下架",
-    relay: online,
+    pushes: [request(ANY_HOST_CARD)],
     answers: answers({
-      status: {
-        ...STATUS,
-        pricesWarn: true,
-        prices: [{ provider: "openai", model: "gpt-6", ageDays: 45, state: "stale" }],
-        candidates: 1,
-        retired: 1,
-      },
+      talks: { "c-club": CLUB },
+      status: { turnRunning: true, pendingApprovals: 1 },
     }),
-    steps: [...backup, sheet],
-    phone: [sheet],
-  },
-  {
-    name: "以另一個模型接續的提示",
-    relay: online,
-    answers: answers({ status: spent }),
-    ...both("上個月的帳單"),
-  },
-  {
-    name: "錯誤",
-    relay: online,
-    answers: answers({}),
-    ...both("記一筆晚餐"),
+    ...both(TITLES.club),
   },
   {
     name: "空狀態",
@@ -731,192 +1507,100 @@ export const SCENES: Scene[] = [
     answers: answers({ convs: [] }),
   },
   {
-    name: "推理強度選單",
-    relay: online,
-    answers: answers({}),
-    ...both("整理 NAS 備份腳本", { click: MODEL_BUTTON }),
-  },
-  {
-    name: "壓縮：分隔卡與上下文面板",
-    relay: online,
-    answers: answers({
-      context: { ...CONTEXT, contextUsed: 150_000, lastCompactedAt: NOW - 2 * HOUR },
-    }),
-    steps: [...openConv("SQLite FTS5 的中文斷詞"), { click: '[aria-label="上下文用量與壓縮"]' }],
-    phone: [drawer, ...openConv("SQLite FTS5 的中文斷詞")],
-  },
-  {
-    name: "Slash 指令選單",
-    relay: online,
-    answers: answers({}),
-    ...both("整理 NAS 備份腳本", { fill: 'textarea[aria-label="訊息"]', text: "/" }),
-  },
-  {
+    // The page picked in the side panel's list: on a phone, in the drawer.
     name: "知識庫的一頁",
     relay: online,
     answers: answers({}),
-    steps: [{ click: 'button:has-text("個人知識庫")' }, { click: "text=NAS 備份腳本" }],
-    // A phone opens on the page already.
-    phone: [{ click: 'button:has-text("個人知識庫")' }],
+    steps: [{ click: KNOWLEDGE }, { click: WIKI_PAGE }],
+    phone: [{ click: DRAWER }, { click: KNOWLEDGE }, { click: WIKI_PAGE }],
   },
   {
-    name: "回合狀態：等待核准（TARS 站著的圖）",
-    relay: online,
-    pushes: [pending("c-backup", "call-1")],
-    answers: answers({
-      status: { ...STATUS, pendingApprovals: 1 },
-      running: { conv: "c-backup", phase: "waiting_approval" },
-    }),
-    // The click scrolls the status line into view, and fails when its TARS picture is missing.
-    ...both("整理 NAS 備份腳本", { click: ".turn-status .tars-sprite.idle" }),
-  },
-  {
-    // Only this scene lists the conversation, so the other scenes' lists stay as they were.
-    name: "記帳表單（A2UI）：帳戶的 Combobox 展開並過濾",
-    relay: online,
-    answers: answers({ convs: [conv("c-form", "記帳表單", "gpt-6", 0.1 * HOUR), ...CONVS] }),
-    // The form is drawn after the thread: since M4-P3a the scroller follows it to the end, which
-    // the old one did not. The scene is the combobox, so both start from the top.
-    ...both(
-      "記帳表單",
-      { wait: 500 },
-      { top: true },
-      { click: 'input[role="combobox"]' },
-      { fill: 'input[role="combobox"]', text: "Food" },
-      { wait: 300 },
-    ),
-  },
-  // M4-P2: each overlay open, at both widths, on an earlier scene's data. The rest are above:
-  // the status sheet (6, 8), the model menu and the phone's model sheet (7), the effort menu and
-  // sheet (12), the context sheet on a desktop (13) and the drawer (2).
-  {
-    name: "上下文面板：從花費面板開啟（手機是底部面板）",
-    data: 13,
+    name: "新對話與模型選單",
     relay: online,
     answers: answers({}),
-    // The thread's hint has a 開啟壓縮 too.
-    ...both("SQLite FTS5 的中文斷詞", sheet, { click: '.sheet-foot button:has-text("開啟壓縮")' }),
+    steps: [{ click: MODEL_BUTTON }],
   },
   {
-    name: "以另一個模型接續：模型面板",
-    data: 9,
+    name: "推理強度選單",
     relay: online,
     answers: answers({}),
-    ...both("上個月的帳單", { click: 'button:has-text("以另一個模型接續")' }),
+    ...both(TITLES.camp, { click: MODEL_BUTTON }),
   },
   {
-    name: "知識庫：原始對話出處對證",
-    data: 15,
+    name: "核准模式 Manual：選單",
     relay: online,
-    answers: answers({}),
-    // The page is open already; a press on it in the list draws it again.
-    steps: [{ click: 'button:has-text("個人知識庫")' }, { click: ".wiki-cite-pill:visible" }],
-    phone: [{ click: 'button:has-text("個人知識庫")' }, { click: ".wiki-cite-pill:visible" }],
+    answers: answers({ status: { approvalMode: "manual" } }),
+    ...both(TITLES.camp, { click: MODE_BUTTON }),
   },
   {
-    // M4-P3b. Only this scene lists the conversation. The long output is opened in full; the
-    // last step still runs, and the turn's line says 執行腳本 (TARS rolls, still under the
-    // reduced motion run.ts asks for).
-    name: "工具列：每種結果、執行中、長輸出展開",
+    name: "核准模式 Auto：輸入列",
     relay: online,
-    answers: answers({
-      convs: [conv("c-tools", "工具結果", "claude-sonnet-5-5", 0.1 * HOUR), ...CONVS],
-      running: { conv: "c-tools", phase: "running_script" },
-    }),
-    ...both(
-      "工具結果",
-      { click: '.tool-step:has-text("nas-log") .tool-step-summary' },
-      { click: '.tool-step:has-text("nas-log") button:has-text("展開其餘")' },
-    ),
+    answers: answers({ status: { approvalMode: "auto" } }),
+    ...both(TITLES.camp),
   },
-  {
-    name: "工具列：失敗的一列展開（純文字輸出）",
-    data: 21,
-    relay: online,
-    answers: answers({}),
-    ...both(
-      "工具結果",
-      { click: '.tool-step:has-text("demo-failed") .tool-step-summary' },
-      { top: true },
-    ),
-  },
-  // M4-P3a, for tools/visual/scroll.ts only: a long conversation whose reply streams in, with
-  // older groups to load; and one of 200 groups, for how long it takes to draw.
+  // For scroll.ts only: a long conversation whose reply streams in, with older groups to load;
+  // a compacted one; and one of 200 groups, for how long it takes to draw.
   {
     name: "串流：長對話中的回覆（量測用）",
     measure: true,
     relay: online,
     stream: { conv: "c-stream", turn: STREAM_TURN, chunks: 400 },
     answers: {
-      ...answers({
-        convs: [conv("c-stream", "串流量測", "claude-sonnet-5-5", 0), ...CONVS],
-        running: { conv: "c-stream", phase: "replying" },
-      }),
-      "conv.open": (m) => [
-        {
-          kind: "conv.snapshot",
-          conv: m.conv,
-          p:
-            m.p.before === undefined
-              ? {
-                  epoch: EPOCH,
-                  // Cut inside group 40, as the local end cuts by count: its reply without its
-                  // message, which the older page brings.
-                  items: [...talk(40, 24).slice(1), ...STREAM_ASKED],
-                  more: true,
-                  running: { turn: STREAM_TURN, text: "", truncated: false, phase: "replying" },
-                }
-              : { epoch: EPOCH, items: [...talk(20, 20), ...talk(40, 1).slice(0, 1)], more: false },
-        },
-      ],
+      ...answers({ convs: [conv("c-stream", "串流量測", 0), ...CONVS] }),
+      "conv.open": (m) =>
+        snapshot(
+          m.conv,
+          m.p.before === undefined
+            ? {
+                // Cut inside group 40, as the local end cuts by count: its reply without its
+                // message, which the older page brings.
+                items: [...talk(40, 24).slice(1), ...STREAM_ASKED],
+                more: true,
+                running: { turn: STREAM_TURN, text: "", truncated: false, phase: "replying" },
+              }
+            : { items: [...talk(20, 20), ...talk(40, 1).slice(0, 1)], more: false },
+        ),
     },
     ...both("串流量測"),
   },
   ...(["邊界", "中間"] as const).map((cut): Scene => ({
-    // A compacted conversation: groups 40–54 are what the model no longer sees, so the first row
-    // is the line saying so. The page is cut at group 40's start, or inside it.
+    // Groups 40–54 are what the model no longer sees, so the first row is the line saying so.
+    // The page is cut at group 40's start, or inside it.
     name: `壓縮過：載入更早，切在群組${cut}（量測用）`,
     measure: true,
     relay: online,
     answers: {
-      ...answers({
-        convs: [conv(`c-compact-${cut}`, `壓縮量測${cut}`, "claude-sonnet-5-5", 0), ...CONVS],
-      }),
-      "conv.open": (m) => [
-        {
-          kind: "conv.snapshot",
-          conv: m.conv,
-          p:
-            m.p.before === undefined
-              ? {
-                  epoch: EPOCH,
-                  items: [
-                    ...talk(40, 20).slice(cut === "邊界" ? 0 : 1),
-                    {
-                      seq: 121,
-                      turn: "turn-compact",
-                      kind: "compaction",
-                      text: "1. 擁有者在整理備份腳本。\n2. 已決定拆成兩個步驟。",
-                      truncated: false,
-                      at: NOW - HOUR,
-                      trigger: "manual",
-                      beforeTokens: 96_000,
-                      keptTokens: 8_000,
-                      count: 30,
-                      costUsd: 0.02,
-                      firstKeptSeq: 111,
-                    },
-                    ...talk(61, 3),
-                  ],
-                  more: true,
-                }
-              : {
-                  epoch: EPOCH,
-                  items: [...talk(20, 20), ...(cut === "邊界" ? [] : talk(40, 1).slice(0, 1))],
-                  more: false,
-                },
-        },
-      ],
+      ...answers({ convs: [conv(`c-compact-${cut}`, `壓縮量測${cut}`, 0), ...CONVS] }),
+      "conv.open": (m) =>
+        snapshot(
+          m.conv,
+          m.p.before === undefined
+            ? {
+                items: [
+                  ...talk(40, 20).slice(cut === "邊界" ? 0 : 1),
+                  {
+                    seq: 121,
+                    turn: "turn-compact",
+                    kind: "compaction",
+                    text: "1. 擁有者在整理通知腳本。\n2. 已決定拆成兩個步驟。",
+                    truncated: false,
+                    at: NOW - HOUR,
+                    trigger: "manual",
+                    beforeTokens: 96_000,
+                    keptTokens: 8_000,
+                    count: 30,
+                    costUsd: 0.02,
+                    firstKeptSeq: 111,
+                  },
+                  ...talk(61, 3),
+                ],
+                more: true,
+              }
+            : {
+                items: [...talk(20, 20), ...(cut === "邊界" ? [] : talk(40, 1).slice(0, 1))],
+                more: false,
+              },
+        ),
     },
     ...both(`壓縮量測${cut}`),
   })),
@@ -925,95 +1609,54 @@ export const SCENES: Scene[] = [
     measure: true,
     relay: online,
     answers: {
-      ...answers({ convs: [conv("c-big", "兩百組", "claude-sonnet-5-5", 0), ...CONVS] }),
+      ...answers({ convs: [conv("c-big", "兩百組", 0), ...CONVS] }),
+      // A snapshot holds 50 items (SNAPSHOT_ITEMS): the last 25 groups, then the rest as items.
       "conv.open": (m) => [
-        // A snapshot holds 50 items (SNAPSHOT_ITEMS): the last 25 groups, then the rest as items.
-        {
-          kind: "conv.snapshot",
-          conv: m.conv,
-          p: { epoch: EPOCH, items: talk(175, 25), more: false },
-        },
+        ...snapshot(m.conv, { items: talk(175, 25), more: false }),
         ...talk(0, 175).map((item) => ({ kind: "item", conv: m.conv, p: { item } })),
       ],
     },
     ...both("兩百組"),
   },
-  // M5 story 3: the page's approval mode, as status says it. New scenes go last: a number keeps
-  // its scene, so run.ts compares each with the base's of the same number and name.
-  {
-    name: "核准模式 Manual：選單",
-    relay: online,
-    answers: answers({ status: { ...STATUS, approvalMode: "manual" } }),
-    ...both("整理 NAS 備份腳本", { click: MODE_BUTTON }),
-  },
-  {
-    name: "核准模式 Auto：輸入列",
-    relay: online,
-    answers: answers({ status: { ...STATUS, approvalMode: "auto" } }),
-    ...both("整理 NAS 備份腳本"),
-  },
-  {
-    name: "核准模式 Auto：選單",
-    relay: online,
-    answers: answers({ status: { ...STATUS, approvalMode: "auto" } }),
-    ...both("整理 NAS 備份腳本", { click: MODE_BUTTON }),
-  },
-  {
-    name: "核准模式 Auto：自動核准的工具卡",
-    relay: online,
-    answers: answers({
-      convs: [conv("c-auto", "NAS 備份正式跑", "claude-sonnet-5-5", 0.1 * HOUR), ...CONVS],
-      status: { ...STATUS, approvalMode: "auto" },
-    }),
-    ...both("NAS 備份正式跑"),
-  },
-  {
-    name: "使用 skill 的訊息：只顯示使用者原話",
-    relay: online,
-    answers: answers({
-      convs: [
-        conv(
-          "c-skill",
-          "/beancount-ledger 前一次認購永豐金控的成本",
-          "claude-sonnet-5-5",
-          0.1 * HOUR,
+  // For mode.ts: a step Auto let run, on an approval before it and on the owner's list of
+  // read-only subcommands in config.toml.
+  ...(
+    [
+      ["核准模式 Auto：自動核准的工具卡", "c-auto", "讀書會通知再送一次", AUTO_BASIS],
+      ["核准模式 Auto：唯讀子指令自動核准的工具卡", "c-listed", "帳本餘額", LISTED_BASIS],
+    ] as const
+  ).map(([name, id, title, basis]): Scene => {
+    const T0 = NOW - 9 * MIN;
+    const argv =
+      basis === AUTO_BASIS
+        ? ["script", "run", "club-notify", "--", ...CLUB_BASE.argv]
+        : ["script", "run", "fava-ledger", "--", "query", "--bql", "SELECT sum(position)"];
+    const ran: Talk = {
+      turns: [done("u-1", T0, 12)],
+      items: [
+        user(701, "u-1", T0, basis === AUTO_BASIS ? "再推送一次投票結果" : "帳本的現金還剩多少？"),
+        call(702, "u-1", T0 + 2 * SEC, "call-u1", "tars", { argv }),
+        result(703, "u-1", T0 + 4 * SEC, "call-u1", "done", "ok", { exit: 0, autoBasis: basis }),
+        reply(
+          704,
+          "u-1",
+          T0 + 11 * SEC,
+          basis === AUTO_BASIS ? "已再推送一次。" : "現金剩 1,280 元。",
         ),
-        ...CONVS,
       ],
-    }),
-    ...both("/beancount-ledger 前一次認購永豐金控的成本"),
-  },
-  {
-    name: "核准模式 Auto：唯讀子指令自動核准的工具卡",
-    relay: online,
-    answers: answers({
-      convs: [conv("c-listed", "帳本餘額", "claude-sonnet-5-5", 0.1 * HOUR), ...CONVS],
-      status: { ...STATUS, approvalMode: "auto" },
-    }),
-    ...both("帳本餘額"),
-  },
-  {
-    name: "核准卡：本次動作（腳本句型＋這次的參數）",
-    relay: online,
-    pushes: [{ kind: "approval.request", conv: "c-add", p: { approval: addApproval } }],
-    answers: answers({
-      convs: [conv("c-add", "記帳午餐", "claude-sonnet-5-5", 0.1 * HOUR), ...CONVS],
-      status: { ...STATUS, pendingApprovals: 1 },
-      running: { conv: "c-add", phase: "waiting_approval" },
-    }),
-    ...both("記帳午餐"),
-  },
-  {
-    name: "核准卡：本次動作，備註寫成假動作的壞案例",
-    relay: online,
-    pushes: [
-      { kind: "approval.request", conv: "c-fake", p: { approval: fakeApproval(addApproval) } },
-    ],
-    answers: answers({
-      convs: [conv("c-fake", "記帳（壞案例）", "claude-sonnet-5-5", 0.1 * HOUR), ...CONVS],
-      status: { ...STATUS, pendingApprovals: 1 },
-      running: { conv: "c-fake", phase: "waiting_approval" },
-    }),
-    ...both("記帳（壞案例）"),
-  },
+    };
+    return {
+      name,
+      relay: online,
+      answers: answers({
+        talks: { [id]: ran },
+        convs: [conv(id, title, MIN), ...CONVS],
+        status: { approvalMode: "auto" },
+      }),
+      ...both(title),
+    };
+  }),
 ];
+
+/** Every scene, by number from 1: the 20 screens first. */
+export const SCENES: Scene[] = [...M5_SCENES, ...TOOL_SCENES];

@@ -5,24 +5,17 @@ import { inSession, resolvePaths, type TarsPaths } from "../../core/paths.ts";
 import type { Provider } from "../../core/secrets.ts";
 import type { Terminal } from "../../core/terminal.ts";
 import { SLUG } from "../script/metadata.ts";
-import { wikiSpend } from "../wiki/db.ts";
-import { carryoverMaxBytes, renderCarryover } from "./carryover.ts";
-import { activeModels, findModel, loadCatalog, resolve, type ResolvedModel } from "./catalog.ts";
+import { activeModels, findModel, loadCatalog, type ResolvedModel } from "./catalog.ts";
 import { parseModelRef, type AgentCommandContext, type ModelRef } from "./cli.ts";
 import { usableModel } from "./start.ts";
-import { loadConfig, type Limits, type TarsConfig } from "./config.ts";
+import { loadConfig, type TarsConfig } from "./config.ts";
 import { budgetStatuses, statusLine, wikiLine, withReadDb } from "./cost-command.ts";
 import { archiveCommand, assertArchiveUsage, isArchiveCommand } from "./archive-command.ts";
 import { acquireLock, openDb } from "./db.ts";
 import { deleteCommand } from "./delete-command.ts";
 import { assertSelectable, EFFORTS, effectiveEffort, parseEffort } from "./effort.ts";
-import {
-  CARRY_TEXT,
-  createEngine,
-  sleepAbortable,
-  type Engine,
-  type TurnOutcome,
-} from "./engine.ts";
+import type { Engine, TurnOutcome } from "./core/engine.ts";
+import { openEngine, startSummary, type EngineHost } from "./host.ts";
 import { usageCost } from "./ledger.ts";
 import { createLog, type Log } from "./log.ts";
 import { reconcileAfterTurn } from "./openrouter-key.ts";
@@ -32,7 +25,6 @@ import {
   skillInvocationText,
   type SkillEntry,
 } from "./prompt.ts";
-import { reconcileAtStart, reconcileSummary } from "./reconcile.ts";
 import * as store from "./store.ts";
 import { chatWikiLines } from "../wiki/command.ts";
 import { TtyFrontend } from "./tty-frontend.ts";
@@ -64,22 +56,23 @@ interface ChatOptions {
   yes?: boolean;
   dryRun?: boolean;
   message?: string;
-  continue?: string;
-  keepLast?: number;
+  fork?: ForkRef;
 }
 
-/** A continuation waiting for the next message, which opens the new conversation. */
-interface PendingContinue {
+/** `--fork <conv>[:<entry>]`: the conversation as typed, and a Pi entry id when given. */
+interface ForkRef {
+  readonly conv: string;
+  readonly entry?: number;
+}
+
+/** A fork waiting for the next message, which opens the new conversation (contract 10). */
+interface PendingFork {
   readonly from: string;
-  readonly keepLast?: number;
+  readonly entry?: number;
 }
 
-/** Rejections another model can get past: these say how to continue with one. */
-const CONTINUE_HINTED: readonly RejectReason[] = [
-  "budget_stopped",
-  "unknown_model",
-  "conv_too_long",
-];
+/** Rejections another model can get past: these say how to fork to one. */
+const FORK_HINTED: readonly RejectReason[] = ["budget_stopped", "unknown_model", "conv_too_long"];
 
 const EXIT_SIGTERM = 143;
 const RESUME_ITEMS = 10;
@@ -117,10 +110,10 @@ export function parseSlash(line: string, skills: readonly SkillEntry[]): Slash {
   return skill.localOnly ? { kind: "local_only", skill } : { kind: "skill", skill, content: arg };
 }
 
-const parseKeepLast = (value: string): number => {
-  if (!/^\d+$/.test(value) || Number(value) <= 0)
-    throw new InvalidArgumentError("use a whole number above 0.");
-  return Number(value);
+const parseForkRef = (value: string): ForkRef => {
+  const m = /^([^:\s]+)(?::(\d+))?$/.exec(value);
+  if (m === null) throw new InvalidArgumentError("use <conversation> or <conversation>:<entry>.");
+  return { conv: m[1] as string, ...(m[2] === undefined ? {} : { entry: Number(m[2]) }) };
 };
 
 const parseDays = (value: string): number => {
@@ -156,15 +149,11 @@ export function registerChat(
     .option("--resume <id>", "continue a conversation: its full id, or a tail of 4+ characters")
     .addOption(
       new Option(
-        "--continue <id>",
-        "open a new conversation with --model that starts with this one's text",
-      ).conflicts("resume"),
-    )
-    .addOption(
-      new Option(
-        "--keep-last <n>",
-        "with --continue: carry only the last N turns, without the summary",
-      ).argParser(parseKeepLast),
+        "--fork <id>[:<entry>]",
+        "open a new conversation with --model from one of this one's replies (default: its last complete one)",
+      )
+        .argParser(parseForkRef)
+        .conflicts("resume"),
     )
     .addOption(
       new Option("--list", "list conversations and exit (read-only)").conflicts([
@@ -172,7 +161,7 @@ export function registerChat(
         "effort",
         "resume",
         "message",
-        "continue",
+        "fork",
       ]),
     )
     .option("--archived", "with --list: only the archived conversations")
@@ -205,8 +194,8 @@ Without --message it is interactive: type a message, or a command (/help lists t
 sends text that starts with "/"). Ctrl-C stops the running turn; Ctrl-D or /quit leaves.
 The API key is only for your own terminal: refused inside a tars session.
 
-An archived conversation leaves the list and the web page, and cannot be resumed, continued from
-or sent to until --unarchive; its data, spend and the knowledge base's reading stay as they are.
+An archived conversation leaves the list and the web page, and cannot be resumed, forked from or
+sent to until --unarchive; its data, spend and the knowledge base's reading stay as they are.
 --archive, --unarchive and --archive-older-than write the conversation database, which tars serve
 holds while it runs: stop tars serve first (Ctrl-C), or use the web page's Undo within 60 seconds.
 --list, --list --archived and --archive-older-than --dry-run only read and work while it runs.
@@ -214,16 +203,16 @@ holds while it runs: stop tars serve first (Ctrl-C), or use the web page's Undo 
 --delete-archived is off until config.toml's [chat] has delete_archived_after_days = <days>, and
 cannot be undone. For each conversation archived longer than that:
   table           kept                                           cleared
-  conversations   the row: id, model, times, continued-from      title
+  conversations   the row: id, model, times, forked-from         title
   turns           every row                                      -
   items           -                                              every row: the messages
   tool_calls      the row: name, state, times                    input
   approvals       the row: hash, state, times, how decided       fields: the command and args
   usage           every row: tars cost and the caps do not move  -
-It skips a conversation with an unarchived continuation, a running turn or a pending approval,
-and one tars wiki sync has still to read (without a wiki.db, or one never synced, nothing waits
-for it); the knowledge base is not touched. Each run is recorded
-in the database (when, which ids, how many rows; no text). Then it rewrites the file (VACUUM):
+It skips a conversation with an unarchived continuation, one a fork with content came from, a
+running turn or a pending approval, and one tars wiki sync has still to read (without a wiki.db,
+or one never synced, nothing waits for it); the knowledge base is not touched. Each run is
+recorded in the database (when, which ids, how many rows; no text). Then it rewrites the file (VACUUM):
 older copies of the deleted text left in the file's free space go too, and the file shrinks. It
 needs free disk space of about twice the file's size, checked before anything is deleted, and
 takes time in proportion to it. --no-vacuum skips the rewrite and leaves those copies until later
@@ -238,7 +227,7 @@ Examples:
   tars chat
   tars chat --model anthropic/<id> --effort high
   tars chat --resume 3f2a9c1d
-  tars chat --continue 3f2a9c1d --model gemini/<id> --keep-last 5
+  tars chat --fork 3f2a9c1d --model gemini/<id>
   tars chat --list
   tars chat --list --archived
   tars chat --archive 3f2a9c1d
@@ -252,23 +241,14 @@ Examples:
 }
 
 async function chat(opts: ChatOptions, ctx: ChatContext): Promise<number> {
-  if (opts.continue !== undefined && opts.model === undefined)
-    throw new TarsError("--continue 要和 --model 一起給：接續用的是另一個模型", EXIT.usage);
-  if (opts.keepLast !== undefined && opts.continue === undefined)
-    throw new TarsError("--keep-last 只能和 --continue 一起給", EXIT.usage);
+  if (opts.fork !== undefined && opts.model === undefined)
+    throw new TarsError("--fork 要和 --model 一起給：分叉後的對話用這個模型", EXIT.usage);
   // r63: the key pays for requests; a session's agent must not be able to spend it.
   if (inSession(ctx.env)) throw new TarsError("這把 API 金鑰只給你自己終端的 tars chat 用");
   const paths = resolvePaths(ctx.env);
   assertArchiveUsage(opts);
   if (isArchiveCommand(opts) || opts.list === true) {
-    const others = [
-      opts.model,
-      opts.effort,
-      opts.resume,
-      opts.continue,
-      opts.message,
-      opts.keepLast,
-    ];
+    const others = [opts.model, opts.effort, opts.resume, opts.fork, opts.message];
     if (others.some((o) => o !== undefined))
       throw new TarsError("--list 與封存的選項不能和對話用的選項一起用", EXIT.usage);
     return opts.deleteArchived === true
@@ -281,16 +261,18 @@ async function chat(opts: ChatOptions, ctx: ChatContext): Promise<number> {
 
   const lock = await acquireLock(paths, ctx.now());
   let db: Database | undefined;
+  let host: EngineHost | undefined;
   try {
-    db = await openDb(paths);
-    const summary = reconcileSummary(await reconcileAtStart(db, paths.data, ctx.now()));
-    if (summary !== undefined) ctx.io.err(summary);
+    db = await openDb(paths, { notice: (l) => ctx.io.err(l) });
+    const log = createLog(paths.agentLog, () => ctx.now());
+    host = await openEngine(db, paths, ctx, log, (w) => ctx.io.err(`warning: ${w}`));
+    for (const line of startSummary(host.report)) ctx.io.err(line);
     if (start.conv !== undefined) {
       if (opts.effort !== undefined) store.setConversationEffort(db, start.conv.id, start.effort);
       printRecent(db, { ...start, conv: start.conv }, ctx);
     }
-    const session = new ChatSession(ctx, paths, db, start);
-    if (start.pending !== undefined) await session.announceContinue();
+    const session = new ChatSession(ctx, paths, db, host.engine, log, start);
+    if (start.pending !== undefined) session.announceFork();
     try {
       return opts.message === undefined
         ? await session.interactive()
@@ -299,6 +281,7 @@ async function chat(opts: ChatOptions, ctx: ChatContext): Promise<number> {
       session.dispose();
     }
   } finally {
+    await host?.close();
     db?.close();
     lock.release();
   }
@@ -309,7 +292,7 @@ interface Start {
   readonly model: string;
   readonly effort: Effort;
   readonly conv?: store.Conversation;
-  readonly pending?: PendingContinue;
+  readonly pending?: PendingFork;
 }
 
 /** Config, key, then the model; all checked before the lock and the database are touched. */
@@ -330,7 +313,7 @@ async function startingPoint(
       return found;
     });
   const conv = opts.resume === undefined ? undefined : find(opts.resume, "接續");
-  const from = opts.continue === undefined ? undefined : find(opts.continue, "當接續的來源");
+  const from = opts.fork === undefined ? undefined : find(opts.fork.conv, "當分叉的來源");
   const provider = conv?.provider ?? opts.model?.provider ?? config.chat.provider;
   const { model, resolved } = await usableModel(
     provider,
@@ -351,7 +334,7 @@ async function startingPoint(
       : {
           pending: {
             from: from.id,
-            ...(opts.keepLast === undefined ? {} : { keepLast: opts.keepLast }),
+            ...(opts.fork?.entry === undefined ? {} : { entry: opts.fork.entry }),
           },
         }),
   };
@@ -365,9 +348,7 @@ const firstLine = (text: string) => {
 function itemLine(item: Item): string | undefined {
   switch (item.kind) {
     case "user":
-      return item.body.carriedFrom === undefined
-        ? `你：${firstLine(item.body.text)}`
-        : `（帶入自對話 ${store.shortId(item.body.carriedFrom)}）`;
+      return `你：${firstLine(item.body.text)}`;
     case "assistant":
       return item.body.text === "" ? undefined : `tars：${firstLine(item.body.text)}`;
     case "tool_call":
@@ -403,13 +384,11 @@ function printRecent(
  * and then ends the process.
  */
 class ChatSession {
-  private readonly engine: Engine;
   private readonly frontend: TtyFrontend;
-  private readonly log: Log;
   private convId: string | undefined;
   /** The model the next message goes to; /model changes it. */
   private model: { provider: Provider; id: string };
-  private pending: PendingContinue | undefined;
+  private pending: PendingFork | undefined;
   private effort: Effort;
   private controller = new AbortController();
   private terminated = false;
@@ -424,32 +403,20 @@ class ChatSession {
     private readonly ctx: ChatContext,
     private readonly paths: TarsPaths,
     private readonly db: Database,
+    private readonly engine: Engine,
+    private readonly log: Log,
     start: Start,
   ) {
     this.convId = start.conv?.id;
     this.model = { provider: start.provider, id: start.model };
     this.pending = start.pending;
     this.effort = start.effort;
-    this.log = createLog(paths.agentLog, () => ctx.now());
-    this.engine = createEngine({
-      db,
-      paths,
-      env: ctx.env,
-      secrets: ctx.secrets,
-      adapterFor: ctx.adapterFor,
-      selfCommand: ctx.selfCommand,
-      approveCommand: (name) => ctx.approveCommand(name),
-      now: () => ctx.now(),
-      sleep: sleepAbortable,
-      log: this.log,
-      warn: (w) => ctx.io.err(`warning: ${w}`),
-      otherSpend: (provider, cfg, now) => wikiSpend(paths, db, provider, cfg, now),
-    });
     // The prompt and the approval card share one terminal once interactive mode opened it.
     this.frontend = new TtyFrontend(
       ctx.io,
       () => this.terminal ?? ctx.openTerminal(),
       (id) => usageCost(db, id),
+      (d) => engine.decide(d),
     );
     ctx.signals.on("SIGINT", this.onInt);
     ctx.signals.on("SIGTERM", this.onTerm);
@@ -520,15 +487,17 @@ class ChatSession {
   }
 
   private async send(text: string): Promise<TurnOutcome> {
-    const continuing = this.convId === undefined ? this.pending : undefined;
+    const forking = this.convId === undefined ? this.pending : undefined;
     const out = await this.engine.runTurn(
       {
         ...(this.convId === undefined ? {} : { convId: this.convId }),
-        ...(continuing === undefined
+        ...(forking === undefined
           ? {}
           : {
-              continueFrom: continuing.from,
-              ...(continuing.keepLast === undefined ? {} : { keepLast: continuing.keepLast }),
+              fork: {
+                convId: forking.from,
+                ...(forking.entry === undefined ? {} : { entry: forking.entry }),
+              },
             }),
         provider: this.model.provider,
         model: this.model.id,
@@ -538,7 +507,7 @@ class ChatSession {
       this.frontend,
       this.begin(),
     );
-    // A rejected message created nothing: a continuation stays pending for the next one.
+    // A rejected message created nothing: a fork stays pending for the next one.
     if (out.kind === "rejected")
       this.ctx.io.err(`沒有送出：${out.message}${this.hint(out.reason)}`);
     else {
@@ -549,14 +518,21 @@ class ChatSession {
     return out;
   }
 
-  /** How to continue with another model, for the rejections one can get past. */
+  /** How to fork to another model, for the rejections one can get past. */
   private hint(reason: RejectReason): string {
-    if (!CONTINUE_HINTED.includes(reason)) return "";
-    if (this.terminal !== undefined) return "\n用 /model <provider>/<id> 以另一個模型接續";
+    // Every later message forks from the same point: only /new gets past it.
+    if (
+      reason === "fork_point_invalid" &&
+      this.terminal !== undefined &&
+      this.pending !== undefined
+    )
+      return "\n用 /new 改開一個沒有歷史的新對話";
+    if (!FORK_HINTED.includes(reason)) return "";
+    if (this.terminal !== undefined) return "\n用 /model <provider>/<id> 以另一個模型分叉";
     const from = this.convId ?? this.pending?.from;
     return from === undefined
       ? ""
-      : `\n用 tars chat --continue ${store.shortId(from)} --model <provider>/<id> 以另一個模型接續`;
+      : `\n用 tars chat --fork ${store.shortId(from)} --model <provider>/<id> 以另一個模型分叉`;
   }
 
   /** Awaited before the next prompt and before --message exits, so the row is written. */
@@ -680,22 +656,17 @@ class ChatSession {
   }
 
   /**
-   * /model <provider>/<id> [--keep-last <N>]. Checked like a start; a failed check changes
-   * nothing. With messages in the conversation (or a continuation already pending), the next
-   * message continues from it in a new conversation, and only if its text can be carried.
+   * /model <provider>/<id>. Checked like a start; a failed check changes nothing. With messages
+   * in the conversation (or a fork already pending), the next message forks from its last
+   * complete reply into a new conversation (contract 10).
    */
   private async switchModel(arg: string): Promise<void> {
     const { io } = this.ctx;
-    const usage = "用法：/model <provider>/<id> [--keep-last <N>]";
-    const m = /^(\S+)(?:\s+--keep-last\s+(\S+))?$/.exec(arg);
-    if (m === null) return io.err(usage);
     let ref: ModelRef;
-    let keepLast: number | undefined;
     try {
-      ref = parseModelRef(m[1] as string);
-      keepLast = m[2] === undefined ? undefined : parseKeepLast(m[2]);
+      ref = parseModelRef(arg.trim());
     } catch {
-      return io.err(usage);
+      return io.err("用法：/model <provider>/<id>");
     }
     const { config } = await loadConfig(this.paths);
     let resolved: ResolvedModel;
@@ -705,54 +676,25 @@ class ChatSession {
       if (!(err instanceof TarsError)) throw err;
       return io.err(`沒有換模型：${err.message}`);
     }
+    this.model = { provider: ref.provider, id: ref.id };
     const from = this.convId ?? this.pending?.from;
-    if (from === undefined) {
-      this.model = { provider: ref.provider, id: ref.id };
-      io.err(`下一則訊息用 ${ref.provider}/${ref.id} 開新對話`);
-    } else {
-      const preview = this.preview(from, keepLast, resolved, config.limits);
-      if (!preview.ok) return io.err(`沒有換模型：${preview.message}`);
-      this.model = { provider: ref.provider, id: ref.id };
+    if (from === undefined) io.err(`下一則訊息用 ${ref.provider}/${ref.id} 開新對話`);
+    else {
       this.convId = undefined;
-      this.pending = { from, ...(keepLast === undefined ? {} : { keepLast }) };
-      io.err(preview.message);
+      this.pending = { from };
+      this.announceFork();
     }
     this.effortNote(resolved);
   }
 
-  /** --continue at start: what the first message will carry, or why it cannot. */
-  async announceContinue(): Promise<void> {
+  /** What the next message does with a pending fork. */
+  announceFork(): void {
     if (this.pending === undefined) return;
-    const { config } = await loadConfig(this.paths);
-    const r = resolve(
-      await loadCatalog(this.paths),
-      this.model.provider,
-      this.model.id,
-      config.limits,
-      this.ctx.now(),
-    );
-    if (!r.ok) return;
+    const at =
+      this.pending.entry === undefined ? "最後一則完整的回覆" : `entry ${this.pending.entry}`;
     this.ctx.io.err(
-      this.preview(this.pending.from, this.pending.keepLast, r.model, config.limits).message,
+      `下一則訊息會開新對話，用 ${this.model.provider}/${this.model.id}，從對話 ${store.shortId(this.pending.from)} 的${at}分叉`,
     );
-  }
-
-  private preview(
-    from: string,
-    keepLast: number | undefined,
-    model: ResolvedModel,
-    limits: Limits,
-  ): { ok: boolean; message: string } {
-    const r = renderCarryover(store.readItems(this.db, from), {
-      maxBytes: carryoverMaxBytes(model, limits),
-      ...(keepLast === undefined ? {} : { keepLast }),
-    });
-    if (typeof r === "string") return { ok: false, message: CARRY_TEXT[r] };
-    const dropped = r.droppedTurns === 0 ? "" : `，丟掉 ${r.droppedTurns} 個較早的回合`;
-    return {
-      ok: true,
-      message: `下一則訊息會開新對話，用 ${model.provider}/${model.id}，帶入對話 ${store.shortId(from)} 的文字 ${r.bytes} 位元組${dropped}`,
-    };
   }
 
   /** The effort stays; a model without it gets the nearest one when the message is sent. */
@@ -769,7 +711,7 @@ const HELP = `指令：
   /new                 下一則訊息開新對話
   /effort [等級]       看或改推理強度
   /compact [焦點指示]  把較早的對話壓縮成摘要
-  /model [模型]        目前的模型與可用的模型；給了 <provider>/<id> 就換（已有訊息時開新對話接續）
+  /model [模型]        目前的模型與可用的模型；給了 <provider>/<id> 就換（已有訊息時從最後一則完整的回覆分叉）
   /cost                本期與今日的花費
   /wiki [關鍵字]       查知識庫（不經模型）
   /<skill> [內容]      用一個 skill 處理內容

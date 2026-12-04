@@ -10,24 +10,15 @@ import { afterAll, beforeAll, expect, test } from "vite-plus/test";
 import { assetsInlineLimit } from "./headers.ts";
 
 /**
- * Under this much JS a first visit loads, gzipped: the limit M4-P4b set, less the 842 bytes the
- * status sheet's screen readout (ScreenProbe) took, gone with it (main bcfb18c measured 242,482,
- * and 241,640 without it), plus 1 kB for the phone's knowledge-base back button and history (M4
- * wiki back; it added 778 bytes), plus 1 kB for the approval mode's switch and its mark beside the
- * composer (M5 story 3; measured 243,096 with it), plus 1 kB for M5's composer rework and the
- * approval card with 細節 closed (merged, 244,472 to 244,479; limit 244,778, the owner agreed
- * 2026-11-26), plus 1 kB for replacing React.lazy with useMenus in RunSetupMenus (`2e1ac36`,
- * measured 245,681; limit 245,778). M4-P4b's step was main's 240,620 (512d5f8) plus 2 kB for the
- * approval pager; P4b measured 242,013. M4-P3c's step was main's 237,680
- * (ae89269) plus 4 kB for the composer on Input Group and Textarea; P3c measured 240,440. M4-P3b's step was
- * main's 232,977 (8de1362) plus 8 kB for Trace, Code Block, Item and lucide. M4-P3a's step was main's 224,351 (82467ac) plus 9 kB for the Message Scroller.
- * P2 put Base UI's overlays on the first load (main was 138,115): the design's estimate was about
- * 210 kB; the phone's Drawer is 11.8 kB of it and the one tooltip 4 kB
- * (m4_web_stack_design.md 7 raises it phase by phase).
+ * Under this much JS a first visit loads, gzipped: M5's redesign measured m bytes and the limit is
+ * ceil(m / 1000) * 1000 + 2000, never past 262,144 (M5-D19); past it, the mode and model menus,
+ * the question card, voice, the MCP page and the Context sheet go to lazy chunks first.
+ * Measured 248,474 after the redesign, with the mode and model menus, the full-access
+ * confirmation, the recorder and the MCP page in lazy chunks.
  * Measured by this file's own build, which leaves out the Cloudflare and _headers plugins: they
  * do not change the page's chunks.
  */
-const FIRST_LOAD_LIMIT = 240_620 + 2_000 - 842 + 1_000 + 1_000 + 1_000 + 1_000;
+const FIRST_LOAD_LIMIT = Math.ceil(248_474 / 1000) * 1000 + 2000;
 
 /** Strings only zod 3 has, and only zod 4 has (research/a2ui_proto_result.md, Zod 4 (4)). */
 const ZOD3 = "Unrecognized key(s) in object";
@@ -157,21 +148,32 @@ test("a chunk A2UI shares with the first load holds neither A2UI nor its zod 3",
   }
 });
 
-test("Noto Sans TC is 108 font files under /assets/, none inlined, nothing from another host", () => {
+test("T90 the Plugin page comes only by import(): its add dialog's button is in no first-load file", () => {
+  const BUTTON = "建立並前往授權";
+  for (const src of firstLoad()) expect(js.get(src)?.includes(BUTTON), src).toBe(false);
+  expect(later().some((src) => js.get(src)?.includes(BUTTON))).toBe(true);
+});
+
+test("T132 the fonts: no Noto Sans TC; the two JetBrains Mono files under /assets/, none inlined, nothing from another host", () => {
   const styles = [...css.values()].join("\n");
   const urls = [...styles.matchAll(/url\(([^)]+\.woff2)\)/g)].map((m) => m[1] as string);
-  expect(fonts.length).toBe(108);
+  expect(assets.filter((f) => /noto-sans-tc/i.test(f))).toEqual([]);
+  expect(styles).not.toMatch(/Noto Sans TC Variable/);
+  expect(fonts.length).toBe(2);
+  expect(fonts.every((f) => /^jetbrains-mono-latin(-ext)?-[\w-]{8}\.woff2$/.test(f))).toBe(true);
   expect(urls.sort()).toEqual(fonts.map((f) => `/assets/${f}`).sort());
   expect(styles).not.toContain("data:font");
-  expect(styles).not.toMatch(/https?:\/\//);
-  expect(styles).toMatch(/font-family:"?Noto Sans TC Variable/);
+  // Outside comments (Tailwind keeps its license line), shown with what is around it.
+  const rules = styles.replace(/\/\*[\s\S]*?\*\//g, "");
+  expect(rules.match(/.{0,80}https?:\/\/.{0,40}/)?.[0]).toBeUndefined();
+  expect(styles).toMatch(/@font-face\{font-family:"?JetBrains Mono"?/);
 });
 
 /** Vite's names under assets/: name-<8 base64url characters of the content's hash>.ext. */
 const HASHED = /^[^/]+-[A-Za-z0-9_-]{8}\.[a-z0-9]+$/;
 
 test("every file under /assets/ is named by its hash, so _headers may cache it a year", () => {
-  expect(assets.length).toBeGreaterThan(108);
+  expect(assets.length).toBeGreaterThan(2);
   expect(assets.filter((f) => !HASHED.test(f))).toEqual([]);
   // public/ is copied to the root as is: nothing of it may land in assets/.
   const pub = readdirSync(join(import.meta.dirname, "public"), {
@@ -179,4 +181,25 @@ test("every file under /assets/ is named by its hash, so _headers may cache it a
     encoding: "utf8",
   });
   expect(pub.filter((f) => f === "assets" || f.startsWith("assets/"))).toEqual([]);
+});
+
+test("T132 voice/record.ts, the Plugin page and the run setup's menus come only by import()", () => {
+  const first = firstLoad();
+  const late = later();
+  // record.ts's own format string; the mode menu's full-access confirm; the MCP page's button.
+  for (const marker of ["audio/webm;codecs=opus", "開啟全面放行", "建立並前往授權"]) {
+    for (const src of first)
+      expect(js.get(src)?.includes(marker), `${marker} in ${src}`).toBe(false);
+    expect(
+      late.some((src) => js.get(src)?.includes(marker)),
+      marker,
+    ).toBe(true);
+  }
+});
+
+test("T133 (a) no style attribute in the built index.html or any chunk", () => {
+  for (const [name, text] of [["index.html", html], ...js] as const) {
+    expect(text.includes('style="'), name).toBe(false);
+    expect(/setAttribute\(\s*["']style["']/.test(text), name).toBe(false);
+  }
 });

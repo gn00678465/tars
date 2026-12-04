@@ -26,16 +26,16 @@ function hints(
   if (m === undefined && models.length > 0)
     out.push({
       tone: "warn",
-      title: "這個模型已停用，請以另一個模型接續",
+      title: "這個模型已停用，請從回覆分叉，改用另一個模型",
       desc: `本機端的模型清單已沒有 ${conv.model}。`,
-      action: "選擇接續模型",
+      action: "從回覆分叉",
     });
   else if (m?.unusable !== undefined)
     out.push({
       tone: "warn",
-      title: "這個模型目前無法使用，請以另一個模型接續",
+      title: "這個模型目前無法使用，請從回覆分叉，改用另一個模型",
       desc: `${reasonText(m.unusable)}。`,
-      action: "選擇接續模型",
+      action: "從回覆分叉",
     });
   const p = status?.providers.find((x) => x.name === conv.provider);
   if (p !== undefined && providerSpend(status, conv.provider)?.stopped === true) {
@@ -55,11 +55,16 @@ function hints(
   return out;
 }
 
+/**
+ * A conversation with content keeps its model: another one takes over only in a fork of one of
+ * its replies (M5-D14), so each hint's button leads there.
+ */
 export function ContinueHints(props: {
   conv: { readonly provider: string; readonly model: string };
   models: readonly WireModel[];
   status: WireStatus | undefined;
-  onContinue: () => void;
+  /** Scrolls to the last complete reply and opens its fork menu (App). */
+  onFork: () => void;
 }) {
   return hints(props.conv, props.models, props.status).map((h) => (
     <NoticeItem
@@ -68,7 +73,7 @@ export function ContinueHints(props: {
       title={h.title}
       desc={h.desc}
       action={
-        <button className="sg-btn" type="button" onClick={props.onContinue}>
+        <button className="btn slim" type="button" onClick={props.onFork}>
           {h.action}
         </button>
       }
@@ -104,7 +109,7 @@ export function ContextHint(props: { context: WireContext; onCompact: () => void
       title={title}
       desc={desc}
       action={
-        <button className="sg-btn" type="button" onClick={props.onCompact}>
+        <button className="btn slim" type="button" onClick={props.onCompact}>
           開啟壓縮
         </button>
       }
