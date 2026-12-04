@@ -486,7 +486,7 @@ const CAMP_COMPARING: Talk = {
   ],
 };
 
-/** mobile-03: an MCP call waiting for its card. */
+/** 回合狀態：等待核准: an MCP call waiting for its card, medium risk. */
 const A0 = NOW - 18 * SEC;
 const NOTES_URL = "https://notes.example.com/mcp";
 const CAMP_ASKING: Talk = {
@@ -524,6 +524,46 @@ const MCP_CARD: WireApproval = {
 };
 
 type ScriptApproval = Extract<WireApproval, { action: "run_script" }>;
+
+/**
+ * mobile-03: 14.2 asks for 高風險, the warn 允許一次 and the 此對話皆允許 menu on one card. Only
+ * a script writing outside has all three: an MCP card is high only when destructive or changed,
+ * and those never offer the conversation scope (M4 D10.7, M5 D4).
+ */
+const CAMP_SCRIPT_ARGV = [
+  "append",
+  "--page",
+  "十二月露營分工",
+  "--text",
+  "- 帳篷與天幕：小安\n- 炊具：阿哲",
+];
+const CAMP_SCRIPT_ASKING: Talk = {
+  turns: [{ turn: "a-1", startedAt: A0, state: "started" }],
+  running: { turn: "a-1", phase: "waiting_approval" },
+  items: [
+    user(301, "a-1", A0, "把這次露營的分工表貼到家庭共用筆記"),
+    call(302, "a-1", A0 + 4 * SEC, "call-a1", "tars", {
+      argv: ["script", "run", "family-notes", "--", ...CAMP_SCRIPT_ARGV],
+    }),
+  ],
+};
+const CAMP_SCRIPT_CARD: ScriptApproval = {
+  approvalId: "3f9c2a71-8d4e-4b6a-a0c5-6e1f2d7b9c40",
+  conv: "c-camp",
+  hash: hex("e41b7a09"),
+  action: "run_script",
+  script: "family-notes",
+  version: "2",
+  summary: "在家庭共用筆記的指定頁尾附加一段 Markdown 內容。",
+  actionText: "把露營分工表加到共用筆記",
+  effects: "external-write",
+  domains: ["notes.example.com"],
+  secret: null,
+  argv: CAMP_SCRIPT_ARGV,
+  expiresAt: NOW + 9 * MIN + 41 * SEC,
+  callId: "call-a1",
+  allowConversation: true,
+};
 
 /** The reading club's push, waiting: a card from another conversation in most scenes. */
 const CLUB_BASE: ScriptApproval = {
@@ -995,9 +1035,9 @@ export const M5_SCENES: Scene[] = [
   {
     name: "mobile-03-approval",
     relay: online,
-    pushes: [request(MCP_CARD)],
+    pushes: [request(CAMP_SCRIPT_CARD)],
     answers: answers({
-      talks: { "c-camp": CAMP_ASKING },
+      talks: { "c-camp": CAMP_SCRIPT_ASKING },
       status: { turnRunning: true, pendingApprovals: 1 },
     }),
     steps: [...open(TITLES.camp), { click: '[aria-label="展開更多允許選項"]' }],
@@ -1005,11 +1045,14 @@ export const M5_SCENES: Scene[] = [
       { re: "處理中 · \\d+s" },
       "本次動作",
       "把露營分工表加到共用筆記",
-      "family-notes · append_page",
-      "中風險",
+      "family-notes @ 2",
+      "高風險",
       "待核准",
       "寫外部",
-      "定義已驗證",
+      "notes.example.com",
+      { absent: "中風險" },
+      // 允許一次 in the warn colour.
+      { visible: ".split.ext .act" },
       "細節",
       "剩 09:41",
       { re: "核准 #[0-9a-z-]+ · sha256: [0-9a-f]{8}" },
