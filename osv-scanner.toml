@@ -22,3 +22,10 @@ reason = "zod 3 parses no outside input in sandbox-runtime's library path (r54);
 id = "GHSA-ghv9-86vm-4v8m"
 effectiveUntil = 2026-12-19
 reason = "@earendil-works/pi-mcp@1.7.0 固定依賴 cross-spawn 7.0.6，僅在 dist/transports/stdio.js:82 的 StdioTransport.start() 呼叫；tars 只走 Streamable HTTP，T95(f) 已掃描禁止 src/ 使用 StdioTransport，且 7.1.0 發布於 2026-11-28 未滿 7 天。"
+
+# Same path as GHSA-ghv9-86vm-4v8m: only pi-mcp's StdioTransport.start() reaches cross-spawn, and
+# this one needs Windows' cmd.exe besides. Clear both entries together when the override lands.
+[[IgnoredVulns]]
+id = "GHSA-m6qr-m48x-3xhh"
+effectiveUntil = 2026-12-19
+reason = "@earendil-works/pi-mcp@1.7.0 固定依賴 cross-spawn 7.0.6，僅在 dist/transports/stdio.js:82 的 StdioTransport.start() 呼叫；tars 只走 Streamable HTTP，T95(f) 已掃描禁止 src/ 使用 StdioTransport，且 7.1.0 發布於 2026-11-28 未滿 7 天。到期前連同 GHSA-ghv9-86vm-4v8m 一起清理。"
