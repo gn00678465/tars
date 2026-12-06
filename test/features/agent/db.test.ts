@@ -128,11 +128,11 @@ describe("openSqlite", () => {
 });
 
 describe("openDb", () => {
-  test("an empty database migrates to version 13 with every table, and nothing to wipe", async () => {
+  test("an empty database migrates to version 14 with every table, and nothing to wipe", async () => {
     const { db } = await agentDb();
-    expect(MIGRATIONS.length).toBe(13);
+    expect(MIGRATIONS.length).toBe(14);
     expect(db.query("SELECT value FROM meta WHERE key = 'schema_version'").get()).toEqual({
-      value: "13",
+      value: "14",
     });
     // No conversation: Q3 records no deletion and leaves no cleanup pending.
     expect(db.query("SELECT COUNT(*) AS n FROM deletions").get()).toEqual({ n: 0 });
@@ -152,6 +152,7 @@ describe("openDb", () => {
       "deletions",
       "items",
       "mcp_servers",
+      "mcp_tool_policies",
       "meta",
       "questions",
       "tool_calls",
@@ -227,7 +228,7 @@ describe("openDb", () => {
     },
   );
 
-  test("version 2 to 13 adds parent_id, request_id and its index, the epoch, the deletion columns, Auto's, the run keys, Pi's columns and the MCP servers", async () => {
+  test("version 2 to 14 adds parent_id, request_id and its index, the epoch, the deletion columns, Auto's, the run keys, Pi's columns, the MCP servers and their tools' settings", async () => {
     const paths = isolatedPaths();
     mkdirSync(paths.agent, { recursive: true });
     const v2 = new Database(paths.agentDb, { create: true });
@@ -258,6 +259,8 @@ describe("openDb", () => {
       "questions_conv",
       "sqlite_autoindex_questions_1",
       "sqlite_autoindex_questions_2",
+      "mcp_tool_policies",
+      "sqlite_autoindex_mcp_tool_policies_1",
     ]);
     const before = { master: master(v2), rows: dump(v2) };
     v2.close();
@@ -348,7 +351,7 @@ describe("openDb", () => {
       ),
     );
     expect(db.query("SELECT value FROM meta WHERE key = 'schema_version'").get()).toEqual({
-      value: "13",
+      value: "14",
     });
     expect(readEpoch(db)).toMatch(/^[0-9a-f]{32}$/);
     db.close();
@@ -428,7 +431,7 @@ describe("openDb", () => {
     db.close();
   });
 
-  test("T111(d) version 11 to 13: a broken reference outside usage from before the upgrade does not block it", async () => {
+  test("T111(d) version 11 to 14: a broken reference outside usage from before the upgrade does not block it", async () => {
     const paths = isolatedPaths();
     mkdirSync(paths.agent, { recursive: true });
     const v11 = new Database(paths.agentDb, { create: true });
@@ -446,7 +449,7 @@ describe("openDb", () => {
     v11.close();
     const db = await openDb(paths);
     expect(db.query("SELECT value FROM meta WHERE key = 'schema_version'").get()).toEqual({
-      value: "13",
+      value: "14",
     });
     expect(db.query("PRAGMA foreign_key_check").all()).toEqual(broken);
     db.close();

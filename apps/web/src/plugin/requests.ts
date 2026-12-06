@@ -38,12 +38,20 @@ export function usePluginRequests(
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [live, socket]);
 
-  // Opening the page reads the servers again; pushes keep it current while it is open.
-  const shown = plugin.available && plugin.open;
+  // Opening the MCP page reads the servers again; pushes keep it current while it is open.
+  const shown = plugin.available && plugin.page === "mcp";
   useEffect(() => {
     if (live && shown) ask("list", "mcp.list");
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [live, shown, socket]);
+
+  // A server's page reads its pinned tools; again after a change that may have moved the pin.
+  const { server } = plugin;
+  const pin = plugin.servers.find((x) => x.name === server)?.toolsSha256;
+  useEffect(() => {
+    if (live && shown && server !== undefined) ask("tools", "mcp.tools", { server });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [live, shown, server, pin, socket]);
 
   // The callback page's response goes once, after hello; the state forgets it as it goes.
   const { callback } = plugin;

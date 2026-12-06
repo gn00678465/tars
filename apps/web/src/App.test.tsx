@@ -2471,11 +2471,11 @@ describe("the sidebar, the top bar and the offline banner, through the page", ()
     return { h, ...r, asked };
   }
 
-  test("T129 the navigation's three items word for word; 待核准 and 待回答 on the rows that wait", async () => {
+  test("T129 the navigation's four items word for word; 待核准 and 待回答 on the rows that wait", async () => {
     const { h, root, asked, unmount } = await ready();
     const items = () =>
       [...root.querySelectorAll('nav[aria-label="主要導覽"] button')].map((b) => b.textContent);
-    // Only what the local end offers: 新對話 always; Knowledge and MCP 設定 once answered.
+    // Only what the local end offers: 新對話 always; Knowledge, MCP 設定 and Plugin once answered.
     expect(items()).toEqual(["新對話"]);
     await act(async () => {
       h.last().receive(
@@ -2500,7 +2500,7 @@ describe("the sidebar, the top bar and the offline banner, through the page", ()
         ),
       );
     });
-    expect(items()).toEqual(["新對話", "Knowledge", "MCP 設定"]);
+    expect(items()).toEqual(["新對話", "Knowledge", "MCP 設定", "Plugin1"]);
     await act(async () => {
       h.last().receive(
         server("approval.request", {

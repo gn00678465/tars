@@ -35,6 +35,9 @@ export interface McpServerRow {
 
 export const NAME = /^[A-Za-z0-9_-]{1,64}$/;
 export const DESCRIPTION_CHARS = 500;
+/** The owner's client id and secret (tokens.ts McpOwnClient). */
+export const CLIENT_ID_CHARS = 512;
+export const CLIENT_SECRET_CHARS = 512;
 export const SUMMARY_CHARS = 200;
 export const ERROR_CHARS = 500;
 export const MAX_SERVERS = 32;
@@ -147,3 +150,42 @@ export function bumpEpochs(db: Database, id: string, now: number): void {
 export const deleteRow = (db: Database, id: string): void => {
   db.run("DELETE FROM mcp_servers WHERE id = ?", [id]);
 };
+
+/** The owner's setting for each tool of a server that has one; absent is default. */
+export type ToolPolicy = "ask" | "allow";
+
+export const toolPolicies = (db: Database, id: string): Map<string, ToolPolicy> =>
+  new Map(
+    db
+      .query<{ tool: string; policy: ToolPolicy }, [string]>(
+        "SELECT tool, policy FROM mcp_tool_policies WHERE server_id = ?",
+      )
+      .all(id)
+      .map((r) => [r.tool, r.policy]),
+  );
+
+export const toolPolicy = (db: Database, id: string, tool: string): ToolPolicy | undefined =>
+  db
+    .query<{ policy: ToolPolicy }, [string, string]>(
+      "SELECT policy FROM mcp_tool_policies WHERE server_id = ? AND tool = ?",
+    )
+    .get(id, tool)?.policy;
+
+/** Sets `tools` to one policy in one transaction; default deletes their rows. */
+export function setToolPolicies(
+  db: Database,
+  r: { id: string; tools: readonly string[]; policy: ToolPolicy | "default"; now: number },
+): void {
+  db.transaction(() => {
+    for (const tool of r.tools)
+      if (r.policy === "default")
+        db.run("DELETE FROM mcp_tool_policies WHERE server_id = ? AND tool = ?", [r.id, tool]);
+      else
+        db.run(
+          `INSERT INTO mcp_tool_policies (server_id, tool, policy, updated_at) VALUES (?, ?, ?, ?)
+           ON CONFLICT (server_id, tool) DO UPDATE SET policy = excluded.policy,
+             updated_at = excluded.updated_at`,
+          [r.id, tool, r.policy, r.now],
+        );
+  })();
+}

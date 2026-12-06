@@ -9,7 +9,7 @@ import {
   UI_KEY,
   UI_VALUE,
 } from "./limits.ts";
-import { mcpAdd, mcpServerRequest, mcpSignInComplete } from "./plugin.ts";
+import { mcpAdd, mcpServerRequest, mcpSignInComplete, mcpToolPolicy } from "./plugin.ts";
 import { questionAnswerRequest } from "./question.ts";
 import { voiceTranscribe } from "./voice.ts";
 import { wireEffort, wireModelRef } from "./wire.ts";
@@ -162,6 +162,9 @@ export const clientMessage = z.discriminatedUnion("kind", [
   envelope("mcp.refresh", mcpServerRequest),
   envelope("mcp.unlink", mcpServerRequest),
   envelope("mcp.remove", mcpServerRequest),
+  /** One server's pinned tools and the owner's setting for each. */
+  envelope("mcp.tools", mcpServerRequest),
+  envelope("mcp.tool.policy", mcpToolPolicy),
 ]);
 
 export type ClientMessage = z.infer<typeof clientMessage>;

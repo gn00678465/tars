@@ -186,6 +186,8 @@ Examples:
     .option("--url <https-url>", "the server's Streamable HTTP endpoint")
     .option("--preset <preset>", `a known server: ${Object.keys(PRESETS).join(", ")}`)
     .option("--description <text>", "what the server is for, shown to the agent")
+    .option("--client-id <id>", "a client registered with the server's provider, in place of DCR")
+    .option("--client-secret", "with --client-id: ask for its secret on the terminal (no echo)")
     .option("--trust", TRUST_TEXT)
     .addHelpText(
       "after",
@@ -193,23 +195,50 @@ Examples:
 Give exactly one of --url and --preset. Without --trust nothing is added.
 Prints the authorization URL on stderr; no browser is opened. Exit codes: 0 signed in,
 1 refused or failed, 2 usage.
+Without --client-id tars registers its own client (DCR). With it, the provider must accept
+the redirect URI http://127.0.0.1:<port>/callback with any port; the client id and secret go
+to the keyring as mcp-client:<id> and stay there after an unlink.
 
 Examples:
   tars mcp add search --url https://<MCP_SERVER_HOST>/mcp --trust
-  tars mcp add browser --preset cloudflare-browser-run --trust`,
+  tars mcp add browser --preset cloudflare-browser-run --trust
+  tars mcp add docs --url https://<MCP_SERVER_HOST>/mcp --client-id <CLIENT_ID> --client-secret --trust`,
     )
     .action(
       async (
         name: string,
-        opts: { url?: string; preset?: string; description?: string; trust?: boolean },
+        opts: {
+          url?: string;
+          preset?: string;
+          description?: string;
+          clientId?: string;
+          clientSecret?: boolean;
+          trust?: boolean;
+        },
       ) => {
         refuseInSession(ctx.env);
         if ((opts.url === undefined) === (opts.preset === undefined))
           throw new TarsError("--url 與 --preset 要給其中一個", EXIT.usage);
         if (opts.preset !== undefined && !(opts.preset in PRESETS))
           throw new TarsError(`--preset 只能是 ${Object.keys(PRESETS).join("、")}`, EXIT.usage);
+        if (opts.clientSecret === true && opts.clientId === undefined)
+          throw new TarsError("--client-secret 要和 --client-id 一起給", EXIT.usage);
         if (opts.trust !== true)
           throw new TarsError(`沒有加上 --trust，沒有新增。加上它表示：${TRUST_TEXT}`);
+        let clientSecret: string | undefined;
+        if (opts.clientSecret === true) {
+          const terminal = ctx.openTerminal();
+          try {
+            clientSecret = (await terminal.askHidden("client secret（輸入不顯示）："))?.trim();
+          } finally {
+            terminal.close();
+          }
+          if (!clientSecret) throw new TarsError("沒有輸入 client secret，沒有新增");
+        }
+        const client =
+          opts.clientId === undefined
+            ? undefined
+            : { clientId: opts.clientId.trim(), ...(clientSecret ? { clientSecret } : {}) };
         const preset = opts.preset as Preset | undefined;
         const url = opts.url ?? PRESETS[preset as Preset].url;
         await withService(ctx, async (service) => {
@@ -219,6 +248,7 @@ Examples:
               ...(opts.url === undefined ? {} : { url: opts.url }),
               ...(preset === undefined ? {} : { preset }),
               ...(opts.description === undefined ? {} : { description: opts.description }),
+              ...(client === undefined ? {} : { client }),
               via: { kind: "loopback", redirectUrl },
             }),
           );

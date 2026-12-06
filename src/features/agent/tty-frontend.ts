@@ -80,6 +80,7 @@ const MCP_REASON_TEXT = {
   destructive: "工具標示會刪改資料",
   not_read_only: "工具沒有標示唯讀",
   changed: "工具定義和連線時釘選的不同",
+  owner_asks: "你設定這個工具一律詢問",
 } as const;
 
 /** The card the owner approves from: everything the hash covers, in words. */

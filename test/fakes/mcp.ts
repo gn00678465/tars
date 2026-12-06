@@ -31,6 +31,10 @@ export interface FakeMcp {
   revokeRefresh(): void;
   registrations(): number;
   registeredRedirects(): string[][];
+  /** A client the owner registered by hand, as a provider without DCR has one. */
+  preRegister(id: string, redirects: string[], secret?: string): void;
+  /** The client each /token request authenticated as: client_id and the secret, by body or Basic. */
+  tokenClients(): { id: string; secret?: string }[];
   /** Requests of a JSON-RPC method received, including the ones refused with 401 or 404. */
   requests(method: string): number;
   expireSession(method: string): void;
@@ -66,6 +70,8 @@ export async function startFakeMcp(
   const validRefresh = new Set<string>();
   const issuedAccess: string[] = [];
   const clients = new Map<string, string[]>();
+  const secrets = new Map<string, string>();
+  const tokenClients: { id: string; secret?: string }[] = [];
   const registered: string[][] = [];
   const codes = new Map<string, { challenge: string; redirect: string; client: string }>();
   const requestCounts = new Map<string, number>();
@@ -161,7 +167,11 @@ export async function startFakeMcp(
         response_types_supported: ["code"],
         grant_types_supported: ["authorization_code", "refresh_token"],
         code_challenge_methods_supported: ["S256"],
-        token_endpoint_auth_methods_supported: ["none"],
+        token_endpoint_auth_methods_supported: [
+          "none",
+          "client_secret_post",
+          "client_secret_basic",
+        ],
         authorization_response_iss_parameter_supported: true,
       });
     if (url.pathname === "/register") {
@@ -188,6 +198,21 @@ export async function startFakeMcp(
     }
     if (url.pathname === "/token") {
       const p = new URLSearchParams(text);
+      const basic = /^Basic (.+)$/.exec(req.headers.authorization ?? "")?.[1];
+      const [basicId, basicSecret] =
+        basic === undefined
+          ? []
+          : Buffer.from(basic, "base64").toString().split(":").map(decodeURIComponent);
+      const who = {
+        id: basicId ?? p.get("client_id") ?? "",
+        ...((basicSecret ?? p.get("client_secret")) == null
+          ? {}
+          : { secret: (basicSecret ?? p.get("client_secret")) as string }),
+      };
+      tokenClients.push(who);
+      const want = secrets.get(who.id);
+      if (want !== undefined && who.secret !== want)
+        return json(res, 401, { error: "invalid_client" });
       const grant = () => {
         const access = token("access");
         const refresh = token("refresh");
@@ -320,6 +345,11 @@ export async function startFakeMcp(
     revokeRefresh: () => validRefresh.clear(),
     registrations: () => registered.length,
     registeredRedirects: () => registered.map((r) => [...r]),
+    preRegister: (id, redirects, secret) => {
+      clients.set(id, redirects);
+      if (secret !== undefined) secrets.set(id, secret);
+    },
+    tokenClients: () => tokenClients.map((c) => ({ ...c })),
     requests: (m) => requestCounts.get(m) ?? 0,
     expireSession: (m) => void expireNext.add(m),
     hold: (key) => {

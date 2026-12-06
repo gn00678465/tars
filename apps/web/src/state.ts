@@ -464,6 +464,7 @@ function message(s: State, m: ServerMessage, at: number): State {
     case "plugin.list.result":
     case "mcp.list.result":
     case "mcp.result":
+    case "mcp.tools.result":
       return s;
     case "voice.result":
       return m.re === undefined ? s : { ...s, voice: { re: m.re, result: m.p } };

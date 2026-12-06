@@ -417,6 +417,8 @@ export class Dispatch {
       case "mcp.refresh":
       case "mcp.unlink":
       case "mcp.remove":
+      case "mcp.tools":
+      case "mcp.tool.policy":
         return this.plugin(conn, m);
     }
   }

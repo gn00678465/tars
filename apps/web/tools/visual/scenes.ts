@@ -10,6 +10,7 @@ import type {
   WireConv,
   WireItem,
   WireMcpServer,
+  WireMcpTool,
   WireModel,
   WirePlugin,
   WireQuestion,
@@ -70,7 +71,8 @@ export interface Scene {
   readonly answers: Readonly<
     Record<
       string,
-      readonly Push[] | ((m: { conv?: string; p: { path?: string; before?: number } }) => Push[])
+      | readonly Push[]
+      | ((m: { conv?: string; p: { path?: string; before?: number; server?: string } }) => Push[])
     >
   >;
   readonly steps?: readonly Step[];
@@ -894,14 +896,31 @@ const EXPIRED: WireMcpServer = {
 const CALENDAR = server("family-calendar", CAL_URL, 6, 5, "4c91e80b");
 const NOTES = server("notes-archive", NOTES_URL, 4, 3, "9a18f210");
 const PHOTOS = server("photo-index", "https://photos.example.com/mcp", 11, 8, "7d02c41e");
+/** family-calendar's pinned tools: five read-only, one write. */
+const CALENDAR_TOOLS: WireMcpTool[] = [
+  ["list_calendars", "列出家庭成員共用的行事曆。", true],
+  ["list_events", "列出指定期間的行程，可依行事曆篩選。", true],
+  ["get_event", "讀取一筆行程的完整內容與參與者。", true],
+  ["find_free_time", "找出多位成員都有空的時段。", true],
+  ["search_events", "依關鍵字搜尋行程標題與地點。", true],
+  ["create_event", "在指定的行事曆新增一筆行程，並通知參與者。", false],
+].map(([name, description, readOnly]) => ({
+  name: name as string,
+  description: description as string,
+  readOnly: readOnly as boolean,
+  destructive: false,
+  policy: readOnly === true ? "default" : "ask",
+}));
+// tars's only built-in plugin, as src/features/plugin/registry.ts lists it.
 const PLUGINS: WirePlugin[] = [
   {
-    id: "web-reader",
-    name: "網頁讀取",
-    package: "@tars/plugin-web-reader",
-    version: "0.1.0",
-    description: "用無頭瀏覽器讀取網頁內容，轉成純文字。",
-    tools: ["web_read"],
+    id: "mcp",
+    name: "MCP",
+    package: "@earendil-works/pi-mcp",
+    version: "1.7.0",
+    description:
+      "連接 Remote MCP server（Streamable HTTP，OAuth 2.1 授權），提供 mcp_list、mcp_describe、mcp_call 三個工具。",
+    tools: ["mcp_list", "mcp_describe", "mcp_call"],
   },
 ];
 
@@ -976,6 +995,16 @@ const answers = (o: {
     "pending.check": [{ kind: "ack", p: {} }],
     "plugin.list": [{ kind: "plugin.list.result", p: { plugins: PLUGINS } }],
     "mcp.list": [{ kind: "mcp.list.result", p: { servers } }],
+    "mcp.tools": (m) => [
+      {
+        kind: "mcp.tools.result",
+        p: {
+          server: m.p.server ?? "",
+          tools: m.p.server === CALENDAR.name ? CALENDAR_TOOLS : [],
+          ownClient: false,
+        },
+      },
+    ],
     "wiki.status": [{ kind: "wiki.status.result", p: WIKI }],
     "wiki.list": [{ kind: "wiki.list.result", p: LIST }],
     "wiki.page": [{ kind: "wiki.page.result", p: PAGE }],

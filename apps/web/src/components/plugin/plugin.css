@@ -395,6 +395,256 @@
   color: var(--ok);
 }
 
+/* A server's row opens its page: the name is the link and its ::after covers the row. */
+.mcp-row.link {
+  position: relative;
+}
+
+.mcp-row.link:hover {
+  background: var(--raised-2);
+}
+
+.mcp-chev {
+  display: grid;
+  margin-inline-start: -4px;
+  color: var(--fg-3);
+  pointer-events: none;
+}
+
+.mcp-open {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  text-align: start;
+  cursor: pointer;
+}
+
+.mcp-open::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+}
+
+.mcp-row.link :is(.mcp-row-acts, .mcp-row-text .mcp-tag) {
+  position: relative;
+  z-index: 1;
+}
+
+.mcp-row.link:has(.mcp-open:focus-visible) {
+  box-shadow: inset 0 0 0 2px var(--fg);
+}
+
+.mcp-open:focus-visible {
+  box-shadow: none !important;
+}
+
+/* A server's page: its tools by group, each with the owner's setting. */
+.mcp-phone-acts {
+  display: flex;
+  gap: 8px;
+}
+
+.mcp-groups {
+  overflow: hidden;
+}
+
+.mcp-group + .mcp-group {
+  border-top: 1px solid var(--line);
+}
+
+.mcp-group-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 12px 10px 8px;
+  background: var(--raised-2);
+}
+
+.mcp-group-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 36px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: var(--r);
+  background: none;
+  color: var(--fg);
+  font: 500 13px var(--mono);
+  cursor: pointer;
+}
+
+.mcp-group-toggle .mcp-glyph {
+  color: var(--fg-3);
+  transform: rotate(90deg);
+  transition: transform var(--t-fast) var(--ease-out);
+}
+
+.mcp-group-toggle[aria-expanded="false"] .mcp-glyph {
+  transform: none;
+}
+
+.mcp-count {
+  min-width: 20px;
+  padding: 0 6px;
+  border-radius: 999px;
+  background: var(--raised);
+  font-size: 11.5px;
+  color: var(--fg-3);
+  text-align: center;
+}
+
+.mcp-tools {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.mcp-tool {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 12px 12px 12px 16px;
+  border-top: 1px solid var(--line);
+}
+
+.mcp-tool-text {
+  margin: 2px 0 0;
+  font-size: 12.5px;
+  line-height: 1.5;
+  color: var(--fg-3);
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+/* A native select dressed as a pill, with a chevron of its own. */
+.mcp-select {
+  position: relative;
+  flex: none;
+  display: inline-flex;
+}
+
+.mcp-select select {
+  height: 34px;
+  min-width: 128px;
+  padding: 0 30px 0 14px;
+  appearance: none;
+  border: 1px solid var(--line-strong);
+  border-radius: 999px;
+  background: var(--raised);
+  color: var(--fg);
+  font: 500 12.5px var(--mono);
+  cursor: pointer;
+}
+
+.mcp-select::after {
+  content: "";
+  position: absolute;
+  top: 50%;
+  right: 13px;
+  width: 6px;
+  height: 6px;
+  margin-top: -5px;
+  border-right: 1.5px solid var(--fg-2);
+  border-bottom: 1.5px solid var(--fg-2);
+  transform: rotate(45deg);
+  pointer-events: none;
+}
+
+.mcp-select select:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+
+.mcp-select select:focus-visible {
+  outline: none;
+  box-shadow:
+    0 0 0 2px var(--bg),
+    0 0 0 4px var(--fg);
+}
+
+.mcp-page.phone .mcp-select select {
+  height: 40px;
+  min-width: 0;
+}
+
+.mcp-page.phone .mcp-tool {
+  flex-wrap: wrap;
+}
+
+.mcp-page.phone .mcp-tool .mcp-select {
+  margin-inline-start: auto;
+}
+
+/* What tars knows of the server: label and value on one line. */
+.mcp-info {
+  margin: 0;
+  display: flex;
+  flex-direction: column;
+  border: 1px solid var(--line);
+  border-radius: var(--r);
+  background: var(--raised);
+}
+
+.mcp-info > div {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 16px;
+  min-height: 44px;
+  padding: 11px 16px;
+  font-size: 13px;
+}
+
+.mcp-info > div + div {
+  border-top: 1px solid var(--line);
+}
+
+.mcp-info dt {
+  flex: none;
+  color: var(--fg-2);
+}
+
+.mcp-info dd {
+  margin: 0;
+  min-width: 0;
+  color: var(--fg);
+  text-align: end;
+  overflow-wrap: anywhere;
+}
+
+.mcp-info dd.error {
+  color: var(--warn);
+}
+
+.mcp-info .mcp-url {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.mcp-info .mcp-url .mcp-icon-btn {
+  width: 32px;
+  height: 32px;
+  margin-block: -8px;
+}
+
+.mcp-page.phone .mcp-info > div {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 2px;
+}
+
+.mcp-page.phone .mcp-info dd,
+.mcp-page.phone .mcp-info .mcp-url {
+  text-align: start;
+  justify-content: space-between;
+}
+
 /* The ⋯ menu: a popover drawn as the prototype's .mcp-pop. */
 .mcp-menu {
   width: auto;
@@ -561,6 +811,65 @@
   color: var(--fg-2);
   white-space: nowrap;
   overflow: hidden;
+}
+
+.mcp-more summary {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 0;
+  font-size: 12.5px;
+  color: var(--fg-2);
+  cursor: pointer;
+  list-style: none;
+}
+
+.mcp-more summary::-webkit-details-marker {
+  display: none;
+}
+
+.mcp-more summary::before {
+  content: "";
+  width: 6px;
+  height: 6px;
+  border-right: 1.5px solid currentColor;
+  border-bottom: 1.5px solid currentColor;
+  transform: rotate(-45deg);
+  transition: transform var(--t-fast) var(--ease-out);
+}
+
+.mcp-more[open] summary::before {
+  transform: rotate(45deg);
+}
+
+.mcp-more summary:focus-visible {
+  outline: none;
+  border-radius: var(--r-xs);
+  box-shadow: var(--ring);
+}
+
+.mcp-client {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  margin-top: 8px;
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-sm);
+  background: var(--side);
+}
+
+.mcp-redirect {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 12px;
+}
+
+.mcp-redirect code {
+  padding: 6px 8px;
+  overflow-wrap: anywhere;
+  color: var(--fg-2);
 }
 
 .mcp-risk {

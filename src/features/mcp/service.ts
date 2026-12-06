@@ -33,7 +33,7 @@ import { mcpReasons } from "./policy.ts";
 import { createSerial } from "./serial.ts";
 import * as store from "./store.ts";
 import type { McpServerRow } from "./store.ts";
-import { McpStaleError, storeFor, type McpTokens } from "./tokens.ts";
+import { McpStaleError, storeFor, type McpOwnClient, type McpTokens } from "./tokens.ts";
 import {
   e2eMcpOrigin,
   loopbackRedirectUrl,
@@ -118,6 +118,8 @@ export interface McpHost {
   /** Every server by name, needs_auth ones too, for mcp_list. */
   rows(): McpServerRow[];
   row(name: string): McpServerRow | undefined;
+  /** The owner's setting for one tool of the server with this id; undefined is default. */
+  policy(serverId: string, tool: string): store.ToolPolicy | undefined;
   /** Finds the server by name and reads tools/list; returns the binding it read them under. */
   tools(
     name: string,
@@ -138,13 +140,38 @@ export interface McpHost {
   send(p: McpPrepared, args: Record<string, unknown>, signal: AbortSignal): Promise<CallToolResult>;
 }
 
+/** A pinned tool with the owner's setting, as the server's page lists it. */
+export interface McpToolView {
+  name: string;
+  title?: string;
+  description: string;
+  readOnly: boolean;
+  destructive: boolean;
+  policy: store.ToolPolicy | "default";
+}
+
 export interface McpService {
   list(): McpServerView[];
+  /** One server's pinned tools; ownClient: a client the owner registered is in the keyring. */
+  toolsOf(
+    server: string,
+  ): Promise<
+    | { kind: "ok"; server: string; tools: McpToolView[]; ownClient: boolean }
+    | Extract<McpOutcome, { kind: "failed" }>
+  >;
+  /** Sets tools of the pin to one policy; allow is refused for a destructive one. */
+  setToolPolicy(
+    server: string,
+    tools: readonly string[],
+    policy: McpToolView["policy"],
+  ): McpOutcome;
   add(a: {
     name: string;
     url?: string;
     preset?: Preset;
     description?: string;
+    /** A client the owner registered with the provider; without it, DCR. */
+    client?: McpOwnClient;
     via: SignInVia;
   }): Promise<McpOutcome>;
   signInStart(server: string, via: SignInVia): Promise<McpOutcome>;
@@ -158,9 +185,9 @@ export interface McpService {
   reconnect(server: string): Promise<McpOutcome>;
   /** The owner accepts the server's current definitions: the pin is overwritten. */
   refreshDefinitions(server: string): Promise<McpOutcome>;
-  /** Deletes the tokens and closes the connection; needs_auth, the pin kept. */
+  /** Deletes the tokens and closes the connection; needs_auth, the pin and the owner's client kept. */
   unlink(server: string): Promise<McpOutcome>;
-  /** Deletes the tokens, closes the connection and deletes the row. */
+  /** Deletes the tokens and the owner's client, closes the connection and deletes the row. */
   remove(server: string): Promise<McpOutcome>;
   readonly host: McpHost;
   close(): Promise<void>;
@@ -225,6 +252,37 @@ const toolCounts = (row: McpServerRow) => {
   };
 };
 
+/**
+ * The pin's tools with the owner's settings. A destructive tool's stored allow, from before the
+ * pin called it so, reads as default: the gate gives it none either.
+ */
+function toolViews(row: McpServerRow, policies?: Map<string, store.ToolPolicy>): McpToolView[] {
+  if (row.pinned_tools_json === null || row.pinned_tools_sha256 === null) return [];
+  const sha = row.pinned_tools_sha256;
+  // A name past the wire's limit cannot be set from the page; it stays default.
+  const tools = (JSON.parse(row.pinned_tools_json) as Tool[]).filter(
+    (t) => t.name.length <= TOOL_NAME_CHARS,
+  );
+  return tools.slice(0, TOOLS).map((t) => {
+    const destructive = t.annotations?.destructiveHint === true;
+    const stored = policies?.get(t.name);
+    const title = t.title ?? t.annotations?.title;
+    return {
+      name: t.name,
+      ...(title === undefined ? {} : { title: store.clip(title, TOOL_NAME_CHARS) }),
+      description: store.clip(t.description ?? "", TOOL_TEXT_CHARS),
+      readOnly: mcpReasons(t, sha, sha).length === 0,
+      destructive,
+      policy: stored === undefined || (destructive && stored === "allow") ? "default" : stored,
+    };
+  });
+}
+
+/** mcp.tools.result's limits (protocol MCP_TOOLS, MCP_TOOL_NAME_CHARS, MCP_TOOL_TEXT_CHARS). */
+const TOOLS = 256;
+const TOOL_NAME_CHARS = 128;
+const TOOL_TEXT_CHARS = 1000;
+
 export function createMcpService(deps: McpServiceDeps): McpService {
   const { db, tokens, now } = deps;
   const serial = createSerial();
@@ -237,6 +295,7 @@ export function createMcpService(deps: McpServiceDeps): McpService {
   const changed = () => deps.onChange?.();
   const keyStore = (id: string, authEpoch: number) =>
     storeFor({ db, tokens, serial }, id, authEpoch);
+  const ownClient = (id: string) => () => tokens.loadClient(id);
   const open = (r: { id: string; generation: number; auth_epoch: number; url: string }) =>
     openConnection({
       serverId: r.id,
@@ -245,6 +304,7 @@ export function createMcpService(deps: McpServiceDeps): McpService {
       url: r.url,
       store: keyStore(r.id, r.auth_epoch),
       fetch,
+      client: ownClient(r.id),
     });
   const pool = new McpConnections(open);
 
@@ -326,6 +386,7 @@ export function createMcpService(deps: McpServiceDeps): McpService {
         serverUrl: row.url,
         store: attemptStore,
         fetch: timed(fetch),
+        client: ownClient(row.id),
         redirectUrl,
       });
     } catch (err) {
@@ -366,6 +427,7 @@ export function createMcpService(deps: McpServiceDeps): McpService {
         .toSorted(byName),
     rows: () => store.all(db).toSorted(byName),
     row: (name) => store.byName(db, name),
+    policy: (serverId, tool) => store.toolPolicy(db, serverId, tool),
     tools: async (name, signal) => {
       const row = store.byName(db, name);
       if (row === undefined)
@@ -449,6 +511,39 @@ export function createMcpService(deps: McpServiceDeps): McpService {
   return {
     host,
     list: () => store.all(db).map(view),
+    toolsOf: async (name) => {
+      const row = store.byName(db, name);
+      if (row === undefined) return notFound(name) as Extract<McpOutcome, { kind: "failed" }>;
+      let ownClient: boolean;
+      try {
+        ownClient = (await tokens.loadClient(row.id)) !== undefined;
+      } catch (err) {
+        return failed(
+          "keyring",
+          `無法讀取 keyring 項目 mcp-client:${row.id}：${errorText(err)}`,
+          row.name,
+        ) as Extract<McpOutcome, { kind: "failed" }>;
+      }
+      return {
+        kind: "ok",
+        server: row.name,
+        tools: toolViews(row, store.toolPolicies(db, row.id)),
+        ownClient,
+      };
+    },
+    setToolPolicy: (name, names, policy) => {
+      const row = store.byName(db, name);
+      if (row === undefined) return notFound(name);
+      const pinned = new Map(toolViews(row).map((t) => [t.name, t]));
+      const missing = names.find((t) => !pinned.has(t));
+      if (missing !== undefined)
+        return failed("invalid", `${row.name} 釘選的定義裡沒有 ${missing}`, row.name);
+      const destructive = names.find((t) => pinned.get(t)?.destructive === true);
+      if (policy === "allow" && destructive !== undefined)
+        return failed("invalid", `${destructive} 標示會刪改資料，只能一律詢問`, row.name);
+      store.setToolPolicies(db, { id: row.id, tools: names, policy, now: now() });
+      return { kind: "ok", server: row.name };
+    },
 
     add: async (a) => {
       if (!store.NAME.test(a.name))
@@ -457,6 +552,18 @@ export function createMcpService(deps: McpServiceDeps): McpService {
         return failed("invalid", "網址與預設的 server 要恰好給一個", a.name);
       if ((a.description?.length ?? 0) > store.DESCRIPTION_CHARS)
         return failed("invalid", `說明最多 ${store.DESCRIPTION_CHARS} 個字元`, a.name);
+      if (
+        a.client !== undefined &&
+        (a.client.clientId === "" ||
+          a.client.clientId.length > store.CLIENT_ID_CHARS ||
+          a.client.clientSecret === "" ||
+          (a.client.clientSecret?.length ?? 0) > store.CLIENT_SECRET_CHARS)
+      )
+        return failed(
+          "invalid",
+          `Client ID 與 client secret 各要 1 到 ${store.CLIENT_ID_CHARS} 個字元`,
+          a.name,
+        );
       let url: string;
       if (a.preset !== undefined) url = PRESETS[a.preset].url;
       else {
@@ -472,14 +579,19 @@ export function createMcpService(deps: McpServiceDeps): McpService {
         return failed("limit", `MCP server 最多 ${store.MAX_SERVERS} 個`, a.name);
       const description =
         a.description ?? (a.preset === undefined ? "" : PRESETS[a.preset].description);
-      store.insert(db, {
-        id: Bun.randomUUIDv7(),
-        name: a.name,
-        url,
-        description,
-        preset: a.preset,
-        now: now(),
-      });
+      const id = Bun.randomUUIDv7();
+      // The client goes first: a row whose sign-in would fall back to DCR is never listed.
+      if (a.client !== undefined)
+        try {
+          await tokens.putClient(id, a.client);
+        } catch (err) {
+          return failed(
+            "keyring",
+            `無法寫入 keyring 項目 mcp-client:${id}：${errorText(err)}`,
+            a.name,
+          );
+        }
+      store.insert(db, { id, name: a.name, url, description, preset: a.preset, now: now() });
       changed();
       return signInStart(a.name, a.via);
     },
@@ -518,6 +630,7 @@ export function createMcpService(deps: McpServiceDeps): McpService {
           serverUrl: row.url,
           store: a.store,
           fetch: timed(fetch),
+          client: ownClient(row.id),
           authorization: a.authorization,
           response: {
             code: r.code,
@@ -534,6 +647,7 @@ export function createMcpService(deps: McpServiceDeps): McpService {
               url: row.url,
               store: a.store,
               fetch,
+              client: ownClient(row.id),
             }),
           new AbortController().signal,
         );
@@ -669,13 +783,18 @@ export function createMcpService(deps: McpServiceDeps): McpService {
         db.transaction(() => store.unlinkRow(db, row0.id, now()))();
         pool.close(row0.id);
         attempts.removeFor(row0.id);
-        try {
-          await tokens.forget(row0.id);
-        } catch (err) {
-          const message = `無法刪除 keyring 項目 mcp:${row0.id}：${errorText(err)}`;
-          store.setError(db, row0.id, message, now());
-          return failed("keyring", message, row0.name);
-        }
+        const items = [
+          ["mcp", (id: string) => tokens.forget(id)],
+          ["mcp-client", (id: string) => tokens.forgetClient(id)],
+        ] as const;
+        for (const [item, forget] of items)
+          try {
+            await forget(row0.id);
+          } catch (err) {
+            const message = `無法刪除 keyring 項目 ${item}:${row0.id}：${errorText(err)}`;
+            store.setError(db, row0.id, message, now());
+            return failed("keyring", message, row0.name);
+          }
         store.deleteRow(db, row0.id);
         return { kind: "ok", server: row0.name };
       });

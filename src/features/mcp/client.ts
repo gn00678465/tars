@@ -8,6 +8,7 @@ import {
 import type { McpOAuthStateStore } from "@earendil-works/pi-mcp/oauth";
 import { TARS_VERSION } from "../serve/command.ts";
 import { authProvider, timed, type McpAuthProvider } from "./oauth.ts";
+import type { McpOwnClient } from "./tokens.ts";
 
 export const LIST_TIMEOUT_MS = 30_000;
 export const CALL_TIMEOUT_MS = 120_000;
@@ -74,8 +75,14 @@ export function openConnection(o: {
   url: string;
   store: McpOAuthStateStore;
   fetch: McpFetch;
+  client: () => Promise<McpOwnClient | undefined>;
 }): Connection {
-  const auth = authProvider({ serverUrl: o.url, store: o.store, fetch: timed(o.fetch) });
+  const auth = authProvider({
+    serverUrl: o.url,
+    store: o.store,
+    fetch: timed(o.fetch),
+    client: o.client,
+  });
   const transport = new StreamableHttpTransport({
     url: o.url,
     fetch: callOnce(o.fetch),

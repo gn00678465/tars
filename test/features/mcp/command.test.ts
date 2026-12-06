@@ -84,6 +84,18 @@ describe("T83 tars mcp", () => {
       "--trust",
     ]);
     expect(both.code).toBe(2);
+    const secretAlone = await w.tars([
+      "mcp",
+      "add",
+      "x",
+      "--url",
+      w.fake.url,
+      "--client-secret",
+      "--trust",
+    ]);
+    expect(secretAlone.code).toBe(2);
+    expect(secretAlone.err).toContain("--client-secret 要和 --client-id 一起給");
+    expect(await w.list()).toEqual({ servers: [] });
   });
 
   test("(c) the browser comes back to loopback: exit 0, active, the token in the keyring only", async () => {

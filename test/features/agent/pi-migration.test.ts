@@ -156,7 +156,7 @@ describe("T29 migration v10 and the Q3 wipe", () => {
       n: 1,
     });
     expect(again.query("SELECT value FROM meta WHERE key = 'schema_version'").get()).toEqual({
-      value: "13",
+      value: "14",
     });
     expect(backups(paths)).toHaveLength(1);
     expect(notices).toHaveLength(1);
@@ -183,7 +183,7 @@ describe("T29b the wipe committed, its cleanup not", () => {
     const { paths, before } = await killedAfterCommit();
     const ro = new Database(paths.agentDb, { readonly: true });
     expect(ro.query("SELECT value FROM meta WHERE key = 'schema_version'").get()).toEqual({
-      value: "13",
+      value: "14",
     });
     expect(ro.query("SELECT value FROM meta WHERE key = 'vacuum_pending'").get()).toEqual({
       value: "10",

@@ -75,7 +75,10 @@ async function page(o: { plugins?: boolean; callback?: McpCallback } = {}) {
     act(async () => h.last().receive(server("mcp.list.result", { servers })));
   /** Lets the lazy chunk arrive and React draw it. */
   const settle = async () => {
-    await act(async () => void (await import("./components/plugin/PluginPage.tsx")));
+    await act(async () => {
+      await import("./components/plugin/PluginPage.tsx");
+      await import("./components/plugin/PluginsPage.tsx");
+    });
     await act(async () => new Promise((res) => setTimeout(res, 0)));
   };
   if (o.plugins !== false) await answer("plugin.list.result", { plugins: PLUGINS }, "plugin.list");
@@ -140,15 +143,41 @@ test("T134 (a) the sidebar's MCP 設定 opens the page", async () => {
   expect(entry().getAttribute("aria-current")).toBeNull();
 });
 
-test("T87(b), (c) the built-in plugin and the two groups, each with its own actions", async () => {
+test("the sidebar's Plugin opens the built-in plugins, apart from the MCP page", async () => {
+  const p = await page();
+  const entry = () =>
+    [...all().querySelectorAll("nav button")].find(
+      (b) => b.querySelector("span")?.textContent === "Plugin",
+    ) as HTMLButtonElement;
+  expect(entry().closest('nav[aria-label="主要導覽"]')).not.toBeNull();
+  expect(entry().textContent).toBe("Plugin1");
+  await act(async () => entry().click());
+  await p.settle();
+  expect(p.asked("mcp.list")).toBeUndefined();
+  const main = all().querySelector("main.mcp-page") as HTMLElement;
+  expect(document.getElementById(main.getAttribute("aria-labelledby") ?? "")?.textContent).toBe(
+    "Plugin",
+  );
+  expect(entry().getAttribute("aria-current")).toBe("page");
+  expect(names(section("內建 Plugin"))).toEqual(["MCP"]);
+  expect(section("內建 Plugin")?.textContent).toContain("@earendil-works/pi-mcp@1.7.0");
+  expect(all().querySelector('textarea[aria-label="訊息"]')).toBeNull();
+  // MCP 設定 takes its place; 新對話 goes back to the conversations.
+  await act(async () => (byText("MCP 設定") as HTMLButtonElement).click());
+  await p.settle();
+  expect(p.asked("mcp.list")).toBeDefined();
+  expect(section("內建 Plugin")).toBeUndefined();
+  expect(entry().getAttribute("aria-current")).toBeNull();
+  await act(async () => (byText("新對話") as HTMLButtonElement).click());
+  expect(all().querySelector("main.mcp-page")).toBeNull();
+});
+
+test("T87(b), (c) the two groups, each with its own actions", async () => {
   const p = await opened();
   expect([...all().querySelectorAll("section h2")].map((h) => h.textContent)).toEqual([
     "需處理",
     "已啟用",
-    "內建 Plugin",
   ]);
-  expect(section("內建 Plugin")?.textContent).toContain("@earendil-works/pi-mcp@1.7.0");
-  expect(section("內建 Plugin")?.textContent).toContain("已啟用");
   expect(names(section("需處理"))).toEqual(["fresh", "old"]);
   expect(names(section("已啟用"))).toEqual(["broken", "search"]);
   expect(section("需處理")?.textContent).toContain("尚未授權");
@@ -157,7 +186,7 @@ test("T87(b), (c) the built-in plugin and the two groups, each with its own acti
   expect(section("已啟用")?.textContent).toContain(`2 項工具（唯讀 1）· sha256: ${"1".repeat(8)}`);
 
   // needs_auth: 重新連線 signs in again; the menu has 刪除 only.
-  const reconnect = section("需處理")?.querySelector("button") as HTMLButtonElement;
+  const reconnect = section("需處理")?.querySelector(".mcp-btn.reconnect") as HTMLButtonElement;
   expect(reconnect.textContent).toBe("重新連線");
   await act(async () => reconnect.click());
   expect(p.asked("mcp.signin.start")?.p).toEqual({ server: "fresh" });
@@ -272,7 +301,6 @@ test("T87(g) a pushed mcp.list.result replaces the list", async () => {
   await p.push([row({ name: "only" })]);
   expect(section("需處理")).toBeUndefined();
   expect(names(section("已啟用"))).toEqual(["only"]);
-  expect(names(section("內建 Plugin"))).toEqual(["MCP"]);
 });
 
 test("T88 the callback's response goes after hello, once; nothing of it is stored", async () => {

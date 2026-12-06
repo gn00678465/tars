@@ -1,4 +1,4 @@
-import type { ServerMessage, WireMcpServer, WirePlugin } from "@tars/protocol";
+import type { ServerMessage, WireMcpServer, WireMcpTool, WirePlugin } from "@tars/protocol";
 
 /** What a request asked: the list, or one of the operations on the Plugin page. */
 export type PluginAsked =
@@ -10,7 +10,9 @@ export type PluginAsked =
   | "reconnect"
   | "refresh"
   | "unlink"
-  | "remove";
+  | "remove"
+  | "tools"
+  | "policy";
 
 /** The authorization response the callback page read, kept in memory only until it is sent. */
 export interface McpCallback {
@@ -20,15 +22,23 @@ export interface McpCallback {
   readonly error?: string;
 }
 
+/** The two pages beside the sidebar: the MCP servers, and the built-in plugins. */
+export type PluginPageName = "mcp" | "plugins";
+
 /**
- * The Plugin page on this page (M4 D10). It is offered only after the local end answered
- * plugin.list: an older one answers bad_message, and then nothing of it shows.
+ * The MCP and Plugin pages on this page (M4 D10). They are offered only after the local end
+ * answered plugin.list: an older one answers bad_message, and then nothing of them shows.
  */
 export interface PluginState {
   readonly available: boolean;
   readonly plugins: readonly WirePlugin[];
   readonly servers: readonly WireMcpServer[];
-  readonly open: boolean;
+  /** The page shown in the main area, or undefined while neither is. */
+  readonly page: PluginPageName | undefined;
+  /** On the MCP page: the server whose own page is open, by name. */
+  readonly server: string | undefined;
+  /** That server's pinned tools, once mcp.tools.result came for it. */
+  readonly tools: ServerTools | undefined;
   /**
    * One line at the page's top: a sign-in's result, a reconnect that found new definitions, a
    * failure in the local end's words. The page words the rest, out of the first load.
@@ -44,6 +54,12 @@ export interface PluginState {
   readonly pending: Readonly<Record<string, PluginAsked>>;
 }
 
+export interface ServerTools {
+  readonly server: string;
+  readonly tools: readonly WireMcpTool[];
+  readonly ownClient: boolean;
+}
+
 export type PluginNotice =
   | { readonly kind: "connected" | "changed"; readonly server: string }
   | { readonly kind: "not_https" }
@@ -53,7 +69,9 @@ export const pluginInitial: PluginState = {
   available: false,
   plugins: [],
   servers: [],
-  open: false,
+  page: undefined,
+  server: undefined,
+  tools: undefined,
   notice: undefined,
   addError: undefined,
   redirect: undefined,
@@ -65,7 +83,9 @@ export type PluginEvent =
   | { readonly type: "asked"; readonly id: string; readonly what: PluginAsked }
   /** No answer will come: the connection dropped, or a request waited too long. */
   | { readonly type: "forget"; readonly id?: string }
-  | { readonly type: "open"; readonly open: boolean }
+  | { readonly type: "open"; readonly page: PluginPageName | undefined }
+  /** One server's page on the MCP page, or back to the list. */
+  | { readonly type: "server"; readonly server: string | undefined }
   /** Gone to the authorization server, or not: it was not https. */
   | { readonly type: "redirected"; readonly refused?: true }
   | { readonly type: "callback"; readonly callback: McpCallback };
@@ -87,13 +107,23 @@ export function pluginReduce(s: PluginState, e: PluginEvent): PluginState {
     case "forget":
       return { ...s, pending: e.id === undefined ? {} : without(s.pending, e.id) };
     case "open":
-      return e.open
-        ? { ...s, open: true }
-        : { ...s, open: false, notice: undefined, addError: undefined };
+      // Leaving the MCP page drops its notice, the add dialog's error and the server it showed.
+      return e.page === "mcp"
+        ? { ...s, page: e.page, server: undefined, tools: undefined }
+        : {
+            ...s,
+            page: e.page,
+            server: undefined,
+            tools: undefined,
+            notice: undefined,
+            addError: undefined,
+          };
+    case "server":
+      return { ...s, server: e.server, tools: undefined, notice: undefined };
     case "redirected":
       return { ...s, redirect: undefined, ...(e.refused ? { notice: { kind: "not_https" } } : {}) };
     case "callback":
-      return { ...s, open: true, callback: e.callback };
+      return { ...s, page: "mcp", callback: e.callback };
   }
 }
 
@@ -104,7 +134,13 @@ export function pluginReduce(s: PluginState, e: PluginEvent): PluginState {
 export function pluginMessage(s: PluginState, m: ServerMessage): PluginState | undefined {
   if (m.kind === "mcp.list.result") {
     const base = m.re === undefined ? s : { ...s, pending: without(s.pending, m.re) };
-    return { ...base, servers: m.p.servers };
+    // The server whose page is open is gone, or renamed: back to the list.
+    const kept = m.p.servers.some((x) => x.name === s.server);
+    return {
+      ...base,
+      servers: m.p.servers,
+      ...(kept ? {} : { server: undefined, tools: undefined }),
+    };
   }
   const asked = m.re === undefined ? undefined : s.pending[m.re];
   if (asked === undefined) return undefined;
@@ -112,9 +148,26 @@ export function pluginMessage(s: PluginState, m: ServerMessage): PluginState | u
   switch (m.kind) {
     case "plugin.list.result":
       return { ...base, available: true, plugins: m.p.plugins };
+    case "mcp.tools.result": {
+      // An answer for a server no longer open is late: only its outcome counts.
+      const here = m.p.server === s.server;
+      const o = m.p.outcome;
+      return {
+        ...base,
+        ...(here
+          ? { tools: { server: m.p.server, tools: m.p.tools, ownClient: m.p.ownClient } }
+          : {}),
+        ...(o?.kind === "failed" ? { notice: { kind: "error", text: o.message } } : {}),
+      };
+    }
     case "mcp.result": {
       const o = m.p.outcome;
-      const next = { ...base, servers: m.p.servers };
+      const gone = !m.p.servers.some((x) => x.name === s.server);
+      const next = {
+        ...base,
+        servers: m.p.servers,
+        ...(gone ? { server: undefined, tools: undefined } : {}),
+      };
       if (o.kind === "redirect") return { ...next, redirect: o.authorizationUrl };
       if (o.kind === "failed")
         return asked === "add"
@@ -128,7 +181,7 @@ export function pluginMessage(s: PluginState, m: ServerMessage): PluginState | u
     }
     case "nack":
       // An older local end does not know plugin.*: the Plugin page is not offered, no error.
-      if (asked === "plugins") return { ...base, available: false, open: false };
+      if (asked === "plugins") return { ...base, available: false, page: undefined };
       return base;
     default:
       return undefined;

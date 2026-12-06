@@ -736,6 +736,7 @@ test("upgrade backups still hold the text: listed before and after, never delete
     db.exec("ALTER TABLE tool_calls DROP COLUMN idempotency_key");
     db.exec("ALTER TABLE tool_calls DROP COLUMN action_hash");
     db.exec("ALTER TABLE tool_calls DROP COLUMN key_reuse");
+    db.exec("DROP TABLE mcp_tool_policies");
     db.exec("DROP TABLE mcp_servers");
     db.exec("DROP TABLE questions");
     db.run("UPDATE meta SET value = '6' WHERE key = 'schema_version'");

@@ -20,7 +20,7 @@ import {
   wireStatus,
   wireTurnTime,
 } from "./wire.ts";
-import { mcpListResult, mcpResult, pluginListResult } from "./plugin.ts";
+import { mcpListResult, mcpResult, mcpToolsResult, pluginListResult } from "./plugin.ts";
 import { QUESTION_STATES, wireQuestion } from "./question.ts";
 import { voiceResult } from "./voice.ts";
 import { wikiList, wikiPage, wikiSearch, wikiSource, wikiStatus } from "./wiki.ts";
@@ -182,6 +182,8 @@ export const serverMessage = z.discriminatedUnion("kind", [
   envelope("mcp.list.result", mcpListResult),
   /** An mcp.* operation's outcome and the servers after it, only to the page that sent it. */
   envelope("mcp.result", mcpResult),
+  /** The answer to mcp.tools and mcp.tool.policy, only to the page that sent it. */
+  envelope("mcp.tools.result", mcpToolsResult),
   envelope(
     "relay.status",
     z.strictObject({

@@ -69,6 +69,7 @@ import { pluginReduce, type McpCallback, type PluginEvent } from "./plugin/state
 
 /** The Plugin page and everything on it come only when it is opened (M4 D10). */
 const PluginPage = lazy(() => import("./components/plugin/PluginPage.tsx"));
+const PluginsPage = lazy(() => import("./components/plugin/PluginsPage.tsx"));
 const assignLocation = (url: string) => window.location.assign(url);
 
 /** Within this much of the end counts as at the bottom (rounding, a last line half shown). */
@@ -625,12 +626,17 @@ export function App({
     );
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [reached]);
-  const mcpOn = state.plugin.available && state.plugin.open;
-  const view = mcpOn ? "mcp" : wikiOn ? "wiki" : "chat";
-  /** Back to the conversations: the knowledge base and the MCP page give way. */
+  const pluginPage = state.plugin.available ? state.plugin.page : undefined;
+  const view = pluginPage ?? (wikiOn ? "wiki" : "chat");
+  /** Back to the conversations: the knowledge base and the MCP and Plugin pages give way. */
   const toChat = () => {
     if (wikiOn) toWiki({ type: "view", view: "chat" });
-    if (mcpOn) toPlugin({ type: "open", open: false });
+    if (pluginPage !== undefined) toPlugin({ type: "open", page: undefined });
+  };
+  const toPluginPage = (page: "mcp" | "plugins") => {
+    setDrawer(false);
+    if (wikiOn) toWiki({ type: "view", view: "chat" });
+    toPlugin({ type: "open", page });
   };
   const sub =
     targetRef === undefined
@@ -672,17 +678,17 @@ export function App({
           {...(wiki.available
             ? {
                 onWiki: () => {
-                  if (mcpOn) toPlugin({ type: "open", open: false });
+                  if (pluginPage !== undefined) toPlugin({ type: "open", page: undefined });
                   toWiki({ type: "view", view: "wiki" });
                 },
               }
             : {})}
           {...(state.plugin.available
             ? {
-                onMcp: () => {
-                  setDrawer(false);
-                  if (wikiOn) toWiki({ type: "view", view: "chat" });
-                  toPlugin({ type: "open", open: true });
+                onMcp: () => toPluginPage("mcp"),
+                plugins: {
+                  count: state.plugin.plugins.length,
+                  onOpen: () => toPluginPage("plugins"),
                 },
               }
             : {})}
@@ -716,14 +722,23 @@ export function App({
             takes the focus; hidden, iPhone's VoiceOver would not read it. So the workspace stays
             exposed. */}
         <div className="workspace" ref={workspace} aria-live="off">
-          {mcpOn ? (
+          {pluginPage === "mcp" ? (
             <Suspense fallback={null}>
               <PluginPage
                 plugin={state.plugin}
                 kit={PLUGIN_KIT}
                 phone={phone}
                 ask={askPlugin}
-                onBack={() => toPlugin({ type: "open", open: false })}
+                onBack={() => toPlugin({ type: "open", page: undefined })}
+                onServer={(server) => toPlugin({ type: "server", server })}
+              />
+            </Suspense>
+          ) : pluginPage === "plugins" ? (
+            <Suspense fallback={null}>
+              <PluginsPage
+                plugins={state.plugin.plugins}
+                phone={phone}
+                onBack={() => toPlugin({ type: "open", page: undefined })}
               />
             </Suspense>
           ) : (
@@ -932,7 +947,7 @@ export function App({
                   dock.current = l;
                 }}
               />
-              {mcpOn ? null : (
+              {pluginPage !== undefined ? null : (
                 <>
                   {fork === undefined ? null : (
                     <ForkBanner title={fork.title} onCancel={() => open(fork.conv)} />

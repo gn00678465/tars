@@ -114,6 +114,19 @@ describe("T86 the Plugin page's messages", () => {
     );
   });
 
+  test("mcp.add: the owner's client, an id and an optional secret, each 1 to 512 characters", () => {
+    const add = CLIENT["mcp.add"] as Record<string, unknown>;
+    expect(client("mcp.add", { ...add, clientId: "id" })).toBe("ok");
+    expect(client("mcp.add", { ...add, clientId: "id", clientSecret: "s" })).toBe("ok");
+    expect(client("mcp.add", { ...add, clientSecret: "s" })).toBe("bad_message");
+    expect(client("mcp.add", { ...add, clientId: "" })).toBe("bad_message");
+    expect(client("mcp.add", { ...add, clientId: "x".repeat(513) })).toBe("bad_message");
+    expect(client("mcp.add", { ...add, clientId: "id", clientSecret: "" })).toBe("bad_message");
+    expect(client("mcp.add", { ...add, clientId: "id", clientSecret: "x".repeat(513) })).toBe(
+      "bad_message",
+    );
+  });
+
   test("mcp.signin.start takes no redirectUrl; complete has a code or an error, not both", () => {
     expect(
       client("mcp.signin.start", { server: "search", redirectUrl: "http://127.0.0.1:1/callback" }),

@@ -31,8 +31,9 @@ type McpRisk = Pick<Extract<WireApproval, { action: "mcp_call" }>, "reasons">;
  */
 export function riskOf(a: ScriptRisk | McpRisk): Risk {
   // M4 D10.7: a tool that says it deletes, or whose definition left the pin, is high; one that
-  // only does not say it reads is medium. A free call never gets a card.
-  if ("reasons" in a) return a.reasons.some((r) => r !== "not_read_only") ? "high" : "medium";
+  // only does not say it reads, or that the owner set to always ask, is medium.
+  if ("reasons" in a)
+    return a.reasons.some((r) => r === "destructive" || r === "changed") ? "high" : "medium";
   const open = a.domains.some((d) => !FIXED_HOST.test(d));
   if (a.effects === "external-write" || a.secret !== null || open) return "high";
   if (a.effects === "local-write") return "medium";
@@ -52,6 +53,7 @@ export const MCP_REASONS: Record<McpRisk["reasons"][number], string> = {
   destructive: "工具標示會刪改資料",
   not_read_only: "工具沒有標示唯讀",
   changed: "工具定義和連線時釘選的不同",
+  owner_asks: "你設定這個工具一律詢問",
 };
 
 // Everything that prints as nothing or as something else: control and format characters

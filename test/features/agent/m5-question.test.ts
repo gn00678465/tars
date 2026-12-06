@@ -472,7 +472,7 @@ describe("T110 提問與重啟", () => {
 });
 
 describe("T111 資料庫", () => {
-  test("T111(a) v11 升到 v13：COUNTED 的列數不變，usage.turn_id 可以是 NULL，questions 存在", async () => {
+  test("T111(a) v11 升到 v14：COUNTED 的列數不變，usage.turn_id 可以是 NULL，questions 存在", async () => {
     const paths = isolatedPaths();
     mkdirSync(paths.agent, { recursive: true });
     const v11 = new Database(paths.agentDb, { create: true });
@@ -501,7 +501,7 @@ describe("T111 資料庫", () => {
     v11.close();
     const db = await openDb(paths);
     expect(db.query("SELECT value FROM meta WHERE key = 'schema_version'").get()).toEqual({
-      value: "13",
+      value: "14",
     });
     expect({ counts: count(db), providers: byProvider(db) }).toEqual(before);
     expect(db.query("SELECT seq FROM sqlite_sequence WHERE name = 'usage'").get()).toEqual(seq);

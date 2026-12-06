@@ -1,4 +1,4 @@
-import type { ClientMessage, ServerMessage } from "@tars/protocol";
+import type { ClientMessage, McpWireOutcome, ServerMessage } from "@tars/protocol";
 import { BUILTIN_PLUGINS } from "../plugin/registry.ts";
 import type { McpService } from "../mcp/service.ts";
 
@@ -14,7 +14,9 @@ export type McpRequest = Extract<
       | "mcp.reconnect"
       | "mcp.refresh"
       | "mcp.unlink"
-      | "mcp.remove";
+      | "mcp.remove"
+      | "mcp.tools"
+      | "mcp.tool.policy";
   }
 >;
 
@@ -26,7 +28,8 @@ type Answer<K extends ServerMessage["kind"]> = {
 export type McpAnswer =
   | Answer<"plugin.list.result">
   | Answer<"mcp.list.result">
-  | Answer<"mcp.result">;
+  | Answer<"mcp.result">
+  | Answer<"mcp.tools.result">;
 
 /**
  * The Plugin page's requests. A sign-in from here is always a web one: its redirect URI comes
@@ -37,6 +40,20 @@ export async function answerMcp(service: McpService, m: McpRequest): Promise<Mcp
     kind: "mcp.result",
     p: { servers: service.list(), outcome },
   });
+  // A server that is gone answers mcp.result, so the page's list drops it as well.
+  const tools = async (server: string, outcome?: McpWireOutcome): Promise<McpAnswer> => {
+    const r = await service.toolsOf(server);
+    if (r.kind === "failed") return result(outcome?.kind === "failed" ? outcome : r);
+    return {
+      kind: "mcp.tools.result",
+      p: {
+        server: r.server,
+        tools: r.tools,
+        ownClient: r.ownClient,
+        ...(outcome === undefined ? {} : { outcome }),
+      },
+    };
+  };
   switch (m.kind) {
     case "plugin.list":
       return {
@@ -52,6 +69,14 @@ export async function answerMcp(service: McpService, m: McpRequest): Promise<Mcp
           ...(m.p.url === undefined ? {} : { url: m.p.url }),
           ...(m.p.preset === undefined ? {} : { preset: m.p.preset }),
           ...(m.p.description === undefined ? {} : { description: m.p.description }),
+          ...(m.p.clientId === undefined
+            ? {}
+            : {
+                client: {
+                  clientId: m.p.clientId,
+                  ...(m.p.clientSecret === undefined ? {} : { clientSecret: m.p.clientSecret }),
+                },
+              }),
           via: { kind: "web" },
         }),
       );
@@ -67,5 +92,9 @@ export async function answerMcp(service: McpService, m: McpRequest): Promise<Mcp
       return result(await service.unlink(m.p.server));
     case "mcp.remove":
       return result(await service.remove(m.p.server));
+    case "mcp.tools":
+      return tools(m.p.server);
+    case "mcp.tool.policy":
+      return tools(m.p.server, service.setToolPolicy(m.p.server, m.p.tools, m.p.policy));
   }
 }

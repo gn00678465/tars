@@ -1,3 +1,4 @@
+import { MCP_CLIENT_ID_CHARS, MCP_CLIENT_SECRET_CHARS } from "@tars/protocol";
 import { useId, useState } from "react";
 import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
 import { Popover, PopoverClose, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
@@ -9,6 +10,8 @@ import { Popover, PopoverClose, PopoverContent, PopoverTrigger } from "@/compone
  * first visit (bundle.test.ts). Holds while the page's chunk imports nothing but types.
  */
 export const PLUGIN_KIT = {
+  MCP_CLIENT_ID_CHARS,
+  MCP_CLIENT_SECRET_CHARS,
   useId,
   useState,
   Dialog,

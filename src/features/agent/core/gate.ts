@@ -345,6 +345,20 @@ export function approvalGate(host: GateHost) {
         if (decision.kind === "refused") return blocked(decision.text, "refused", "not_offered");
         // No Auto for MCP (M4): every call with a reason asks the owner.
         if (decision.fields.reasons.length === 0) return undefined;
+        // The owner's always-allow, recorded as an approval; not right after an unknown end,
+        // which may have written already (M5-D10 1b).
+        if (decision.allowed === true && !approvals.mcpResend(db, conv, decision.fields)) {
+          const basis = `tool:${decision.fields.serverId}/${decision.fields.tool}`;
+          approvals.createAutoMcp(db, {
+            toolCallId: id,
+            convId: conv,
+            fields: decision.fields,
+            basis,
+            now: deps.now().getTime(),
+          });
+          deps.log.log("approval", { turn: turnId, state: "approved", auto: true, basis });
+          return undefined;
+        }
         const problem = approvalProblem(wireMcpFields(decision.fields));
         if (problem !== undefined)
           return blocked(
@@ -467,7 +481,8 @@ const MCP_DESCRIPTION_CHARS = 1000;
 /** The gate's one reading of the server for a call: a refusal, or the card's fields. */
 export type McpDecision =
   | { readonly kind: "refused"; readonly text: string }
-  | { readonly kind: "ok"; readonly fields: McpFields };
+  /** allowed: the owner set the tool to always allow, and nothing in its definition forbids it. */
+  | { readonly kind: "ok"; readonly fields: McpFields; readonly allowed?: true };
 
 export interface McpCallInput {
   readonly server?: unknown;
@@ -504,8 +519,15 @@ export async function mcpDecision(
   if (tool === undefined) return { kind: "refused", text: `${row.name} 沒有叫 ${name} 的工具` };
   const pinned = row.pinned_tools_sha256 ?? "";
   const title = tool.title ?? tool.annotations?.title;
+  const reasons = mcpReasons(tool, read.liveSha256, pinned);
+  // The owner's setting moves only the line M4-D7 draws for writes: a destructive tool or a
+  // definition that left the pin asks whatever it says.
+  const setting = deps.mcp.policy(row.id, tool.name);
+  if (setting === "ask") reasons.push("owner_asks");
+  const allowed = setting === "allow" && reasons.every((r) => r === "not_read_only");
   return {
     kind: "ok",
+    ...(allowed ? { allowed: true as const } : {}),
     fields: {
       action: "mcp_call",
       serverId: read.binding.serverId,
@@ -516,7 +538,7 @@ export async function mcpDecision(
       ...(title === undefined ? {} : { title }),
       description: clip(tool.description ?? "", MCP_DESCRIPTION_CHARS),
       arguments: canonicalJson(input.arguments ?? {}),
-      reasons: mcpReasons(tool, read.liveSha256, pinned),
+      reasons,
       toolsSha256: read.liveSha256,
       pinnedSha256: pinned,
     },

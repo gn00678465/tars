@@ -1,6 +1,7 @@
 import type { Tool } from "@earendil-works/pi-mcp";
 
-export type McpReason = "destructive" | "not_read_only" | "changed";
+/** owner_asks is never computed here: the gate adds it from the owner's setting. */
+export type McpReason = "destructive" | "not_read_only" | "changed" | "owner_asks";
 
 /**
  * Why calling `tool` needs the owner's approval; [] lets it run without a card. Only a tool marked

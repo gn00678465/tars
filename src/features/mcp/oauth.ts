@@ -3,7 +3,8 @@
  * those send discovery, registration and refresh requests through the global fetch on some paths
  * (oauth/sign-in.js flowOptions, oauth/auth-provider.js refresh). Built on
  * authorizeMcp instead, every request takes the fetch given here, which is guardedFetch.
- * DCR only, client_name "tars"; no Client ID Metadata Document.
+ * The owner's own client when the server has one (tokens.ts McpOwnClient), otherwise DCR with
+ * client_name "tars"; no Client ID Metadata Document.
  */
 import type { AuthProvider, McpFetch } from "@earendil-works/pi-mcp";
 import {
@@ -16,6 +17,7 @@ import {
   type McpOAuthStateStore,
   type McpSignInRedirect,
 } from "@earendil-works/pi-mcp/oauth";
+import type { McpOwnClient } from "./tokens.ts";
 
 /** Same bound as pi-mcp's OAUTH_REQUEST_TIMEOUT_MS; through the signal, so it covers reading the body. */
 export const OAUTH_REQUEST_MS = 15_000;
@@ -40,19 +42,34 @@ interface OAuthDeps {
   readonly serverUrl: string;
   readonly store: McpOAuthStateStore;
   readonly fetch: McpFetch;
+  /** Read each time a provider is made, so a refresh uses the client the keyring holds now. */
+  readonly client?: () => Promise<McpOwnClient | undefined>;
 }
 
 /** pi-mcp's provider ignores stored state whose serverUrl differs from its own, as it writes it. */
 const own = (serverUrl: string) => String(new URL(serverUrl));
 
-const provider = (d: OAuthDeps, redirectUrl: string, onRedirect: (url: URL) => void = () => {}) =>
-  new McpOAuthProvider({
+/** With the owner's client, pi-mcp neither registers one nor stores it in the state. */
+const provider = async (
+  d: OAuthDeps,
+  redirectUrl: string,
+  onRedirect: (url: URL) => void = () => {},
+) => {
+  const client = await d.client?.();
+  return new McpOAuthProvider({
     serverUrl: d.serverUrl,
     redirectUrl,
     clientMetadata: { client_name: "tars" },
+    ...(client === undefined
+      ? {}
+      : {
+          clientId: client.clientId,
+          ...(client.clientSecret === undefined ? {} : { clientSecret: client.clientSecret }),
+        }),
     store: d.store,
     onRedirect,
   });
+};
 
 /**
  * The first value of a sign-in attempt's own store: discovery and a client registered for
@@ -84,7 +101,7 @@ export async function beginSignIn(
   d: OAuthDeps & { readonly redirectUrl: string },
 ): Promise<McpSignInRedirect> {
   let authorizationUrl: URL | undefined;
-  const p = provider(d, d.redirectUrl, (url) => {
+  const p = await provider(d, d.redirectUrl, (url) => {
     authorizationUrl = url;
   });
   await authorizeMcp(p, { serverUrl: d.serverUrl, fetch: d.fetch, skipRefresh: true });
@@ -109,7 +126,7 @@ export async function finishSignIn(
   if (d.response.state !== d.authorization.state) throw new Error("授權回應屬於另一次授權");
   if ((await d.store.load())?.oauthState !== d.authorization.state)
     throw new Error("這台 MCP server 之後又開始了另一次授權");
-  await authorizeMcp(provider(d, d.authorization.redirectUrl), {
+  await authorizeMcp(await provider(d, d.authorization.redirectUrl), {
     serverUrl: d.serverUrl,
     fetch: d.fetch,
     scope: d.authorization.scope,
@@ -142,7 +159,7 @@ export function authProvider(d: OAuthDeps): McpAuthProvider {
         client !== undefined && "redirect_uris" in client
           ? (client.redirect_uris[0] ?? NO_REDIRECT)
           : NO_REDIRECT;
-      const result = await authorizeMcp(provider(d, redirect), {
+      const result = await authorizeMcp(await provider(d, redirect), {
         serverUrl: d.serverUrl,
         fetch: d.fetch,
         refreshOnly: true,

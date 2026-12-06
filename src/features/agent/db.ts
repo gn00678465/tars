@@ -317,6 +317,17 @@ CREATE TABLE questions (
 );
 CREATE INDEX questions_conv ON questions(conv_id);
 `,
+  // M4: the owner's setting for one MCP tool, by name; no row is 'default'. mcp/store.ts is the
+  // only writer. A row may name a tool the pin no longer has: it applies again if the tool returns.
+  `
+CREATE TABLE mcp_tool_policies (
+  server_id TEXT NOT NULL REFERENCES mcp_servers(id) ON DELETE CASCADE,
+  tool TEXT NOT NULL,
+  policy TEXT NOT NULL CHECK (policy IN ('ask', 'allow')),
+  updated_at INTEGER NOT NULL,
+  PRIMARY KEY (server_id, tool)
+);
+`,
 ];
 
 /** The migrations of agent.db that wipe a table's content (Q3); see openSqlite's clears. */

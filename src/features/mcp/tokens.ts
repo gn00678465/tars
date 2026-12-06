@@ -12,13 +12,27 @@ export class McpStaleError extends Error {
   }
 }
 
-/** A server's credentials (tokens, client and discovery) in the keyring as mcp:<id>; nowhere else. */
+/** A client the owner registered with the server's provider: tars signs in with it, not DCR. */
+export interface McpOwnClient {
+  readonly clientId: string;
+  readonly clientSecret?: string;
+}
+
+/**
+ * A server's credentials (tokens, client and discovery) in the keyring as mcp:<id>; nowhere else.
+ * The owner's own client is a second item, mcp-client:<id>: an unlink deletes the first only, so
+ * signing in again needs no id or secret typed again.
+ */
 export interface McpTokens {
   load(id: string): Promise<McpOAuthState | undefined>;
   /** Only from code already holding serial(id), after comparing auth_epoch. */
   put(id: string, state: McpOAuthState): Promise<void>;
   /** Throws when the keyring cannot delete it; the caller then reports no success. */
   forget(id: string): Promise<void>;
+  loadClient(id: string): Promise<McpOwnClient | undefined>;
+  putClient(id: string, client: McpOwnClient): Promise<void>;
+  /** Throws as forget does. */
+  forgetClient(id: string): Promise<void>;
   /** Tests only: awaited before a token refresh's save takes the lock. */
   beforeSave?(): Promise<void>;
 }
@@ -37,6 +51,14 @@ export const keyringTokens = (secrets: SecretStore): McpTokens => ({
   put: (id, state) => secrets.set(`mcp:${id}`, JSON.stringify(stored(state))),
   forget: async (id) => {
     await secrets.delete(`mcp:${id}`);
+  },
+  loadClient: async (id) => {
+    const text = await secrets.get(`mcp-client:${id}`);
+    return text === null ? undefined : (JSON.parse(text) as McpOwnClient);
+  },
+  putClient: (id, client) => secrets.set(`mcp-client:${id}`, JSON.stringify(client)),
+  forgetClient: async (id) => {
+    await secrets.delete(`mcp-client:${id}`);
   },
 });
 
@@ -63,6 +85,7 @@ export function storeFor(
 
 export interface MemoryTokens extends McpTokens {
   readonly map: Map<string, McpOAuthState>;
+  readonly clients: Map<string, McpOwnClient>;
   /** Every put and forget, by keyring name. */
   readonly writes: string[];
   failDelete: boolean;
@@ -74,9 +97,11 @@ export interface MemoryTokens extends McpTokens {
 /** In memory, for tests and the evaluation runner: no keyring is touched. */
 export function memoryTokens(): MemoryTokens {
   const map = new Map<string, McpOAuthState>();
+  const clients = new Map<string, McpOwnClient>();
   let held: { wait: Promise<void>; arrive: () => void } | undefined;
   const t: MemoryTokens = {
     map,
+    clients,
     writes: [],
     failDelete: false,
     failPut: false,
@@ -90,6 +115,17 @@ export function memoryTokens(): MemoryTokens {
       if (t.failDelete) throw new Error("keyring delete failed");
       t.writes.push(`delete mcp:${id}`);
       map.delete(id);
+    },
+    loadClient: async (id) => structuredClone(clients.get(id)),
+    putClient: async (id, client) => {
+      if (t.failPut) throw new Error("keyring write failed");
+      t.writes.push(`set mcp-client:${id}`);
+      clients.set(id, structuredClone(client));
+    },
+    forgetClient: async (id) => {
+      if (t.failDelete) throw new Error("keyring delete failed");
+      t.writes.push(`delete mcp-client:${id}`);
+      clients.delete(id);
     },
     beforeSave: async () => {
       const h = held;

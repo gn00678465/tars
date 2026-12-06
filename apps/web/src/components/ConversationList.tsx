@@ -11,7 +11,7 @@ const titleOf = (c: WireConv) => (c.title === "" ? "（沒有標題）" : c.titl
 export type Waiting = "approval" | "question";
 
 /** The screen the workspace shows, for the navigation's current item. */
-export type SideView = "chat" | "wiki" | "mcp";
+export type SideView = "chat" | "wiki" | "mcp" | "plugins";
 
 const PEND: Record<Waiting, string> = { approval: "待核准", question: "待回答" };
 
@@ -41,6 +41,8 @@ export function Sidebar(props: {
   onWiki?: () => void;
   /** MCP 設定; absent until the local end answered plugin.list. */
   onMcp?: () => void;
+  /** Plugin, with how many are built in; absent until the local end answered plugin.list. */
+  plugins?: { readonly count: number; readonly onOpen: () => void };
   /** Folds the column, or closes the drawer. */
   onCollapse: () => void;
   reach: Reach;
@@ -152,6 +154,18 @@ export function Sidebar(props: {
           >
             <Icon name="settings" size={16} />
             <span>MCP 設定</span>
+          </button>
+        )}
+        {props.plugins === undefined ? null : (
+          <button
+            className={item(props.view === "plugins", true)}
+            type="button"
+            aria-current={props.view === "plugins" ? "page" : undefined}
+            onClick={props.plugins.onOpen}
+          >
+            <Icon name="puzzle" size={16} />
+            <span>Plugin</span>
+            <span className="nav-count">{props.plugins.count}</span>
           </button>
         )}
       </nav>
