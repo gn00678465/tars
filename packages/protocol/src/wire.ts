@@ -104,6 +104,12 @@ export const wireItem = z.discriminatedUnion("kind", [
      */
     autoAction: z.string().max(ACTION_TEXT_CHARS).optional(),
     /**
+     * The call ran on a card the owner approved, on the page or the terminal: the page's record
+     * line once the card itself is gone, after a reload or on another device. A page older than
+     * it refuses an item that has it: the page is deployed first.
+     */
+    approved: z.literal(true).optional(),
+    /**
      * With status interrupted: the call may have written before the local end stopped — an
      * external-write script, or an MCP call that needed approval. The local end decides, as the
      * page cannot tell either from the item (M5 D7).

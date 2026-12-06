@@ -1,5 +1,5 @@
-// M5's tool_result fields from the local end's rows: autoAction (C5) and unknownWrite (M5-D7)
-// (T120(a), T126(g)).
+// M5's tool_result fields from the local end's rows: autoAction (C5), unknownWrite (M5-D7) and
+// approved (T120(a), T126(g)).
 import type { Database } from "bun:sqlite";
 import { describe, expect, test } from "bun:test";
 import { wireItem } from "@tars/protocol";
@@ -34,7 +34,7 @@ const MCP = {
 interface Call {
   readonly status: string;
   /** The approvals row's fields and how it was decided; none for a call that needed no card. */
-  readonly card?: { fields: unknown; via: string; basis?: string };
+  readonly card?: { fields: unknown; via: string; basis?: string; state?: string };
 }
 
 /** One tool call per case, its row and card as the gate leaves them, as wire items. */
@@ -50,8 +50,16 @@ async function wired(calls: Record<string, Call>) {
       db.run(
         `INSERT INTO approvals (id, tool_call_id, conv_id, hash, fields, state, created_at,
            expires_at, decided_at, decided_via, auto_basis)
-         VALUES (?, ?, ?, 'h', ?, 'approved', 1, 2, 1, ?, ?)`,
-        [`a${++n}`, id, convId, JSON.stringify(c.card.fields), c.card.via, c.card.basis ?? null],
+         VALUES (?, ?, ?, 'h', ?, ?, 1, 2, 1, ?, ?)`,
+        [
+          `a${++n}`,
+          id,
+          convId,
+          JSON.stringify(c.card.fields),
+          c.card.state ?? "approved",
+          c.card.via,
+          c.card.basis ?? null,
+        ],
       );
     const item = {
       seq: n + 1,
@@ -129,5 +137,23 @@ describe("T126(g) unknownWrite", () => {
       expect([name, w[name]?.unknownWrite]).toEqual([name, true]);
     for (const name of ["local", "readOnly", "deleted", "done", "failed"])
       expect([name, w[name]?.unknownWrite]).toEqual([name, undefined]);
+  });
+});
+
+describe("approved", () => {
+  test("a card the owner approved, on the page or the terminal, carries it; Auto, a denial, a timeout and no card do not", async () => {
+    const w = await wired({
+      page: { status: "done", card: { fields: MCP, via: "remote" } },
+      tty: { status: "failed", card: { fields: SCRIPT, via: "tty" } },
+      deleted: { status: "done", card: { fields: {}, via: "remote" } },
+      auto: { status: "done", card: { fields: MCP, via: "auto", basis: "full_access" } },
+      denied: { status: "denied", card: { fields: MCP, via: "remote", state: "denied" } },
+      expired: { status: "expired", card: { fields: MCP, via: "timeout", state: "expired" } },
+      free: { status: "done" },
+    });
+    for (const name of ["page", "tty", "deleted"])
+      expect([name, w[name]?.approved]).toEqual([name, true]);
+    for (const name of ["auto", "denied", "expired", "free"])
+      expect([name, w[name]?.approved]).toEqual([name, undefined]);
   });
 });

@@ -50,6 +50,8 @@ export interface WireLookup {
   itemAt?(convId: string, seq: number): number | undefined;
   /** What the auto approval let run: the script's action line, or server/tool (M5-C5). */
   autoAction?(callId: string): string | undefined;
+  /** The call's card was approved by the owner, not by Auto. */
+  approved?(callId: string): boolean;
   /**
    * An interrupted call that may have written outside: an external-write script, or an MCP call
    * with an approvals row (M5-D7). A read-only one has no row, or one with other effects.
@@ -73,6 +75,9 @@ export function wireLookup(db: Database): WireLookup {
     "SELECT auto_basis AS basis, fields FROM approvals WHERE tool_call_id = ? AND decided_via = 'auto'",
   );
   const card = db.query("SELECT fields FROM approvals WHERE tool_call_id = ?");
+  const owner = db.query(
+    "SELECT 1 FROM approvals WHERE tool_call_id = ? AND state = 'approved' AND decided_via <> 'auto'",
+  );
   const itemAt = db.query("SELECT created_at AS at FROM items WHERE conv_id = ? AND seq = ?");
   const turn = db.query(
     "SELECT started_at AS startedAt, ended_at AS endedAt, state FROM turns WHERE id = ?",
@@ -108,6 +113,7 @@ export function wireLookup(db: Database): WireLookup {
       const text = f.action === "mcp_call" ? `${f.server}/${f.tool}` : (f.actionText ?? f.summary);
       return text.slice(0, ACTION_TEXT_CHARS);
     },
+    approved: (callId) => owner.get(callId) !== null,
     unknownWrite: (callId) => {
       const f = fieldsOf(card.get(callId) as { fields: string } | null);
       return f?.action === "mcp_call" || f?.effects === "external-write";
@@ -250,6 +256,7 @@ export function toWire(item: Item, lookup: WireLookup, convId: string): WireItem
         ...((action) => (action === undefined ? {} : { autoAction: action }))(
           lookup.autoAction?.(item.body.callId),
         ),
+        ...(lookup.approved?.(item.body.callId) === true ? { approved: true as const } : {}),
         ...(item.body.status === "interrupted" && lookup.unknownWrite?.(item.body.callId) === true
           ? { unknownWrite: true as const }
           : {}),

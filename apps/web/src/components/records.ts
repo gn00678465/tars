@@ -228,6 +228,12 @@ function resultLine(call: ToolCall, result: ToolResult): RecordLine | undefined 
       off: false,
       text: `已由${basisText(result.autoBasis)}執行${result.autoAction === undefined ? "" : ` · ${result.autoAction}`}`,
     };
+  if (result.approved === true) {
+    // As the card's own line said it (cardLine's toolOf): an MCP call by its tool alone.
+    const tool = input(call)["tool"];
+    const name = call.name === "mcp_call" && typeof tool === "string" ? tool : callName(call);
+    return { ...base, icon: "shield-check", off: false, text: `已核准並放行執行 · ${name}` };
+  }
   if (call.name === "ask_owner") {
     const title = toolTarget(call);
     if (result.status === "done")

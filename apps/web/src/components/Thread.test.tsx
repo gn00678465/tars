@@ -751,6 +751,10 @@ test("mobile-05: after a reload, with no card, the record comes from the call's 
     result(9, "c4", "done", { at: AT, autoBasis: "full_access", autoAction: "notes/append" }),
     call(10, "c5"),
     result(11, "c5", "done", { at: AT }),
+    call(12, "c6", "mcp_call", '{"server":"browser","tool":"get_url_links"}'),
+    result(13, "c6", "done", { at: AT, approved: true }),
+    call(14, "c7", "tars", '{"argv":["script","run","bark-push"]}'),
+    result(15, "c7", "failed", { at: AT, approved: true }),
   ];
   const { root } = await render(<Thread state={base({ items })} />);
   expect(records(root)).toEqual([
@@ -758,6 +762,8 @@ test("mobile-05: after a reload, with no card, the record comes from the call's 
     "record off|lucide-timer-off|10 分鐘內沒有回應，未執行|06:05",
     "record off|lucide-ban|回合已中止，未執行|06:05",
     "record|lucide-shield-check|已由全面放行執行 · notes/append|06:05",
+    "record|lucide-shield-check|已核准並放行執行 · get_url_links|06:05",
+    "record|lucide-shield-check|已核准並放行執行 · bark-push|06:05",
   ]);
   // A line opens to what its call sent and what came back.
   const first = root.querySelector("button.record") as HTMLButtonElement;
