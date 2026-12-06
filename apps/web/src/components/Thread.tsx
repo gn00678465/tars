@@ -284,6 +284,13 @@ function UserMessage({ item }: { item: Extract<WireItem, { kind: "user" }> }) {
   );
 }
 
+/**
+ * A reply with something to read: a step that only called tools writes no text, and copy and
+ * fork under it would act on nothing the owner saw.
+ */
+const readable = (item: Extract<WireItem, { kind: "assistant" }>) =>
+  item.text.trim() !== "" || item.truncated || item.state in ASSISTANT_STATE;
+
 /** A reply, and under it its copy, its fork (D8) and its time (D7). */
 function Reply({
   item,
@@ -337,7 +344,12 @@ function Reply({
 export function forkTarget(items: readonly WireItem[]): number | undefined {
   for (let i = items.length - 1; i >= 0; i--) {
     const item = items[i];
-    if (item?.kind === "assistant" && item.state === "complete" && item.entry !== undefined)
+    if (
+      item?.kind === "assistant" &&
+      item.state === "complete" &&
+      item.entry !== undefined &&
+      readable(item)
+    )
       return item.entry;
   }
   return undefined;
@@ -408,7 +420,9 @@ function One({ item, rest, ctx }: { item: WireItem; rest: readonly WireItem[]; c
     case "tool_result":
       return null;
     case "assistant":
-      return <Reply item={item} reply={replyId(rest, item.turn, item.seq)} ctx={ctx} />;
+      return readable(item) ? (
+        <Reply item={item} reply={replyId(rest, item.turn, item.seq)} ctx={ctx} />
+      ) : null;
     case "tool_call": {
       const result = ctx.results.get(item.callId);
       // A form the local end refused to show stays a step only (m4_design_a2ui.md 1.5).

@@ -11,7 +11,7 @@ import { afterEach, expect, test, vi } from "vite-plus/test";
 import { render } from "../render.ts";
 import { type Card, initial, type QuestionCard, type State } from "../state.ts";
 import { effortName } from "./RunSetup.tsx";
-import { Thread as Rows } from "./Thread.tsx";
+import { forkTarget, Thread as Rows } from "./Thread.tsx";
 import { inScroller, noticeTone } from "../testing.ts";
 
 /** The thread's rows are the scroller's (App.tsx). */
@@ -466,6 +466,20 @@ test("T115: the reply's actions: copy, fork, HH:MM in the local end's time zone;
   document.body.innerHTML = "";
   const none = await render(<Thread state={base({ items: [user(1), reply(2)] })} />);
   expect(none.root.querySelector(".acts .t")).toBeNull();
+});
+
+test("a step that only called tools has no copy or fork; the reply after it has them", async () => {
+  const items = [
+    user(1),
+    reply(2, { text: "", at: AT, entry: 3 }),
+    call(3, "c1"),
+    result(4, "c1", "done"),
+    reply(5, { at: AT, entry: 6 }),
+  ];
+  const { root } = await render(<Thread state={base({ items })} onFork={() => undefined} />);
+  expect(root.querySelectorAll(".acts")).toHaveLength(1);
+  expect(root.querySelector("[data-fork-entry]")?.getAttribute("data-fork-entry")).toBe("6");
+  expect(forkTarget([user(1), reply(2, { text: "  ", entry: 3 })])).toBeUndefined();
 });
 
 test("複製回覆 copies the reply's text as written", async () => {
