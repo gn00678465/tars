@@ -12,20 +12,3 @@
 id = "GHSA-mrhx-c7xc-m3w5"
 ignoreUntil = 2027-02-23
 reason = "zod 3 parses no outside input in sandbox-runtime's library path (r54); in the browser A2UI chunk it parses ui_show input capped at 16 KiB, memory bound not measured; no zod 3 fix"
-
-# cross-spawn 7.0.6 comes only from @earendil-works/pi-mcp@1.7.0, which pins it exactly. pi-mcp
-# calls it only in dist/transports/stdio.js:82 (StdioTransport.start()); tars speaks Streamable
-# HTTP only, and T95(f) refuses any StdioTransport in src/. The fix, 7.1.0, was published
-# 2026-11-28 and is under bunfig's 7-day minimumReleaseAge until 2026-12-05T18:48Z. When this
-# expires: override cross-spawn to 7.1.0, or take a pi-mcp release that moved to it.
-[[IgnoredVulns]]
-id = "GHSA-ghv9-86vm-4v8m"
-effectiveUntil = 2026-12-19
-reason = "@earendil-works/pi-mcp@1.7.0 固定依賴 cross-spawn 7.0.6，僅在 dist/transports/stdio.js:82 的 StdioTransport.start() 呼叫；tars 只走 Streamable HTTP，T95(f) 已掃描禁止 src/ 使用 StdioTransport，且 7.1.0 發布於 2026-11-28 未滿 7 天。"
-
-# Same path as GHSA-ghv9-86vm-4v8m: only pi-mcp's StdioTransport.start() reaches cross-spawn, and
-# this one needs Windows' cmd.exe besides. Clear both entries together when the override lands.
-[[IgnoredVulns]]
-id = "GHSA-m6qr-m48x-3xhh"
-effectiveUntil = 2026-12-19
-reason = "@earendil-works/pi-mcp@1.7.0 固定依賴 cross-spawn 7.0.6，僅在 dist/transports/stdio.js:82 的 StdioTransport.start() 呼叫；tars 只走 Streamable HTTP，T95(f) 已掃描禁止 src/ 使用 StdioTransport，且 7.1.0 發布於 2026-11-28 未滿 7 天。到期前連同 GHSA-ghv9-86vm-4v8m 一起清理。"
