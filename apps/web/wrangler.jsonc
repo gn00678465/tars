@@ -1,4 +1,5 @@
-// Every value is a placeholder (the repo is public). The owner's values go in when deploying;
+// Every value is a placeholder (the repo is public). The owner's values go in when deploying:
+// bun run deploy:web (scripts/deploy-web.ts) passes them from config.toml's [link] as --var.
 // OWNER_EMAIL and LINK_CERT_FINGERPRINTS are Worker secrets, not vars.
 {
   "$schema": "./node_modules/wrangler/config-schema.json",

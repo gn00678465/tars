@@ -135,15 +135,14 @@ on_connect = true
 
 `wrangler.jsonc` 裡的變數只有佔位符，不要把實際的值提交進 repo。
 
-建置與部署（在 `apps/web/`，擁有者自己的終端）：
+建置與部署（擁有者自己的終端）。四個變數不用手打：`bun run deploy:web`（repo 根目錄）從 `config.toml` 的 `[link]` 讀出來，`tars serve` 本來就要這些值。對應方式：`app_url` 的主機名稱是 `APP_HOST`，`url` 的主機名稱是 `LINK_HOST`，`access_team_domain`、`access_aud` 照原樣。腳本先用 `APP_HOST` 建置，再帶著四個 `--var` 執行 `wrangler deploy`；後面加的參數（例如 `--dry-run`）會交給 `wrangler deploy`。
 
 ```sh
+# 第一次，或值改了的時候（在 apps/web/）
 npx wrangler secret put OWNER_EMAIL
 npx wrangler secret put LINK_CERT_FINGERPRINTS
-APP_HOST=<APP_HOST> npx vp build
-npx wrangler deploy \
-  --var APP_HOST:<APP_HOST> --var LINK_HOST:<LINK_HOST> \
-  --var ACCESS_TEAM_DOMAIN:<TEAM>.cloudflareaccess.com --var ACCESS_AUD:<ACCESS_AUD>
+# 每次部署（在 repo 根目錄）
+bun run deploy:web
 ```
 
 - 建置時要有 `APP_HOST`。網頁的 CSP（`_headers`）在建置時由它產生，沒設就建置失敗。
