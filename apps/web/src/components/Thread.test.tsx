@@ -857,6 +857,15 @@ test("T120 (b): a call Auto let run says the action and its basis in the four wa
     "本次動作：bark-push 通知 · 此對話皆允許（依 #e56800cc）",
     "已由此對話皆允許（依 #e56800cc）執行 · bark-push 通知",
   ]);
+  expect(
+    await basisLine(
+      "tool:01a249a4-26de-750e-b2b5-c4dde7c090a8/get_url_markdown",
+      "browser/get_url_markdown",
+    ),
+  ).toEqual([
+    "本次動作：browser/get_url_markdown · 自動核准（你設定這個工具一律允許）",
+    "已由自動核准（你設定這個工具一律允許）執行 · browser/get_url_markdown",
+  ]);
   expect(await basisLine("01a1fd71-be41-71e7-809a-4bb1e56800aa", "notes/append")).toEqual([
     "本次動作：notes/append · 自動核准（依 #e56800aa）",
     "已由自動核准（依 #e56800aa）執行 · notes/append",

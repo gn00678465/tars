@@ -142,6 +142,7 @@ export function countText(calls: readonly ToolCall[]): string {
 export function basisText(basis: string): string {
   if (basis.startsWith("allowlist:")) return `自動核准（唯讀子指令 ${basis.slice(10)}）`;
   if (basis === "full_access") return "全面放行";
+  if (basis.startsWith("tool:")) return "自動核准（你設定這個工具一律允許）";
   if (basis.startsWith("conversation:"))
     return `此對話皆允許（依 #${shortId(basis.slice("conversation:".length))}）`;
   return `自動核准（依 #${shortId(basis)}）`;
