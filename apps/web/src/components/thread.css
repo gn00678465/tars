@@ -424,8 +424,37 @@
   font-size: 12px;
 }
 .acts .icon-btn {
+  position: relative;
   width: 36px;
   height: 36px;
+}
+.acts .icon-btn:hover {
+  background: var(--line-strong);
+}
+/* The button's name under it: the icons alone don't say which is copy and which is fork. Drawn
+   only once it has content; a phone has no hover, and one stuck after a tap would cover a line. */
+.acts .icon-btn::after {
+  position: absolute;
+  top: calc(100% + 6px);
+  left: 50%;
+  translate: -50% 0;
+  padding: 4px 8px;
+  border-radius: var(--r-xs);
+  background: var(--fg);
+  color: var(--ink);
+  font-size: 12px;
+  line-height: 1.4;
+  white-space: nowrap;
+  pointer-events: none;
+  z-index: 1;
+}
+.acts .icon-btn:focus-visible::after {
+  content: attr(aria-label);
+}
+@media (hover: hover) {
+  .acts .icon-btn:hover::after {
+    content: attr(aria-label);
+  }
 }
 .acts .t {
   margin-left: 6px;
