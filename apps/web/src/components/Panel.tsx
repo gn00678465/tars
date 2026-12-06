@@ -32,6 +32,29 @@ export function Panel(props: {
   // The kind it opened as, kept until it is unmounted: swapping one open modal for another left
   // the first one's aria-hidden and inert on the page (D11 1). A width or anchor change closes it.
   const [kind] = useState(() => kindOf(props.phone, props.at));
+  // The anchor at the width it had on open: the model button's label grows with the effort
+  // picked inside, and the end-aligned popover moved with it, the slider out from under a drag.
+  const [anchor] = useState(() => {
+    const el = props.at?.ref.current;
+    if (el == null) return undefined;
+    const width = el.getBoundingClientRect().width;
+    return {
+      contextElement: el,
+      getBoundingClientRect: () => {
+        const r = el.getBoundingClientRect();
+        return {
+          x: r.left,
+          y: r.top,
+          left: r.left,
+          top: r.top,
+          bottom: r.bottom,
+          height: r.height,
+          width,
+          right: r.left + width,
+        };
+      },
+    };
+  });
   // After each commit, not in render: a removed anchor's ref is cleared only then.
   useEffect(() => {
     if (kindOf(props.phone, props.at) !== kind) props.onClose();
@@ -69,7 +92,7 @@ export function Panel(props: {
       <Popover open onOpenChange={change} modal>
         <PopoverContent
           className={look}
-          anchor={props.at.ref}
+          anchor={anchor ?? props.at.ref}
           side={props.at.side}
           align="end"
           sideOffset={8}
