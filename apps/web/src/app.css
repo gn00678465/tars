@@ -260,8 +260,12 @@
   background-repeat: no-repeat;
   background-size: 128px 32px;
   animation: tars-sprite-play 0.667s steps(4) infinite;
-  /* The SVGs' teal is not a state (DESIGN.md: The State-Only Color Rule). */
+  /* In the owner's own colours (vault 0.0.1/M4/assets) only while the local end is online: colour
+     marks a state (DESIGN.md: The State-Only Color Rule). */
   filter: grayscale(1);
+}
+.tars-sprite.online {
+  filter: none;
 }
 .tars-sprite.wheel {
   background-image: url("./assets/tars-sprite-wheel.svg");

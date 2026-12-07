@@ -37,6 +37,7 @@ import {
   waitingText,
 } from "./records.ts";
 import { effortName } from "./RunSetup.tsx";
+import { reach } from "./StatusBar.tsx";
 import { clock, duration, hhmm } from "./time.ts";
 import { type FormHooks, UI_SHOW, UiForm } from "./UiForm.tsx";
 import { Marker } from "./ui/marker.tsx";
@@ -972,7 +973,12 @@ export function Thread(props: ThreadProps) {
   if (conv === undefined && items.length === 0)
     return (
       <MessageScrollerItem className="empty-state">
-        <span className="tars-sprite idle" aria-hidden="true" />
+        <span
+          className={
+            reach(props.state) === "online" ? "tars-sprite idle online" : "tars-sprite idle"
+          }
+          aria-hidden="true"
+        />
         {props.welcome === true ? (
           <>
             <h2>已連線至本機 TARS</h2>

@@ -1288,6 +1288,17 @@ test("the empty page keeps its sprite and has no style", async () => {
   expect(root.querySelector("[style], style")).toBeNull();
 });
 
+test("the sprite takes its colour only while the local end is online", async () => {
+  const sprite = async (online: boolean) =>
+    (
+      await render(<Thread state={{ ...initial, connection: "open", relay: { online } }} />)
+    ).root.querySelector(".empty-state .tars-sprite")?.className;
+  expect([await sprite(true), await sprite(false)]).toEqual([
+    "tars-sprite idle online",
+    "tars-sprite idle",
+  ]);
+});
+
 test("a skill's message shows as typed; a sentence typed to look like one, as it is", async () => {
   const sent = (seq: number, text: string): WireItem => ({
     seq,
