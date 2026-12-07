@@ -264,7 +264,16 @@
      marks a state (DESIGN.md: The State-Only Color Rule). */
   filter: grayscale(1);
 }
-.tars-sprite.online {
+/* The sidebar's mark: the idle sprite's first frame, still. */
+.tars-mark {
+  display: inline-block;
+  flex-shrink: 0;
+  width: 24px;
+  height: 24px;
+  background: url("./assets/tars-sprite-idle.svg") no-repeat 0 0 / 96px 24px;
+  filter: grayscale(1);
+}
+[data-reach="online"] :is(.tars-sprite, .tars-mark) {
   filter: none;
 }
 .tars-sprite.wheel {

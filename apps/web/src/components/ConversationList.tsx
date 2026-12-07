@@ -114,7 +114,10 @@ export function Sidebar(props: {
   const inner = (
     <>
       <div className="head">
-        <span className="brand">TARS</span>
+        <span className="brand">
+          <span className="tars-mark" aria-hidden="true" />
+          TARS
+        </span>
         <button
           className="icon-btn"
           type="button"

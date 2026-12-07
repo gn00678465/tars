@@ -94,16 +94,21 @@ const click = (el: Element | null | undefined) =>
 const openSteps = (root: HTMLElement) => click(root.querySelector("button.proc.summary"));
 
 /** A tool step's line: who, its result in words, the words' tone, its leading icon. */
+/** A step's icon: lucide's name for it, or the rolling TARS while it runs. */
+const stepIcon = (e: Element) =>
+  e.querySelector(".tool-step-summary .tars-sprite.wheel") !== null
+    ? "tars-sprite"
+    : e
+        .querySelector(".tool-step-summary svg")
+        ?.getAttribute("class")
+        ?.match(/lucide-[a-z-]+/)?.[0];
 const stepLine = (e: Element) => {
   const r = e.querySelector(".tool-step-result");
   return [
     e.querySelector(".tool-step-name")?.textContent,
     r?.textContent,
     [...(r?.classList ?? [])].filter((c) => c !== "tool-step-result" && c !== "sr-only").join(" "),
-    e
-      .querySelector(".tool-step-summary svg")
-      ?.getAttribute("class")
-      ?.match(/lucide-[a-z-]+/)?.[0],
+    stepIcon(e),
   ];
 };
 
@@ -133,7 +138,7 @@ test("T121 (a): each end state of a tool call in words; an interrupted call is �
     ["執行 tars 指令", "已略過", "", "lucide-square-terminal"],
     ["已擋下", "沒有執行", "warn", "lucide-square-terminal"],
     ["執行 tars 指令", "結果不明", "warn", "lucide-square-terminal"],
-    ["正在執行 tars 指令", "執行中", "", "lucide-loader-circle"],
+    ["正在執行 tars 指令", "執行中", "", "tars-sprite"],
   ]);
   expect(root.textContent).not.toContain("中斷");
 });
@@ -332,19 +337,14 @@ test("mobile-02: a running turn's timeline has its steps, the loader on the one 
   const rows = [...root.querySelectorAll(".steps > *")].map((e) =>
     e.classList.contains("thought")
       ? `思考:${e.tagName}`
-      : `${e.querySelector(".tool-step-name")?.textContent} ${e.querySelector(".tool-step-target")?.textContent}:${
-          e
-            .querySelector(".tool-step-summary svg")
-            ?.getAttribute("class")
-            ?.match(/lucide-[a-z-]+/)?.[0]
-        }`,
+      : `${e.querySelector(".tool-step-name")?.textContent} ${e.querySelector(".tool-step-target")?.textContent}:${stepIcon(e)}`,
   );
   // A thought is a line, not a button: nothing to open.
   expect(rows).toEqual([
     "思考:DIV",
     "已呼叫 MCP search/web:lucide-globe",
     "思考:DIV",
-    "正在呼叫 MCP calendar/list_events:lucide-loader-circle",
+    "正在呼叫 MCP calendar/list_events:tars-sprite",
   ]);
   expect(root.querySelector(".thought svg")?.getAttribute("class")).toContain("lucide-lightbulb");
 });
@@ -375,7 +375,8 @@ test("T115: the turn row: 已完成 · 42s, 處理中 counting each second on th
     />,
   );
   expect(turnText(done.root)).toBe("已完成 · 42s");
-  expect(done.root.querySelector(".turn .mark")?.textContent).toBe("T");
+  expect(done.root.querySelector(".turn .tars-mark")).not.toBeNull();
+  expect(done.root.querySelector(".turn .tars-sprite")).toBeNull();
   done.unmount();
 
   vi.useFakeTimers({ toFake: ["setInterval", "clearInterval", "Date"] });
@@ -391,9 +392,7 @@ test("T115: the turn row: 已完成 · 42s, 處理中 counting each second on th
     />,
   );
   expect(turnText(running.root)).toBe("處理中 · 12s");
-  expect(running.root.querySelector(".turn svg")?.getAttribute("class")).toContain(
-    "lucide-loader-circle",
-  );
+  expect(running.root.querySelector(".turn .tars-sprite.wheel")).not.toBeNull();
   await act(async () => void vi.advanceTimersByTime(1_000));
   expect(turnText(running.root)).toBe("處理中 · 13s");
   running.unmount();
@@ -1187,7 +1186,7 @@ test("E3: 壓縮中 while it runs; its end, when not a summary, is a card saying
   const line = await render(<Thread state={{ ...compacted(), compacting: true }} />);
   const status = line.root.querySelector(".turn-status");
   expect([status?.textContent, status?.getAttribute("role")]).toEqual(["壓縮中…", "status"]);
-  expect(status?.querySelector("svg")?.getAttribute("class")).toContain("lucide-loader-circle");
+  expect(status?.querySelector(".tars-sprite.wheel")).not.toBeNull();
   const ends: [NonNullable<State["compactEnd"]>, string, string][] = [
     [
       { state: "skipped" },
@@ -1286,17 +1285,6 @@ test("the empty page keeps its sprite and has no style", async () => {
   const { root } = await render(<Thread state={{ ...initial, connection: "open" }} />);
   expect(root.querySelector(".empty-state .tars-sprite")?.className).toBe("tars-sprite idle");
   expect(root.querySelector("[style], style")).toBeNull();
-});
-
-test("the sprite takes its colour only while the local end is online", async () => {
-  const sprite = async (online: boolean) =>
-    (
-      await render(<Thread state={{ ...initial, connection: "open", relay: { online } }} />)
-    ).root.querySelector(".empty-state .tars-sprite")?.className;
-  expect([await sprite(true), await sprite(false)]).toEqual([
-    "tars-sprite idle online",
-    "tars-sprite idle",
-  ]);
 });
 
 test("a skill's message shows as typed; a sentence typed to look like one, as it is", async () => {

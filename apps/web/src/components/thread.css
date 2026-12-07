@@ -93,17 +93,10 @@
   border-bottom: 1px solid var(--line);
   border-radius: 0;
 }
-.turn .mark {
-  width: 18px;
-  height: 18px;
-  border-radius: 5px;
-  border: 1px solid var(--line-strong);
-  display: grid;
-  place-items: center;
-  font-size: 10px;
-  font-weight: 700;
-  color: var(--fg);
-  flex: none;
+.turn .tars-mark {
+  width: 16px;
+  height: 16px;
+  background-size: 64px 16px;
 }
 .turn .turn-text {
   flex: 1;

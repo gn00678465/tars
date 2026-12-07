@@ -647,7 +647,7 @@ export function App({
   const fork = chosen?.fork;
 
   return (
-    <div className="app-viewport">
+    <div className="app-viewport" data-reach={reached}>
       <h1 className="sr-only">TARS 本機 Agent 遠端介面</h1>
       {/* Live regions are there before what they say, or a screen reader may miss it. */}
       <div className="sr-only" role="alert" aria-live="assertive">

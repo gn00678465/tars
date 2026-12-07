@@ -137,6 +137,9 @@
 }
 .side-bar .brand {
   flex: 1;
+  display: flex;
+  align-items: center;
+  gap: 8px;
   font-weight: 600;
   letter-spacing: 0.04em;
 }

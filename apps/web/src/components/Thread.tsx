@@ -37,7 +37,6 @@ import {
   waitingText,
 } from "./records.ts";
 import { effortName } from "./RunSetup.tsx";
-import { reach } from "./StatusBar.tsx";
 import { clock, duration, hhmm } from "./time.ts";
 import { type FormHooks, UI_SHOW, UiForm } from "./UiForm.tsx";
 import { Marker } from "./ui/marker.tsx";
@@ -167,10 +166,11 @@ function ToolStep({ call, result }: { call: ToolCall; result: ToolResult | undef
         {...(open ? { "aria-controls": body } : {})}
         onClick={() => setOpen(!open)}
       >
-        <Icon
-          name={result === undefined ? "loader" : toolIcon(call.name)}
-          {...(result === undefined ? { className: "spin" } : {})}
-        />
+        {result === undefined ? (
+          <span className="tars-sprite wheel sm" aria-hidden="true" />
+        ) : (
+          <Icon name={toolIcon(call.name)} />
+        )}
         <span className="what">
           <span className="tool-step-name">{name}</span>{" "}
           <span className="tool-step-target">{toolTarget(call)}</span>
@@ -488,10 +488,11 @@ function TurnRow({
   const took = turnElapsed(status, time, now);
   const inner = (
     <>
-      <span className="mark" aria-hidden="true">
-        T
-      </span>
-      {status === "started" ? <Icon name="loader" className="spin" /> : null}
+      {/* TARS stands by a turn, and rolls while it runs. */}
+      <span
+        className={status === "started" ? "tars-sprite wheel sm" : "tars-mark"}
+        aria-hidden="true"
+      />
       <span className="turn-text">
         {TURN_TEXT[status]}
         {took === undefined ? null : (
@@ -865,7 +866,7 @@ function CompactingLine() {
   return (
     <MessageScrollerItem className="turn-status" role="status">
       <div className="proc">
-        <Icon name="loader" className="spin" />
+        <span className="tars-sprite wheel sm" aria-hidden="true" />
         <span className="what">壓縮中…</span>
       </div>
     </MessageScrollerItem>
@@ -973,12 +974,7 @@ export function Thread(props: ThreadProps) {
   if (conv === undefined && items.length === 0)
     return (
       <MessageScrollerItem className="empty-state">
-        <span
-          className={
-            reach(props.state) === "online" ? "tars-sprite idle online" : "tars-sprite idle"
-          }
-          aria-hidden="true"
-        />
+        <span className="tars-sprite idle" aria-hidden="true" />
         {props.welcome === true ? (
           <>
             <h2>已連線至本機 TARS</h2>

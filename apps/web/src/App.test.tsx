@@ -77,7 +77,21 @@ test("the sidebar header says TARS, not the old bars", async () => {
   const { root, unmount } = await render(<App socket={h.socket} now={h.now} />);
   await act(async () => h.last().ready());
   expect(root.querySelector(".side-bar .head .brand")?.textContent).toBe("TARS");
+  expect(root.querySelector(".side-bar .head .brand .tars-mark")).not.toBeNull();
   expect(root.querySelector(".tars-monolith")).toBeNull();
+  unmount();
+});
+
+test("TARS is in colour only while the local end is online: the page root says which", async () => {
+  const h = socketHarness();
+  const { root, unmount } = await render(<App socket={h.socket} now={h.now} />);
+  const reachOf = () => root.querySelector(".app-viewport")?.getAttribute("data-reach");
+  expect(reachOf()).toBe("connecting");
+  await act(async () => h.last().ready());
+  await act(async () => h.last().receive(server("relay.status", { online: true })));
+  expect(reachOf()).toBe("online");
+  await act(async () => h.last().receive(server("relay.status", { online: false })));
+  expect(reachOf()).toBe("offline");
   unmount();
 });
 
