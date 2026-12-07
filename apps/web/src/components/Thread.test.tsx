@@ -1281,6 +1281,43 @@ test("P3b: more than 20 lines open the rest on a button and fold back", async ()
   expect([out()?.split("\n").length, more().textContent]).toEqual([25, "收合至前 20 行"]);
 });
 
+test("a reply's own usage sits above its buttons; a tool-only step's stays where it came", async () => {
+  const spent = (seq: number, costUsd: number) =>
+    ({
+      seq,
+      turn: T,
+      kind: "usage",
+      inputTokens: 10,
+      outputTokens: 2,
+      costUsd,
+      costSource: "provider",
+    }) as WireItem;
+  const { root } = await render(
+    <Thread
+      state={base({
+        items: [
+          user(1),
+          reply(2, { text: "" }),
+          call(3, "call-00000001"),
+          spent(4, 0.001),
+          result(5, "call-00000001", "done"),
+          reply(6, { text: "完成了。" }),
+          spent(7, 0.002),
+        ],
+      })}
+    />,
+  );
+  const order = [...root.querySelectorAll(".reply, .usage, .acts")].map((e) =>
+    e.classList.contains("usage") ? (e.querySelector(".num")?.textContent ?? "") : e.className,
+  );
+  expect(order).toEqual([
+    "in 10 · out 2 · $0.001",
+    "reply msg-assistant-text",
+    "in 10 · out 2 · $0.002",
+    "acts",
+  ]);
+});
+
 test("the empty page keeps its sprite and has no style", async () => {
   const { root } = await render(<Thread state={{ ...initial, connection: "open" }} />);
   expect(root.querySelector(".empty-state .tars-sprite")?.className).toBe("tars-sprite idle");

@@ -296,10 +296,13 @@ const readable = (item: Extract<WireItem, { kind: "assistant" }>) =>
 function Reply({
   item,
   reply,
+  usage,
   ctx,
 }: {
   item: Extract<WireItem, { kind: "assistant" }>;
   reply: string;
+  /** Its step's usage lines, drawn above the buttons so the last one closes the reply. */
+  usage: readonly Extract<WireItem, { kind: "usage" }>[];
   ctx: Ctx;
 }) {
   const { copied, copy } = useCopy();
@@ -313,6 +316,9 @@ function Reply({
           <p className="t-dim">{`${cut(item.truncated)}${ASSISTANT_STATE[item.state] ?? ""}`}</p>
         ) : null}
       </div>
+      {usage.map((u) => (
+        <Usage key={u.seq} item={u} />
+      ))}
       <div className="acts">
         <button
           type="button"
@@ -414,15 +420,53 @@ function Usage({ item }: { item: Extract<WireItem, { kind: "usage" }> }) {
 const replyId = (items: readonly WireItem[], turn: string, before = Infinity) =>
   `${turn}:${items.filter((x) => x.kind === "assistant" && x.turn === turn && x.seq < before).length}`;
 
+type Usages = ReadonlyMap<number, readonly Extract<WireItem, { kind: "usage" }>[]>;
+
+/**
+ * Each readable reply's usage lines, by the reply's seq. The local end writes a step's usage after
+ * its reply and tool calls and before the next step's reply; a tool-only step's stay where they came.
+ */
+function replyUsages(rest: readonly WireItem[]): Usages {
+  const out = new Map<number, Extract<WireItem, { kind: "usage" }>[]>();
+  let reply: Extract<WireItem, { kind: "assistant" }> | undefined;
+  for (const item of rest) {
+    if (item.kind === "assistant" || item.kind === "user")
+      reply = item.kind === "assistant" ? item : undefined;
+    else if (
+      item.kind === "usage" &&
+      reply !== undefined &&
+      reply.turn === item.turn &&
+      readable(reply)
+    )
+      out.set(reply.seq, [...(out.get(reply.seq) ?? []), item]);
+  }
+  return out;
+}
+
 /** One item where it came in the turn; tool calls are drawn as the timeline's steps instead. */
-function One({ item, rest, ctx }: { item: WireItem; rest: readonly WireItem[]; ctx: Ctx }) {
+function One({
+  item,
+  rest,
+  usages,
+  ctx,
+}: {
+  item: WireItem;
+  rest: readonly WireItem[];
+  usages: Usages;
+  ctx: Ctx;
+}) {
   switch (item.kind) {
     case "user":
     case "tool_result":
       return null;
     case "assistant":
       return readable(item) ? (
-        <Reply item={item} reply={replyId(rest, item.turn, item.seq)} ctx={ctx} />
+        <Reply
+          item={item}
+          reply={replyId(rest, item.turn, item.seq)}
+          usage={usages.get(item.seq) ?? []}
+          ctx={ctx}
+        />
       ) : null;
     case "tool_call": {
       const result = ctx.results.get(item.callId);
@@ -438,7 +482,7 @@ function One({ item, rest, ctx }: { item: WireItem; rest: readonly WireItem[]; c
       );
     }
     case "usage":
-      return <Usage item={item} />;
+      return [...usages.values()].some((us) => us.includes(item)) ? null : <Usage item={item} />;
     case "error":
       return (
         <ErrorCard
@@ -582,6 +626,7 @@ function TurnView({
   const lines = (seq: number) =>
     ctx.records.get(seq)?.map((line) => <Record key={line.key} line={line} ctx={ctx} />);
   const unsure = status === "interrupted" ? uncertainCalls(rest) : [];
+  const usages = replyUsages(rest);
   return (
     <>
       {status === undefined ? null : (
@@ -613,7 +658,7 @@ function TurnView({
       {group.user === undefined ? null : lines(group.user.seq)}
       {rest.map((item) => (
         <Fragment key={item.seq}>
-          <One item={item} rest={rest} ctx={ctx} />
+          <One item={item} rest={rest} usages={usages} ctx={ctx} />
           {lines(item.seq)}
         </Fragment>
       ))}
