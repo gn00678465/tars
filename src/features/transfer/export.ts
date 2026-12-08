@@ -12,7 +12,7 @@ import { SECRET_TYPES, type SecretType } from "../script/secret.ts";
 import { LOCK_FILE } from "../script/supply.ts";
 import { TARS_VERSION } from "../serve/command.ts";
 import { wikiLockSpec } from "../wiki/db.ts";
-import { AGENT_DB, packArchive, WIKI_DB, type ManifestInfo } from "./archive.ts";
+import { AGENT_DB, isExportPath, packArchive, WIKI_DB, type ManifestInfo } from "./archive.ts";
 import {
   exportableNames,
   isImportableSegment,
@@ -83,6 +83,14 @@ export async function exportTo(paths: TarsPaths, out: string, now: Date): Promis
     wikiSyncLock?.release();
     await rm(work, { recursive: true, force: true });
   }
+  for (const path of files.keys())
+    if (!isExportPath(path)) {
+      const [top, ...rest] = path.split("/");
+      warn(
+        `${join(top === "config" ? paths.config : paths.data, ...rest)} 的路徑匯入時不接受，沒有匯出`,
+      );
+      files.delete(path);
+    }
   if (files.size === 0)
     throw new TarsError(`${paths.data} 與 ${paths.config} 都沒有可匯出的資料，沒有寫出 ${out}`);
   const archive = await packArchive(

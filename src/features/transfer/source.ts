@@ -128,11 +128,13 @@ function skipKind(name: string): "隱藏" | "備份" | undefined {
   return undefined;
 }
 
+const hasControlChar = (name: string) => [...name].some((c) => c < " " || c === "\x7f");
+
 export const isImportableSegment = (name: string) =>
   name !== "" &&
   name !== ".." &&
   !name.includes("\\") &&
-  !name.includes("\0") &&
+  !hasControlChar(name) &&
   skipKind(name) === undefined;
 
 export async function exportableNames(dir: Dir, warn: Warn): Promise<string[]> {
@@ -149,7 +151,7 @@ export async function exportableNames(dir: Dir, warn: Warn): Promise<string[]> {
       );
     else if (!isImportableSegment(e.name))
       warn(
-        `${shown} 的名稱含反斜線，匯入時不接受，${e.isDirectory() ? "裡面的檔案都" : ""}沒有匯出`,
+        `${shown} 的名稱含反斜線或控制字元，匯入時不接受，${e.isDirectory() ? "裡面的檔案都" : ""}沒有匯出`,
       );
     else names.push(e.name);
   }

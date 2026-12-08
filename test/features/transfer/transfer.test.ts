@@ -21,7 +21,12 @@ import type { SecretStore } from "../../../src/core/secrets.ts";
 import { acquireLock, acquireLockAt, MIGRATIONS, openDb } from "../../../src/features/agent/db.ts";
 import { readApproved } from "../../../src/features/script/supply.ts";
 import { TARS_VERSION } from "../../../src/features/serve/command.ts";
-import { MANIFEST, packArchive, tarEntries } from "../../../src/features/transfer/archive.ts";
+import {
+  isExportPath,
+  MANIFEST,
+  packArchive,
+  tarEntries,
+} from "../../../src/features/transfer/archive.ts";
 import { openIn, openRoot, readIn, type Dir } from "../../../src/features/transfer/source.ts";
 import { openWikiDb, wikiLockSpec } from "../../../src/features/wiki/db.ts";
 import { run } from "../../../src/main.ts";
@@ -505,8 +510,8 @@ describe("export leaves hidden files and backups behind, each named", () => {
       "data/playbooks/notes/extra.md",
     ]);
     expect(warnings(d)).toEqual([
-      `${join(playbooks, "a\\b.md")} 的名稱含反斜線，匯入時不接受，沒有匯出`,
-      `${join(playbooks, "x\\y")} 的名稱含反斜線，匯入時不接受，裡面的檔案都沒有匯出`,
+      `${join(playbooks, "a\\b.md")} 的名稱含反斜線或控制字元，匯入時不接受，沒有匯出`,
+      `${join(playbooks, "x\\y")} 的名稱含反斜線或控制字元，匯入時不接受，裡面的檔案都沒有匯出`,
     ]);
     const dst = machine();
     const { code, d: id } = await tars(dst, "import", out);
@@ -515,6 +520,88 @@ describe("export leaves hidden files and backups behind, each named", () => {
     expect(readFileSync(join(dst.paths.playbooks, "daily.md"), "utf8")).toBe(
       readFileSync(join(playbooks, "daily.md"), "utf8"),
     );
+  });
+});
+
+describe("export writes only paths import accepts", () => {
+  const importsInto = async (out: string) => {
+    const dst = machine();
+    const { code, d } = await tars(dst, "import", out);
+    expect(d.io.stderr).toEqual([]);
+    expect(code).toBe(0);
+    return dst;
+  };
+
+  test("a newline in a name, in playbooks, wiki and packages", async () => {
+    const src = await sourceMachine();
+    const { playbooks, wiki, scripts } = src.paths;
+    const skipped = [
+      join(playbooks, "a\nb.md"),
+      join(wiki, "a\nb.md"),
+      join(scripts, "packages", "a\nb"),
+    ];
+    for (const f of skipped) write(f, "left behind\n");
+    const { out, d } = await exportOf(src);
+    expect(names(out).filter((n) => n.includes("\n"))).toEqual([]);
+    expect(warnings(d).toSorted()).toEqual(
+      skipped.map((f) => `${f} 的名稱含反斜線或控制字元，匯入時不接受，沒有匯出`).toSorted(),
+    );
+    const dst = await importsInto(out);
+    expect(readFileSync(join(dst.paths.wiki, "index.md"), "utf8")).toBe("# index\n");
+  });
+
+  test("every path in the archive passes import's check, whatever the names on disk", async () => {
+    const src = await sourceMachine();
+    const { playbooks, wiki, scripts } = src.paths;
+    const odd = [
+      "new\nline",
+      "tab\there",
+      "cr\rhere",
+      "back\\slash",
+      "bell\x07",
+      "esc\x1b",
+      "del\x7f",
+      "line\u2028sep",
+      "para\u2029sep",
+      "中文名稱",
+      "emoji😀",
+      "e\u0301",
+      "長".repeat(80),
+      "x".repeat(250),
+    ];
+    for (const name of odd) {
+      write(join(playbooks, `${name}.md`), "page\n");
+      write(join(playbooks, name.slice(0, 200), "inside.md"), "page\n");
+      write(join(wiki, `${name}.md`), "page\n");
+      write(join(scripts, "packages", name), "");
+    }
+    const { out, d } = await exportOf(src);
+    const entries = archived(out);
+    const listed = (
+      JSON.parse(new TextDecoder().decode(entries.get(MANIFEST))) as { files: { path: string }[] }
+    ).files.map((f) => f.path);
+    expect(listed.toSorted()).toEqual(names(out));
+    expect(names(out).filter((n) => !isExportPath(n))).toEqual([]);
+    for (const kept of ["中文名稱", "emoji😀", "e\u0301", "長".repeat(80)])
+      expect(names(out)).toContain(`data/playbooks/${kept}.md`);
+    expect(warnings(d).filter((w) => w.endsWith("的路徑匯入時不接受，沒有匯出")).length).toBe(
+      4 * 2,
+    );
+    await importsInto(out);
+  });
+
+  test("a script whose current points at a version name import refuses", async () => {
+    const src = await sourceMachine();
+    const lib = join(src.paths.scripts, "library");
+    installSample(src.paths.scripts, "slash-version", undefined, "a\\b");
+    installSample(src.paths.scripts, "newline-version", undefined, "a\nb");
+    const { out, d } = await exportOf(src);
+    expect(names(out).filter((n) => /slash-version|newline-version/.test(n))).toEqual([]);
+    expect(warnings(d)).toEqual([
+      `${join(lib, "newline-version", "current")} 指向 versions/a\nb，不是同一支腳本 versions/ 之下可匯出的版本，腳本 newline-version 沒有匯出`,
+      `${join(lib, "slash-version", "current")} 指向 versions/a\\b，不是同一支腳本 versions/ 之下可匯出的版本，腳本 slash-version 沒有匯出`,
+    ]);
+    await importsInto(out);
   });
 });
 

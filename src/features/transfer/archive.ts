@@ -54,7 +54,7 @@ const EXPORT_PATHS: readonly RegExp[] = [
   /^config\/(config\.toml|models\.json)$/,
 ];
 
-const isExportPath = (path: string) =>
+export const isExportPath = (path: string) =>
   path.split("/").every(isImportableSegment) && EXPORT_PATHS.some((r) => r.test(path));
 
 const byPath = (a: { path: string }, b: { path: string }) =>
