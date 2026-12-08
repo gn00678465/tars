@@ -106,9 +106,9 @@ describe("T80 layer 2", () => {
 });
 
 describe("T81 PREAMBLE", () => {
-  test("the eight tools, the MCP line, the search paragraph, and the tags' words", () => {
+  test("the nine tools, the MCP line, the search paragraph, and the tags' words", () => {
     expect(PREAMBLE).toContain(
-      "能用的工具有 skill_load、file_read、tars、ui_show、ask_owner、mcp_list、mcp_describe、mcp_call，用法寫在各自的工具說明裡。",
+      "能用的工具有 skill_load、file_read、tars、ui_show、ask_owner、chart_show、mcp_list、mcp_describe、mcp_call，用法寫在各自的工具說明裡。",
     );
     expect(PREAMBLE).toContain(
       "- mcp_list、mcp_describe、mcp_call 用擁有者接上的 MCP server，可用的 server 寫在 <tars-context>，對話中途的變動寫在 <tars-change>。mcp_call 呼叫標示唯讀、定義也沒變的工具時直接執行，其他的會先問擁有者核准；被拒絕時不要換個方式再試。",

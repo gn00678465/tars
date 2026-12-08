@@ -432,3 +432,21 @@ describe("bookkeeping.md (beancount-ledger for tars claude)", () => {
     ).toBe(true);
   });
 });
+
+describe("chart_show in the rules", () => {
+  test("listed with the web-only tools, and only the numbers the tools returned", () => {
+    expect(PREAMBLE).toContain("- ui_show、ask_owner 與 chart_show 只在遠端網頁能用。");
+    const chart = PREAMBLE.split("\n").find((l) => l.startsWith("- 擁有者要看走勢")) ?? "";
+    for (const part of [
+      "用 chart_show",
+      "只畫這個對話裡工具結果出現過的數字",
+      "不估算、不補值、不編造",
+      "取不到就說取不到，不畫圖",
+      "終端不能畫，改用文字表格",
+    ])
+      expect(chart).toContain(part);
+    const spec = MODEL_TOOL_SPECS.find((t) => t.name === "chart_show");
+    expect(spec?.description).toContain("數字只能取自這個對話裡工具結果出現過的值");
+    expect(spec?.description).toEndWith("只在遠端網頁能用，這次能不能用看最後一個 <tars-status>。");
+  });
+});

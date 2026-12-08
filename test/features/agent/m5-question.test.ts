@@ -82,13 +82,14 @@ async function answered(h: PiHarness, turn: ReturnType<PiHarness["turn"]>) {
 }
 
 describe("T107 第 0 層", () => {
-  test("T107(a) 八個工具的順序，ask_owner 的說明逐字相同", () => {
+  test("T107(a) 九個工具的順序，ask_owner 的說明逐字相同", () => {
     expect(MODEL_TOOL_SPECS.map((t) => t.name)).toEqual([
       "skill_load",
       "file_read",
       "ui_show",
       "tars",
       "ask_owner",
+      "chart_show",
       "mcp_list",
       "mcp_describe",
       "mcp_call",
@@ -121,6 +122,7 @@ describe("T107 第 0 層", () => {
       "tars",
       "ui_show",
       "ask_owner",
+      "chart_show",
       "mcp_list",
       "mcp_describe",
       "mcp_call",
@@ -151,14 +153,14 @@ describe("T107 第 0 層", () => {
     expect(h.frontend.asked).toEqual([]);
   });
 
-  test("T107(e) thinkingKey 用的是八個工具", async () => {
+  test("T107(e) thinkingKey 用的是九個工具", async () => {
     const h = await remote();
     h.fake.reply(text("好"));
     const out = ended(await h.turn("嗨"));
     const system = buildSystem(await loadBoot(h.paths));
     const key = (tools: typeof MODEL_TOOL_SPECS) =>
       thinkingKey({ system, tools, compactionId: "" });
-    expect(MODEL_TOOL_SPECS).toHaveLength(8);
+    expect(MODEL_TOOL_SPECS).toHaveLength(9);
     expect(store.getConversation(h.db, out.convId).thinkingKey).toBe(key(MODEL_TOOL_SPECS));
     expect(key(MODEL_TOOL_SPECS.filter((t) => t.name !== "ask_owner"))).not.toBe(
       key(MODEL_TOOL_SPECS),

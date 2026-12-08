@@ -4,6 +4,7 @@ import { cpSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import {
   parseServer,
+  readChart,
   PROTOCOL_VERSION,
   skillInvocationText,
   SKILL_TEXT,
@@ -11,6 +12,7 @@ import {
   type FrameToRelay,
   type ServerMessage,
   type WireApproval,
+  type WireItem,
   type WireStatus,
 } from "@tars/protocol";
 import { utcDay } from "../../../src/features/agent/catalog.ts";
@@ -30,6 +32,7 @@ import { wireLookup } from "../../../src/features/serve/wire.ts";
 import type { Verdict } from "../../../src/features/serve/access.ts";
 import { tarsCall, text, toolUse } from "../../fakes/anthropic.ts";
 import sample from "../../../apps/web/src/components/ledger-form.sample.json";
+import chartSample from "../../../apps/web/src/components/institutional-chart.sample.json";
 import { seedTurn } from "../agent/db-fixture.ts";
 import { tempHome, testDeps } from "../../helpers.ts";
 import {
@@ -1854,6 +1857,34 @@ describe("conv.archive: putting a conversation away from a page", () => {
   });
 });
 
+describe("chart_show: the page draws the chart from the stored call", () => {
+  test("the call reaches the page whole, and a page opening the conversation later gets it again", async () => {
+    const s = await setup();
+    await s.ready(CONN_A);
+    s.h.fake.reply(toolUse("tu1", "chart_show", chartSample), text("畫好了"));
+    await s.msg(CONN_A, "turn.submit", {
+      requestId: "r-1",
+      text: "畫出近期三大法人的買賣金額走勢",
+    });
+    await until(() => ended(s, CONN_A));
+    await s.d.running;
+    const conv = store.findTurnByRequest(s.db, "r-1")!.convId;
+
+    await s.ready(CONN_B);
+    const open = await s.msg(CONN_B, "conv.open", {}, { conv });
+    const items = (reply(s, CONN_B, open)!.p as { items: WireItem[] }).items;
+    const call = items.find((i) => i.kind === "tool_call" && i.name === "chart_show");
+    if (call?.kind !== "tool_call") throw new Error("no chart_show call in the snapshot");
+    expect(call.truncated).toBe(false);
+    expect(readChart(JSON.parse(call.input))).toEqual({ ok: true, chart: chartSample as never });
+    expect(items.find((i) => i.kind === "tool_result" && i.callId === call.callId)).toMatchObject({
+      status: "done",
+      text: "已在網頁顯示圖表「三大法人買賣超（近 20 個交易日）」。",
+    });
+    allValid(s);
+  });
+});
+
 describe("ui.submit: a form shown by ui_show, sent from a page", () => {
   const values = {
     date: "2026-11-23",
@@ -2200,6 +2231,7 @@ describe("/beancount-ledger from the web page: the fava-ledger version, no shell
       const tools = (r.body.tools as { name: string }[]).map((t) => t.name).toSorted();
       expect(tools).toEqual([
         "ask_owner",
+        "chart_show",
         "file_read",
         "mcp_call",
         "mcp_describe",

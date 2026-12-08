@@ -72,6 +72,7 @@ describe("T41 the tools", () => {
       "ui_show",
       "tars",
       "ask_owner",
+      "chart_show",
     ]);
     expect(TOOL_SPECS[1]?.description).toEndWith("例如 tars-mode/playbooks/<名稱>.md。");
     expect(TOOL_SPECS[2]?.description).toEndWith(
@@ -138,6 +139,7 @@ describe("T41 the tools", () => {
       "tars",
       "ui_show",
       "ask_owner",
+      "chart_show",
     ]);
     for (const t of ext.tools ?? [])
       expect(t.outputLimits?.maxBytes ?? 0).toBeGreaterThan(TOOL_RESULT_BYTES_MAX);

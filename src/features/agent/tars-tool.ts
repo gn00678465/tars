@@ -1,4 +1,13 @@
-import { approvalProblem } from "@tars/protocol";
+import {
+  approvalProblem,
+  CHART_LABEL_CHARS,
+  CHART_NAME_CHARS,
+  CHART_POINTS,
+  CHART_SERIES,
+  CHART_TITLE_CHARS,
+  CHART_TYPES,
+  CHART_UNIT_CHARS,
+} from "@tars/protocol";
 import { mkdir } from "node:fs/promises";
 import { relative, resolve, sep } from "node:path";
 import {
@@ -258,6 +267,46 @@ export const TOOL_SPECS: readonly ToolSpec[] = [
         },
       },
       required: ["title", "questions"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "chart_show",
+    description:
+      "在遠端網頁的對話裡畫一張折線圖（line，看走勢）或長條圖（bar，比較各期的量），只顯示、不能互動。數字只能取自這個對話裡工具結果出現過的值，原樣填入，不估算、不補值，缺的填 null；單位寫原始數字的單位（例如元），網頁會自己換成萬或億。只在遠端網頁能用，這次能不能用看最後一個 <tars-status>。",
+    inputSchema: {
+      type: "object",
+      properties: {
+        title: { type: "string", maxLength: CHART_TITLE_CHARS },
+        type: { type: "string", enum: CHART_TYPES },
+        labels: {
+          type: "array",
+          minItems: 1,
+          maxItems: CHART_POINTS,
+          items: { type: "string", maxLength: CHART_LABEL_CHARS },
+          description: "X 軸的標籤，例如日期 12-07",
+        },
+        series: {
+          type: "array",
+          minItems: 1,
+          maxItems: CHART_SERIES,
+          items: {
+            type: "object",
+            properties: {
+              name: { type: "string", maxLength: CHART_NAME_CHARS },
+              values: {
+                type: "array",
+                items: { type: ["number", "null"] },
+                description: "和 labels 一一對應，個數相同",
+              },
+            },
+            required: ["name", "values"],
+            additionalProperties: false,
+          },
+        },
+        unit: { type: "string", maxLength: CHART_UNIT_CHARS },
+      },
+      required: ["title", "type", "labels", "series"],
       additionalProperties: false,
     },
   },

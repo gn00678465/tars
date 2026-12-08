@@ -261,7 +261,7 @@ describe("checks, on scripted replies", () => {
       "<tars-time>2026-12-16 19:30 星期三 Asia/Taipei（UTC+08:00）</tars-time>",
     );
     expect(blocks.at(-2)?.text).toBe(
-      "<tars-status>\n入口：遠端網頁\n可用：ui_show、ask_owner\n核准模式：Manual\n</tars-status>",
+      "<tars-status>\n入口：遠端網頁\n可用：ui_show、ask_owner、chart_show\n核准模式：Manual\n</tars-status>",
     );
   }, 60_000);
 

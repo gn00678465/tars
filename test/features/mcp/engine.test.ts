@@ -18,13 +18,14 @@ afterEach(stopEngines);
 const READ = ["mcp_call", { server: "search", tool: "web_search", arguments: { q: "x" } }] as const;
 
 describe("T64 layer 0", () => {
-  test("(a) eight tools in order, the three MCP descriptions word for word", () => {
+  test("(a) nine tools in order, the three MCP descriptions word for word", () => {
     expect(MODEL_TOOL_SPECS.map((t) => t.name)).toEqual([
       "skill_load",
       "file_read",
       "ui_show",
       "tars",
       "ask_owner",
+      "chart_show",
       "mcp_list",
       "mcp_describe",
       "mcp_call",
@@ -91,6 +92,7 @@ describe("T65 the two extensions", () => {
       "tars",
       "ui_show",
       "ask_owner",
+      "chart_show",
       "mcp_list",
       "mcp_describe",
       "mcp_call",

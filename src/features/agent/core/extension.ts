@@ -1,4 +1,3 @@
-// tars inside Pi: its five tools, the system sections, and the tool and compaction hooks.
 import type { Context } from "@earendil-works/chord/context";
 import {
   CompactionTask,
@@ -30,6 +29,7 @@ import { classify, REFUSAL_TEXT, toolText } from "../tars-tool.ts";
 import type { ToolOutcome } from "../tools.ts";
 import type { Refusal, SystemBlock, ToolCallEndState } from "../types.ts";
 import { uiShow } from "../ui-form.ts";
+import { chartShow } from "../chart.ts";
 import { withContextBreakpoint } from "./cache-point.ts";
 import {
   approvalGate,
@@ -273,6 +273,18 @@ export function createTarsExtension(host: ExtensionHost, opts: ExtensionOptions)
         if (place === undefined || q?.answer == null) return result(TEXT.noTurn, "failed");
         settle(place.key, { status: "done" });
         return result(answerText(q.body, q.answer), "done");
+      },
+    }),
+    defineTool({
+      ...spec("chart_show"),
+      executionMode: "sequential",
+      execute: async (args, api, ctx) => {
+        const t = liveOf(api);
+        const place = await placeOf(api, ctx);
+        if (t === undefined || place === undefined) return result(TEXT.noTurn, "failed");
+        const o = chartShow(args, t.frontend.via);
+        settle(place.key, o);
+        return fromOutcome(o);
       },
     }),
   ];
