@@ -433,6 +433,32 @@ describe("bookkeeping.md (beancount-ledger for tars claude)", () => {
   });
 });
 
+describe("after the owner denies a card", () => {
+  const lines = PREAMBLE.split("\n");
+  const line = (start: string) => lines.find((l) => l.startsWith(start)) ?? "";
+
+  test("a later request for the same thing brings the card again, not a question in words", () => {
+    expect(PREAMBLE).not.toContain("不要換個方式再試");
+    const tars = line("- tars 只執行白名單內的子指令");
+    expect(tars).toContain("被拒絕時不要改用別的子指令、腳本或參數繞過");
+    expect(tars).toContain(
+      "擁有者之後再提出同樣或相關的需求，就直接再發起同一個動作，讓核准卡再出現，不要先用文字徵求同意",
+    );
+    const mcp = line("- mcp_list、mcp_describe、mcp_call");
+    expect(mcp).toContain("被拒絕時不要改用別的工具或 server 繞過");
+    expect(mcp).toContain(
+      "擁有者之後再提出同樣或相關的需求，就直接再呼叫同一個工具，讓核准卡再出現，不要先用文字徵求同意",
+    );
+  });
+
+  test("ledger-chat.md says the same for fava-ledger", () => {
+    const text = ledgerChat();
+    expect(text).not.toContain("不要換個方式再試");
+    expect(text).toContain("被拒絕時不要改用別的子指令或參數繞過");
+    expect(text).toContain("直接再執行同一個子指令，讓核准卡再出現，不要先用文字徵求同意");
+  });
+});
+
 describe("chart_show in the rules", () => {
   test("listed with the web-only tools, and only the numbers the tools returned", () => {
     expect(PREAMBLE).toContain("- ui_show、ask_owner 與 chart_show 只在遠端網頁能用。");

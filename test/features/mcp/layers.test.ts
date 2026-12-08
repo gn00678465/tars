@@ -111,7 +111,7 @@ describe("T81 PREAMBLE", () => {
       "能用的工具有 skill_load、file_read、tars、ui_show、ask_owner、chart_show、mcp_list、mcp_describe、mcp_call，用法寫在各自的工具說明裡。",
     );
     expect(PREAMBLE).toContain(
-      "- mcp_list、mcp_describe、mcp_call 用擁有者接上的 MCP server，可用的 server 寫在 <tars-context>，對話中途的變動寫在 <tars-change>。mcp_call 呼叫標示唯讀、定義也沒變的工具時直接執行，其他的會先問擁有者核准；被拒絕時不要換個方式再試。",
+      "- mcp_list、mcp_describe、mcp_call 用擁有者接上的 MCP server，可用的 server 寫在 <tars-context>，對話中途的變動寫在 <tars-change>。mcp_call 呼叫標示唯讀、定義也沒變的工具時直接執行，其他的會先出核准卡問擁有者。被拒絕時不要改用別的工具或 server 繞過；擁有者之後再提出同樣或相關的需求，就直接再呼叫同一個工具，讓核准卡再出現，不要先用文字徵求同意。",
     );
     expect(PREAMBLE).not.toContain("四個");
     for (const t of MODEL_TOOL_SPECS) expect(PREAMBLE).toContain(t.name);
