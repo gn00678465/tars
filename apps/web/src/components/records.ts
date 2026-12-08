@@ -67,6 +67,7 @@ const TOOLS: Record<string, { verb: string; icon: IconName }> = {
   mcp_list: { verb: "列出 MCP", icon: "globe" },
   mcp_describe: { verb: "查看 MCP 工具", icon: "globe" },
   ui_show: { verb: "顯示表單", icon: "pen" },
+  chart_show: { verb: "顯示圖表", icon: "chart" },
   ask_owner: { verb: "提問", icon: "message" },
 };
 
@@ -106,6 +107,7 @@ export function toolTarget(call: ToolCall): string {
     case "mcp_list":
       return str(i["server"]) ?? "";
     case "ask_owner":
+    case "chart_show":
       return str(i["title"]) ?? "";
     default:
       return "";

@@ -14,11 +14,12 @@ import { assetsInlineLimit } from "./headers.ts";
  * ceil(m / 1000) * 1000 + 2000, never past 262,144 (M5-D19); past it, the mode and model menus,
  * the question card, voice, the MCP page and the Context sheet go to lazy chunks first.
  * Measured 248,474 after the redesign, with the mode and model menus, the full-access
- * confirmation, the recorder and the MCP page in lazy chunks.
+ * confirmation, the recorder and the MCP page in lazy chunks; 251,322 with chart_show, its
+ * drawing in a lazy chunk.
  * Measured by this file's own build, which leaves out the Cloudflare and _headers plugins: they
  * do not change the page's chunks.
  */
-const FIRST_LOAD_LIMIT = Math.ceil(248_474 / 1000) * 1000 + 2000;
+const FIRST_LOAD_LIMIT = Math.ceil(251_322 / 1000) * 1000 + 2000;
 
 /** Strings only zod 3 has, and only zod 4 has (research/a2ui_proto_result.md, Zod 4 (4)). */
 const ZOD3 = "Unrecognized key(s) in object";

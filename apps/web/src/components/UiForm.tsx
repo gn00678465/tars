@@ -79,11 +79,14 @@ export function toContext(context: Readonly<Record<string, unknown>>): UiContext
 }
 
 /**
- * Anything a form throws stays in its card: a chunk that would not load (a deploy replaced it
- * while this tab was open) asks for a reload, anything else (A2UI on a form it should have
- * refused) is said in a line. The rest of the thread is not touched.
+ * Anything a form or chart throws stays in its card: a chunk that would not load (a deploy
+ * replaced it while this tab was open) asks for a reload, anything else (A2UI on a form it should
+ * have refused) is said in a line. The rest of the thread is not touched.
  */
-class Guard extends Component<{ children: ReactNode; step: ReactNode }, { error?: unknown }> {
+export class Guard extends Component<
+  { children: ReactNode; step: ReactNode; noun: "表單" | "圖表" },
+  { error?: unknown }
+> {
   override state: { error?: unknown } = {};
   static getDerivedStateFromError(error: unknown) {
     return { error };
@@ -96,7 +99,9 @@ class Guard extends Component<{ children: ReactNode; step: ReactNode }, { error?
     return (
       <>
         <p className="ui-form-fallback">
-          {chunk ? "表單載不到，請重新整理頁面。" : "這張表單出錯了，無法顯示。"}
+          {chunk
+            ? `${this.props.noun}載不到，請重新整理頁面。`
+            : `這張${this.props.noun}出錯了，無法顯示。`}
         </p>
         {this.props.step}
       </>
@@ -117,7 +122,7 @@ export function UiForm(props: {
   step: ReactNode;
 }) {
   return (
-    <Guard step={props.step}>
+    <Guard step={props.step} noun="表單">
       <Form {...props} />
     </Guard>
   );

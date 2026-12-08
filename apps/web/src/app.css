@@ -440,6 +440,88 @@ th[aria-sort="descending"] .md-sort-mark::after {
   margin-bottom: 6px;
 }
 
+.chart-card {
+  margin: 0;
+  border-radius: var(--radius-card);
+  border: 1px solid var(--glass-edge);
+  background: var(--panel-solid);
+  box-shadow: inset 0 1px 0 var(--glass-rim);
+  overflow: hidden;
+}
+
+.chart-head {
+  padding: 9px 14px;
+  border-bottom: 1px solid var(--glass-edge);
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--muted-foreground);
+}
+
+.chart-title {
+  padding: 12px 14px 0;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--foreground);
+  overflow-wrap: anywhere;
+}
+
+.chart-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 6px 16px;
+  padding: 8px 14px 0;
+  font-size: 12.5px;
+  color: var(--muted-foreground);
+}
+
+.chart-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 14px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.chart-legend li {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--foreground);
+}
+
+.chart-unit {
+  margin: 0;
+  font-variant-numeric: tabular-nums;
+}
+
+.chart-plot {
+  padding: 4px 6px 10px 8px;
+}
+
+.chart-plot svg {
+  display: block;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.chart-plot text {
+  fill: var(--muted-foreground);
+}
+
+.chart-grid line {
+  stroke: var(--line);
+  stroke-width: 1;
+}
+
+.chart-zero {
+  stroke: var(--fg-3);
+  stroke-width: 1;
+}
+
 /*
  * The prototype's sheets and menus on shadcn's popups (Panel.tsx, RunSetup.tsx). The prototype's
  * classes give the look; these undo what the popups' own utilities add on top of it, and size and

@@ -38,6 +38,7 @@ import {
 } from "./records.ts";
 import { effortName } from "./RunSetup.tsx";
 import { clock, duration, hhmm } from "./time.ts";
+import { Chart, CHART_SHOW } from "./Chart.tsx";
 import { type FormHooks, UI_SHOW, UiForm } from "./UiForm.tsx";
 import { Marker } from "./ui/marker.tsx";
 import { MessageScrollerItem } from "./ui/message-scroller.tsx";
@@ -470,8 +471,12 @@ function One({
       ) : null;
     case "tool_call": {
       const result = ctx.results.get(item.callId);
-      // A form the local end refused to show stays a step only (m4_design_a2ui.md 1.5).
-      if (item.name !== UI_SHOW || (result !== undefined && result.status !== "done")) return null;
+      // Draw only what the local end reported shown, so the page agrees with what the model was
+      // told.
+      if (result !== undefined && result.status !== "done") return null;
+      if (item.name === CHART_SHOW)
+        return <Chart call={item} step={<ToolStep call={item} result={result} />} />;
+      if (item.name !== UI_SHOW) return null;
       return (
         <UiForm
           call={item}
