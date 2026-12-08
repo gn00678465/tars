@@ -7,6 +7,7 @@ import {
   CHART_TITLE_CHARS,
   CHART_UNIT_CHARS,
   CHART_VALUE_ABS,
+  CHART_VALUE_MIN,
   readChart,
 } from "../src/chart.ts";
 import { utf8Bytes } from "../src/bytes.ts";
@@ -106,7 +107,7 @@ describe("readChart: what a chart_show chart may hold", () => {
     expect(problem(noUnit)).toBeUndefined();
   });
 
-  test("values: numbers within CHART_VALUE_ABS or null, at least one number", () => {
+  test("values: 0 or a magnitude from CHART_VALUE_MIN to CHART_VALUE_ABS, or null; at least one number", () => {
     const one = (v: unknown) => ({
       ...sample(),
       labels: ["a"],
@@ -115,6 +116,12 @@ describe("readChart: what a chart_show chart may hold", () => {
     expect(problem(one(CHART_VALUE_ABS))).toBeUndefined();
     expect(problem(one(-CHART_VALUE_ABS))).toBeUndefined();
     expect(problem(one(CHART_VALUE_ABS * 10))).toStartWith("series.0.values.0：");
+    for (const ok of [0, CHART_VALUE_MIN, -CHART_VALUE_MIN, 0.0001, -0.0002])
+      expect(problem(one(ok))).toBeUndefined();
+    for (const tiny of [5e-324, -5e-324, 1e-7, -1e-7, CHART_VALUE_MIN * 0.999])
+      expect(problem(one(tiny))).toBe(
+        `series.0.values.0：不是 0 的值，絕對值至少 ${CHART_VALUE_MIN}`,
+      );
     expect(problem(one("12"))).toStartWith("series.0.values.0：");
     expect(problem(one(Number.NaN))).toStartWith("series.0.values.0：");
     expect(problem(one(null))).toBe("series：沒有任何數值");
@@ -130,7 +137,7 @@ describe("readChart: what a chart_show chart may hold", () => {
       labels,
       series: ["甲", "乙", "丙", "丁"].map((c) => ({
         name: c.repeat(CHART_NAME_CHARS),
-        values: labels.map((_, i) => -1.2345678901234567e-123 - i),
+        values: labels.map(() => -1.2345678901234567e-6),
       })),
       unit: "元".repeat(CHART_UNIT_CHARS),
     };

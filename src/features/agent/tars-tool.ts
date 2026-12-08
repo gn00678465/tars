@@ -7,6 +7,8 @@ import {
   CHART_TITLE_CHARS,
   CHART_TYPES,
   CHART_UNIT_CHARS,
+  CHART_VALUE_ABS,
+  CHART_VALUE_MIN,
 } from "@tars/protocol";
 import { mkdir } from "node:fs/promises";
 import { relative, resolve, sep } from "node:path";
@@ -297,7 +299,7 @@ export const TOOL_SPECS: readonly ToolSpec[] = [
               values: {
                 type: "array",
                 items: { type: ["number", "null"] },
-                description: "和 labels 一一對應，個數相同",
+                description: `和 labels 一一對應，個數相同。不是 0 的值，絕對值在 ${CHART_VALUE_MIN} 到 ${CHART_VALUE_ABS} 之間`,
               },
             },
             required: ["name", "values"],

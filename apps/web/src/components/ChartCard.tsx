@@ -29,18 +29,21 @@ function chartOf(text: string, truncated: boolean): Chart | undefined {
 }
 
 export function niceTicks(lo: number, hi: number, count = 5): number[] {
-  if (lo === hi) {
-    const pad = lo === 0 ? 1 : Math.abs(lo) / 10;
-    return niceTicks(lo - pad, hi + pad, count);
-  }
-  const rough = (hi - lo) / count;
+  const pad = lo < hi ? 0 : lo === 0 ? 1 : Math.abs(lo) / 10;
+  // Keep the span well above a double's resolution at this magnitude, or neighbouring ticks round
+  // to the same value.
+  const span = Math.max(hi - lo + 2 * pad, Math.max(Math.abs(lo), Math.abs(hi)) * 1e-12);
+  const rough = span / count;
   const pow = 10 ** Math.floor(Math.log10(rough));
   const f = rough / pow;
   const step = (f >= 7.5 ? 10 : f >= 3.5 ? 5 : f >= 1.5 ? 2 : 1) * pow;
-  const first = Math.floor(lo / step);
-  const last = Math.ceil(hi / step);
+  if (!(step > 0 && Number.isFinite(step))) return [lo - 1, hi + 1];
+  const first = Math.floor((lo - pad) / step);
+  const last = Math.max(Math.ceil((hi + pad) / step), first + 1);
   return Array.from({ length: last - first + 1 }, (_, i) => (first + i) * step);
 }
+
+const decimals = (step: number) => Math.max(0, -Math.floor(Math.log10(step) + 1e-9));
 
 export function scaleFor(ticks: readonly number[]): { div: number; word: string } {
   const top = Math.max(...ticks.map(Math.abs));
@@ -51,6 +54,10 @@ export function scaleFor(ticks: readonly number[]): { div: number; word: string 
 
 const format = (digits: number) =>
   new Intl.NumberFormat("zh-TW", { minimumFractionDigits: digits, maximumFractionDigits: digits });
+
+// Fifteen significant digits drop the float noise dividing by 萬 or 億 leaves, e.g. 1.11 / 1e4 is
+// 0.00011100000000000001.
+const valueText = new Intl.NumberFormat("zh-TW", { maximumSignificantDigits: 15 });
 
 const CHARS = /./gsu;
 const WIDE = /[\u{2e80}-\u{10ffff}]/gu;
@@ -97,8 +104,7 @@ function Figure({ chart }: { chart: Chart }) {
   const ticks = niceTicks(lo, hi);
   const { div, word } = scaleFor(ticks);
   const step = (ticks[1] ?? 1) - (ticks[0] ?? 0);
-  const tickText = format(Math.min(3, Math.max(0, Math.ceil(-Math.log10(step / div)))));
-  const valueText = format(div === 1 ? 0 : 2);
+  const tickText = format(decimals(step / div));
   const unit = `${word}${chart.unit ?? ""}`;
   const cell = (v: number | null) => (v === null ? "無資料" : valueText.format(v / div));
   return (

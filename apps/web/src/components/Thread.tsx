@@ -444,6 +444,11 @@ function replyUsages(rest: readonly WireItem[]): Usages {
   return out;
 }
 
+const drawNow = (tool: string, result: ToolResult | undefined) =>
+  tool === CHART_SHOW
+    ? result?.status === "done"
+    : result === undefined || result.status === "done";
+
 /** One item where it came in the turn; tool calls are drawn as the timeline's steps instead. */
 function One({
   item,
@@ -471,9 +476,7 @@ function One({
       ) : null;
     case "tool_call": {
       const result = ctx.results.get(item.callId);
-      // Draw only what the local end reported shown, so the page agrees with what the model was
-      // told.
-      if (result !== undefined && result.status !== "done") return null;
+      if (!drawNow(item.name, result)) return null;
       if (item.name === CHART_SHOW)
         return <Chart call={item} step={<ToolStep call={item} result={result} />} />;
       if (item.name !== UI_SHOW) return null;

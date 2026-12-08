@@ -4,6 +4,7 @@ import { act } from "react";
 import { afterEach, expect, test } from "vite-plus/test";
 import { App } from "../App.tsx";
 import { render } from "../render.ts";
+import { CHART_VALUE_ABS, CHART_VALUE_MIN } from "@tars/protocol";
 import { initial, type State } from "../state.ts";
 import { inScroller, server, socketHarness } from "../testing.ts";
 import { niceTicks, scaleFor } from "./ChartCard.tsx";
@@ -93,8 +94,51 @@ test("the numbers as a table for a screen reader, in the same unit", async () =>
   const rows = [...table.querySelectorAll("tbody tr")];
   expect(rows).toHaveLength(20);
   const first = [...rows[0]!.children].map((c) => c.textContent);
-  const v = (i: number) => (sample.series[i]!.values[0]! / 1e8).toFixed(2);
-  expect(first).toEqual(["11-09", v(0), v(1), v(2)]);
+  expect(first).toEqual(["11-09", "427.44", "70.44", "29.02"]);
+});
+
+const one = (values: (number | null)[], type = "line") =>
+  JSON.stringify({
+    title: "小數",
+    type,
+    labels: values.map((_, i) => `d${i}`),
+    series: [{ name: "s", values }],
+  });
+
+const tickText = (root: HTMLElement) =>
+  [...root.querySelectorAll(".chart-grid text")].map((t) => t.textContent);
+const cells = (root: HTMLElement) =>
+  [...root.querySelectorAll("tbody td")].map((t) => t.textContent);
+
+test("small values keep their digits: ticks as fine as their step, the table as given", async () => {
+  const cases: [(number | null)[], string[], string[]][] = [
+    [
+      [0.0001, 0.0002],
+      ["0.00010", "0.00012", "0.00014", "0.00016", "0.00018", "0.00020"],
+      ["0.0001", "0.0002"],
+    ],
+    [
+      [1e-6],
+      ["0.00000090", "0.00000095", "0.00000100", "0.00000105", "0.00000110", "0.00000115"],
+      ["0.000001"],
+    ],
+    [
+      [-0.25, 0.5, -0.125],
+      ["-0.3", "-0.2", "-0.1", "0.0", "0.1", "0.2", "0.3", "0.4", "0.5"],
+      ["-0.25", "0.5", "-0.125"],
+    ],
+    [
+      [0.03, 0.03, 0.03],
+      ["0.027", "0.028", "0.029", "0.030", "0.031", "0.032", "0.033"],
+      ["0.03", "0.03", "0.03"],
+    ],
+  ];
+  for (const [values, ticks, table] of cases) {
+    const root = await draw(items({ input: one(values) }));
+    expect(tickText(root)).toEqual(ticks);
+    expect(cells(root)).toEqual(table);
+    document.body.innerHTML = "";
+  }
 });
 
 test("a bar chart: a group per label, negatives below the zero line, bars told apart by fill", async () => {
@@ -136,8 +180,17 @@ test("a gap stays a gap: null splits the line and is said as no data", async () 
   expect(cell).toBe("無資料");
 });
 
-test("a chart the local end refused is a step only; one cut short or not allowed is a line", async () => {
-  expect((await draw(items({ status: "failed" }))).querySelector("figure")).toBeNull();
+test("drawn only once the local end reports it shown: not before, not when refused", async () => {
+  for (const status of [null, "failed"]) {
+    const root = await draw(items({ status }));
+    expect(root.querySelector("figure")).toBeNull();
+    expect(root.querySelector(".ui-form-fallback")).toBeNull();
+    document.body.innerHTML = "";
+  }
+  expect((await draw(items({}))).querySelector("figure.chart-card")).not.toBeNull();
+});
+
+test("a shown chart cut short or not allowed is a line instead", async () => {
   for (const over of [
     { truncated: true },
     { input: "{not json" },
@@ -152,7 +205,7 @@ test("a chart the local end refused is a step only; one cut short or not allowed
   }
 });
 
-test("a reloaded page draws it from the snapshot, even when its result is beyond the snapshot", async () => {
+async function reopen(status: string | null) {
   const h = socketHarness();
   const r = await render(<App socket={h.socket} now={h.now} />);
   await act(async () => h.last().ready());
@@ -172,7 +225,7 @@ test("a reloaded page draws it from the snapshot, even when its result is beyond
         epoch: "epoch-1",
         more: true,
         items: [
-          ...items({ status: null }),
+          ...items({ status }),
           {
             seq: 3,
             turn: T,
@@ -186,8 +239,17 @@ test("a reloaded page draws it from the snapshot, even when its result is beyond
       { conv },
     ),
   );
-  expect(r.root.querySelector("figure.chart-card figcaption")?.textContent).toBe(sample.title);
-  r.unmount();
+  return r;
+}
+
+test("a reloaded page draws it from the snapshot; a call there without its result is not drawn", async () => {
+  const shown = await reopen("done");
+  expect(shown.root.querySelector("figure.chart-card figcaption")?.textContent).toBe(sample.title);
+  shown.unmount();
+  document.body.innerHTML = "";
+  const pending = await reopen(null);
+  expect(pending.root.querySelector("figure.chart-card")).toBeNull();
+  pending.unmount();
 });
 
 test("ticks step by 1, 2 or 5 and cover the data; amounts read in 萬 or 億", () => {
@@ -202,4 +264,64 @@ test("ticks step by 1, 2 or 5 and cover the data; amounts read in 萬 or 億", (
   expect(scaleFor([0, 2e10])).toEqual({ div: 1e8, word: "億" });
   expect(scaleFor([-5e4, 0])).toEqual({ div: 1e4, word: "萬" });
   expect(scaleFor([0, 9999])).toEqual({ div: 1, word: "" });
+});
+
+function acceptedValue(next: () => number): number {
+  const r = next();
+  if (r < 0.05) return 0;
+  const edge = [
+    CHART_VALUE_MIN,
+    CHART_VALUE_ABS,
+    CHART_VALUE_ABS - 0.125,
+    CHART_VALUE_MIN * 1.0000001,
+  ];
+  const mag =
+    r < 0.25
+      ? edge[Math.floor(next() * edge.length)]!
+      : 10 **
+        (Math.log10(CHART_VALUE_MIN) +
+          next() * (Math.log10(CHART_VALUE_ABS) - Math.log10(CHART_VALUE_MIN)));
+  return Math.min(CHART_VALUE_ABS, Math.max(CHART_VALUE_MIN, mag)) * (next() < 0.5 ? -1 : 1);
+}
+
+test("for any range readChart allows, ticks are few, finite, increasing and cover it", () => {
+  let seed = 0x5eed;
+  const next = () => {
+    seed = (seed + 0x6d2b79f5) | 0;
+    let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+  for (let n = 0; n < 20000; n++) {
+    const a = acceptedValue(next);
+    const b = n % 3 === 0 ? a : n % 3 === 1 ? acceptedValue(next) : a * (1 + next() * 1e-9);
+    const lo = Math.min(a, b, ...(n % 2 === 0 ? [0] : []));
+    const hi = Math.max(a, b, ...(n % 2 === 0 ? [0] : []));
+    const ticks = niceTicks(lo, hi);
+    const at = `niceTicks(${lo}, ${hi}) = [${ticks.join(", ")}]`;
+    expect(ticks.length, at).toBeGreaterThanOrEqual(2);
+    expect(ticks.length, at).toBeLessThanOrEqual(11);
+    expect(ticks.every(Number.isFinite), at).toBe(true);
+    expect(
+      ticks.every((t, i) => i === 0 || t > ticks[i - 1]!),
+      at,
+    ).toBe(true);
+    const step = ticks[1]! - ticks[0]!;
+    expect(ticks[0]! - lo, at).toBeLessThanOrEqual(step * 1e-9);
+    expect(hi - ticks.at(-1)!, at).toBeLessThanOrEqual(step * 1e-9);
+  }
+});
+
+test("a range readChart refuses still ends, with two distinct ticks", () => {
+  for (const [lo, hi] of [
+    [5e-324, 5e-324],
+    [0, 5e-324],
+    [-5e-324, 5e-324],
+    [1e-7, 1e-7],
+  ] as const) {
+    const ticks = niceTicks(lo, hi);
+    expect(ticks.length).toBeGreaterThanOrEqual(2);
+    expect(ticks[0]).toBeLessThan(ticks.at(-1)!);
+    expect(ticks.every(Number.isFinite)).toBe(true);
+  }
 });

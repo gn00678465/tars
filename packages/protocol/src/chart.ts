@@ -16,6 +16,7 @@ export const CHART_NAME_CHARS = 20;
 export const CHART_UNIT_CHARS = 8;
 /** Larger values lose integer precision and no amount the owner charts comes near it. */
 export const CHART_VALUE_ABS = 1e15;
+export const CHART_VALUE_MIN = 1e-6;
 
 const text = (max: number) => z.string().trim().min(1).max(max);
 
@@ -28,7 +29,16 @@ const chart = z
       .array(
         z.strictObject({
           name: text(CHART_NAME_CHARS),
-          values: z.array(z.number().min(-CHART_VALUE_ABS).max(CHART_VALUE_ABS).nullable()),
+          values: z.array(
+            z
+              .number()
+              .min(-CHART_VALUE_ABS)
+              .max(CHART_VALUE_ABS)
+              .refine((v) => v === 0 || Math.abs(v) >= CHART_VALUE_MIN, {
+                message: `不是 0 的值，絕對值至少 ${CHART_VALUE_MIN}`,
+              })
+              .nullable(),
+          ),
         }),
       )
       .min(1)
