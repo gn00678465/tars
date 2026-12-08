@@ -14,7 +14,7 @@ import { TARS_VERSION } from "../serve/command.ts";
 import { wikiLockSpec } from "../wiki/db.ts";
 import { AGENT_DB, packArchive, WIKI_DB, type ManifestInfo } from "./archive.ts";
 import {
-  namesIn,
+  exportableNames,
   openDirAt,
   openIn,
   openPath,
@@ -34,12 +34,8 @@ export interface ExportResult {
   readonly warnings: readonly string[];
 }
 
-/**
- * Every source is read through source.ts (invariant 1). Holds wiki sync's lock so the pages and
- * wiki.db come from the same point between syncs; tars serve and tars chat may keep running.
- */
 export async function exportTo(paths: TarsPaths, out: string, now: Date): Promise<ExportResult> {
-  const lock =
+  const wikiSyncLock =
     existsSync(paths.wiki) || existsSync(paths.wikiDb)
       ? await acquireLockAt({ ...wikiLockSpec(paths), command: "export" }, now)
       : undefined;
@@ -84,7 +80,7 @@ export async function exportTo(paths: TarsPaths, out: string, now: Date): Promis
   } finally {
     await data?.handle.close();
     await config?.handle.close();
-    lock?.release();
+    wikiSyncLock?.release();
     await rm(work, { recursive: true, force: true });
   }
   if (files.size === 0)
@@ -128,11 +124,6 @@ function wikiPages(
   return tree;
 }
 
-/**
- * Each library script's current version and its NOTES.md. `current` is the one symlink export
- * accepts: it is read, not followed, and must name versions/<id> of the same script, which is then
- * opened through the gate like any other directory.
- */
 async function exportScripts(
   data: Dir,
   files: Map<string, Uint8Array>,
@@ -142,7 +133,7 @@ async function exportScripts(
   if (library === undefined) return 0;
   let count = 0;
   try {
-    for (const name of await namesIn(library, warn)) {
+    for (const name of await exportableNames(library, warn)) {
       if (!SLUG.test(name)) {
         warn(`${join(library.shown, name)} 不是腳本名稱，沒有匯出`);
         continue;
@@ -216,7 +207,6 @@ async function exportScript(
   return true;
 }
 
-/** Rewritten from the parsed type, so nothing but {"type"} of a type file can leave. */
 async function secretTypes(data: Dir, warn: Warn): Promise<Map<string, Uint8Array>> {
   const out = new Map<string, Uint8Array>();
   for (const [rel, bytes] of await treeAt(data, "scripts/secrets", warn)) {

@@ -42,8 +42,7 @@ export const AGENT_DB = "data/agent/agent.db";
 export const WIKI_DB = "data/agent/wiki.db";
 export const CONFIG_TOML = "config/config.toml";
 
-/** Every path an export can hold; import takes nothing else. */
-const SHAPES: readonly RegExp[] = [
+const EXPORT_PATHS: readonly RegExp[] = [
   /^data\/(SOUL|MEMORY)\.md$/,
   SCRIPT_FILE,
   SCRIPT_NOTES,
@@ -59,7 +58,7 @@ const isExportPath = (path: string) =>
   !path.includes("\\") &&
   !path.includes("\0") &&
   path.split("/").every((s) => s !== "" && s !== ".." && skipKind(s) === undefined) &&
-  SHAPES.some((r) => r.test(path));
+  EXPORT_PATHS.some((r) => r.test(path));
 
 const byPath = (a: { path: string }, b: { path: string }) =>
   a.path < b.path ? -1 : a.path > b.path ? 1 : 0;
@@ -88,7 +87,6 @@ export interface Unpacked {
   readonly files: ReadonlyMap<string, Uint8Array>;
 }
 
-/** Invariant 5: the whole archive is checked before anything is written. */
 export function unpackArchive(gz: Uint8Array<ArrayBuffer>): Unpacked {
   let tar: Uint8Array;
   try {
@@ -173,8 +171,9 @@ function field(header: Uint8Array, from: number, to: number): string {
 const isZero = (block: Uint8Array) => block.every((b) => b === 0);
 
 /**
- * Read by hand: Bun.Archive's reader drops links and directories without a word, and invariant 5
- * refuses them. Bun.Archive writes ustar, with a pax header for a long or non-ASCII name.
+ * Parsed by hand: Bun.Archive's reader drops links and directories without a word, and import must
+ * refuse them, not skip them. Bun.Archive writes ustar, with a pax header for a long or non-ASCII
+ * name.
  */
 export function tarEntries(tar: Uint8Array): { path: string; data: Uint8Array }[] {
   const out: { path: string; data: Uint8Array }[] = [];
@@ -204,7 +203,7 @@ export function tarEntries(tar: Uint8Array): { path: string; data: Uint8Array }[
         pax = paxRecords(data);
         continue;
       }
-      // With a pax path, the header's own name is cut at 100 bytes, maybe inside a character.
+      // With a pax path, Bun.Archive may cut the header's own name or prefix inside a character.
       const prefix = pax.path === undefined ? field(header, 345, 500) : "";
       const name =
         pax.path ?? (prefix === "" ? field(header, 0, 100) : `${prefix}/${field(header, 0, 100)}`);

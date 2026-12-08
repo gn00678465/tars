@@ -86,7 +86,7 @@ function printImport(ctx: AgentCommandContext, r: ImportResult): void {
     ctx.io.out("核准紀錄對不上的腳本（不會執行，要重新送審）：");
     for (const u of r.unapproved) ctx.io.out(`  - ${u.name}：${u.reason}`);
   }
-  if (r.todo.length === 0) return ctx.io.out("這台電腦不用另外補設定。");
+  if (r.leftBehind.length === 0) return ctx.io.out("這台電腦不用另外補設定。");
   ctx.io.out("在這台電腦的終端還要做：");
-  for (const t of r.todo) ctx.io.out(`  - ${t}`);
+  for (const t of r.leftBehind) ctx.io.out(`  - ${t}`);
 }

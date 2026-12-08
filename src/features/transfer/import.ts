@@ -7,6 +7,7 @@ import {
   mkdir,
   readdir,
   readFile,
+  realpath,
   rename,
   rm,
   symlink,
@@ -44,10 +45,8 @@ export interface ImportResult {
   readonly manifest: Manifest;
   readonly archivePaths: readonly string[];
   readonly scripts: number;
-  /** Scripts whose approval no longer matches: they will not run until approved again. */
   readonly unapproved: readonly { readonly name: string; readonly reason: string }[];
-  /** Commands for what the export left behind on the old machine (invariant 10). */
-  readonly todo: readonly string[];
+  readonly leftBehind: readonly string[];
 }
 
 export async function importFrom(paths: TarsPaths, file: string, now: Date): Promise<ImportResult> {
@@ -56,9 +55,9 @@ export async function importFrom(paths: TarsPaths, file: string, now: Date): Pro
   });
   const { manifest, files } = unpackArchive(gz);
   const versions = scriptVersions(files);
-  checkSchemas(files, manifest);
+  refuseNewerSchemas(files, manifest);
 
-  // Created 0700 before the locks put their files in it (invariant 11).
+  // acquireLock below would create it with the default mode.
   await mkdir(paths.agent, { recursive: true, mode: 0o700 });
   const locks: LockHandle[] = [];
   try {
@@ -75,7 +74,7 @@ export async function importFrom(paths: TarsPaths, file: string, now: Date): Pro
       archivePaths: [...files.keys()].toSorted(),
       scripts: versions.size,
       unapproved: placed.unapproved,
-      todo: todo(files, placed.servers),
+      leftBehind: leftBehind(files, placed.servers),
     };
   } finally {
     for (const l of locks.toReversed()) l.release();
@@ -93,7 +92,6 @@ const onDisk = (paths: TarsPaths, archivePath: string) => {
   return join(root === "config" ? paths.config : paths.data, ...rest);
 };
 
-/** Each script's one version; a NOTES.md or a version without its script is refused. */
 function scriptVersions(files: ReadonlyMap<string, Uint8Array>): Map<string, string> {
   const versions = new Map<string, string>();
   for (const path of files.keys()) {
@@ -117,8 +115,7 @@ function scriptVersions(files: ReadonlyMap<string, Uint8Array>): Map<string, str
 const hasTable = (db: Database, name: string) =>
   db.query("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?").get(name) !== null;
 
-/** Invariant 7: a newer schema is refused; an older one is left to the usual migration. */
-function checkSchemas(files: ReadonlyMap<string, Uint8Array>, manifest: Manifest): void {
+function refuseNewerSchemas(files: ReadonlyMap<string, Uint8Array>, manifest: Manifest): void {
   const check = (path: string, recorded: number | null, latest: number, newer: string) => {
     const bytes = files.get(path);
     if (bytes === undefined) return;
@@ -149,10 +146,6 @@ function checkSchemas(files: ReadonlyMap<string, Uint8Array>, manifest: Manifest
   check(WIKI_DB, manifest.wikiSchemaVersion, WIKI_MIGRATIONS.length, NEWER_WIKI_DB);
 }
 
-/**
- * Every place import would write that already holds something (invariant 6): the file itself, a
- * script's whole directory, a database's journal files, and any parent that is not a directory.
- */
 async function conflicts(paths: TarsPaths, files: ReadonlyMap<string, Uint8Array>) {
   const targets = new Set<string>();
   for (const path of files.keys()) {
@@ -181,10 +174,6 @@ interface Staging {
   readonly dir: string;
 }
 
-/**
- * Everything is written under a staging directory in each root first; only a complete staging is
- * moved in, without replacing anything, and a failure while moving takes back what moved.
- */
 async function place(
   paths: TarsPaths,
   files: ReadonlyMap<string, Uint8Array>,
@@ -222,7 +211,8 @@ async function place(
         ? signOutMcp(join(data, "agent", "agent.db"), now)
         : [];
     if (data !== undefined) await chmodIfThere(join(data, "agent", "agent.db"));
-    const unapproved = data === undefined ? [] : await linkCurrent(data, paths.data, versions);
+    const unapproved =
+      data === undefined ? [] : await relinkAndCheckApproval(data, paths.data, versions);
     for (const s of stagings) await moveIn(s.dir, s.root, moved);
     return { unapproved, servers };
   } catch (err) {
@@ -239,10 +229,6 @@ const chmodIfThere = (path: string) =>
     if (err.code !== "ENOENT") throw err;
   });
 
-/**
- * Invariant 9: each MCP server's token stays in the old machine's keyring, so each is signed out
- * as `tars mcp unlink` does; its per-tool settings stay. Returns the servers' names.
- */
 function signOutMcp(file: string, now: Date): string[] {
   const db = new Database(file);
   try {
@@ -255,13 +241,14 @@ function signOutMcp(file: string, now: Date): string[] {
   }
 }
 
-/** Invariant 8: `current` made again in the staging copy, then checked as tars script run would. */
-async function linkCurrent(
+async function relinkAndCheckApproval(
   staging: string,
   dataDir: string,
   versions: ReadonlyMap<string, string>,
 ): Promise<{ name: string; reason: string }[]> {
   const layout = scriptsLayout(join(staging, "scripts"));
+  // loadScript names paths after realpath, which differs where a parent is a symlink (/tmp on macOS).
+  const real = await realpath(staging);
   const unapproved: { name: string; reason: string }[] = [];
   for (const [name, version] of versions) {
     await symlink(join("versions", version), join(layout.library, name, "current"));
@@ -275,12 +262,18 @@ async function linkCurrent(
       reason = err.message;
     }
     if (reason !== undefined)
-      unapproved.push({ name, reason: reason.replaceAll(staging, dataDir) });
+      unapproved.push({
+        name,
+        reason: reason.replaceAll(real, dataDir).replaceAll(staging, dataDir),
+      });
   }
   return unapproved;
 }
 
-/** A file is linked, not renamed, so one that appeared since the conflict check is never replaced. */
+/**
+ * link() fails on an existing file where rename() would replace it, so a file that appeared since
+ * the conflict check is never overwritten.
+ */
 async function moveIn(from: string, to: string, moved: string[]): Promise<void> {
   for (const entry of await readdir(from, { withFileTypes: true })) {
     const src = join(from, entry.name);
@@ -298,8 +291,7 @@ async function moveIn(from: string, to: string, moved: string[]): Promise<void> 
 const text = (bytes: Uint8Array | undefined) =>
   bytes === undefined ? undefined : new TextDecoder().decode(bytes);
 
-/** Invariant 10: the keys and sign-ins that stayed in the old machine's keyring. */
-function todo(files: ReadonlyMap<string, Uint8Array>, servers: readonly string[]): string[] {
+function leftBehind(files: ReadonlyMap<string, Uint8Array>, servers: readonly string[]): string[] {
   const lines: string[] = [];
   const toml = text(files.get(CONFIG_TOML));
   let link = false;

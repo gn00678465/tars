@@ -29,7 +29,6 @@ import { tempHome, testDeps, type TestDeps } from "../../helpers.ts";
 import { seedTurn } from "../agent/db-fixture.ts";
 import { approveSample, installSample, sampleScript } from "../script/sample.ts";
 
-/** export and import never touch the keyring (invariant 3): any call fails the test. */
 const noKeyring: SecretStore = {
   get: () => Promise.reject(new Error("keyring read")),
   set: () => Promise.reject(new Error("keyring write")),
@@ -134,7 +133,6 @@ async function sourceMachine(): Promise<Machine & { turnRowids: unknown[] }> {
   return { ...m, turnRowids };
 }
 
-/** A file and a directory outside both roots, for symlinks to point at. */
 function outside(): { file: string; dir: string; db: string } {
   const root = tempHome();
   write(join(root, "file.md"), OUTSIDE);
@@ -147,7 +145,6 @@ function outside(): { file: string; dir: string; db: string } {
   return { file: join(root, "file.md"), dir: join(root, "dir"), db };
 }
 
-/** Every regular file and link below root, by relative path. */
 function tree(root: string): Record<string, string> {
   const out: Record<string, string> = {};
   if (!existsSync(root)) return out;
@@ -230,14 +227,12 @@ describe("tars export → tars import", () => {
     expect(readFileSync(p.modelsFile, "utf8")).toBe('{"models":[]}\n');
     expect([...(await readApproved(p.scripts))].map(String).toSorted()).toEqual(["anyio", "httpx"]);
 
-    // Invariant 11.
     for (const f of [p.configFile, p.modelsFile, p.agentDb, p.wikiDb, p.soul])
       expect([f, statSync(f).mode & 0o777]).toEqual([f, 0o600]);
     for (const dir of [p.data, p.config, p.scripts, p.playbooks, join(p.wiki, "people")])
       expect([dir, statSync(dir).mode & 0o777]).toEqual([dir, 0o700]);
     expect(readdirSync(p.data).filter((f) => f.startsWith("."))).toEqual([]);
 
-    // Invariant 9.
     const db = new Database(p.agentDb, { readonly: true });
     expect(db.query("SELECT rowid, id FROM turns ORDER BY rowid").all()).toEqual(src.turnRowids);
     expect(db.query("SELECT name, status, auth_epoch FROM mcp_servers").all()).toEqual([
@@ -248,7 +243,6 @@ describe("tars export → tars import", () => {
     ]);
     db.close();
 
-    // Invariants 8 and 10.
     expect(d.io.stdout).toContain("  - edited：script.py changed after approval");
     expect(d.io.stdout.join("\n")).not.toContain("bark-push：");
     expect(d.io.stdout.filter((l) => l.startsWith("  - tars"))).toEqual([
@@ -285,8 +279,8 @@ describe("tars export → tars import", () => {
     });
     expect(manifest.files.map((f: { path: string }) => f.path)).toEqual(names(out));
     for (const f of manifest.files as { path: string; sha256: string; size: number }[]) {
-      const data = files.get(f.path);
-      expect([f.path, f.sha256, f.size]).toEqual([f.path, sha256(data ?? ""), data?.byteLength]);
+      const data = files.get(f.path) ?? new Uint8Array();
+      expect([f.path, f.sha256, f.size]).toEqual([f.path, sha256(data), data.byteLength]);
     }
   });
 
@@ -298,7 +292,7 @@ describe("tars export → tars import", () => {
   });
 });
 
-describe("export reads only regular files below the data and config dirs (invariant 1)", () => {
+describe("export reads only regular files below the data and config dirs", () => {
   const expectNothingOutside = (out: string) => {
     for (const [path, data] of archived(out))
       expect([path, Buffer.from(data).includes(OUTSIDE)]).toEqual([path, false]);
@@ -454,7 +448,7 @@ describe("export reads only regular files below the data and config dirs (invari
   });
 });
 
-describe("export leaves hidden files and backups behind, each named (invariant 2)", () => {
+describe("export leaves hidden files and backups behind, each named", () => {
   test("in playbooks, wiki, packages and secrets", async () => {
     const src = await sourceMachine();
     const { playbooks, wiki, scripts } = src.paths;
@@ -501,7 +495,7 @@ describe("export leaves hidden files and backups behind, each named (invariant 2
   });
 });
 
-describe("export beside other tars processes (invariant 4)", () => {
+describe("export beside other tars processes", () => {
   test("runs while tars serve holds agent.db, takes its WAL, and changes no source", async () => {
     const src = await sourceMachine();
     const before = tree(src.paths.data);
@@ -524,7 +518,7 @@ describe("export beside other tars processes (invariant 4)", () => {
     }
     const after = tree(src.paths.data);
     for (const [f, h] of Object.entries(before))
-      if (!/^agent\//.test(f)) expect([f, after[f]]).toEqual([f, h]);
+      if (!f.startsWith("agent/")) expect([f, after[f]]).toEqual([f, h]);
   });
 
   test("is refused while tars wiki sync runs, and writes nothing", async () => {
@@ -552,8 +546,7 @@ describe("export beside other tars processes (invariant 4)", () => {
   });
 });
 
-/** The archive's entries changed by `change`, written back with the manifest as it was. */
-async function tampered(
+async function withStaleManifest(
   out: string,
   change: (files: Map<string, Uint8Array>) => void,
 ): Promise<string> {
@@ -567,8 +560,11 @@ async function tampered(
   return path;
 }
 
-/** The archive rebuilt with a fresh manifest, so only the content check can refuse it. */
-async function resealed(out: string, change: (files: Map<string, Uint8Array>) => void) {
+async function withFreshManifest(
+  out: string,
+  change: (files: Map<string, Uint8Array>) => void,
+  recorded: Record<string, number> = {},
+) {
   const files = archived(out);
   const {
     files: _listed,
@@ -579,11 +575,10 @@ async function resealed(out: string, change: (files: Map<string, Uint8Array>) =>
   files.delete(MANIFEST);
   change(files);
   const path = join(tempHome(), "resealed.tar.gz");
-  writeFileSync(path, await packArchive(info, files));
+  writeFileSync(path, await packArchive({ ...info, ...recorded }, files));
   return path;
 }
 
-/** One ustar header block, enough to put an entry of any type into a test archive. */
 function header(name: string, size: number, type: string, linkName = ""): Uint8Array {
   const h = new Uint8Array(512);
   const put = (text: string, at: number) => h.set(new TextEncoder().encode(text), at);
@@ -603,7 +598,6 @@ function header(name: string, size: number, type: string, linkName = ""): Uint8A
   return h;
 }
 
-/** The archive's tar with `extra` inserted before its end blocks. */
 function withEntry(out: string, extra: Uint8Array): string {
   const tar = Bun.gunzipSync(readFileSync(out));
   let off = 0;
@@ -619,7 +613,7 @@ function withEntry(out: string, extra: Uint8Array): string {
   return path;
 }
 
-describe("import checks the whole archive first (invariant 5)", () => {
+describe("import checks the whole archive first", () => {
   const refused = async (file: string, message: string) => {
     const dst = machine();
     const { code, d } = await tars(dst, "import", file);
@@ -632,15 +626,17 @@ describe("import checks the whole archive first (invariant 5)", () => {
   test("a changed file, an extra file and a missing file", async () => {
     const { out } = await exportOf(await sourceMachine());
     await refused(
-      await tampered(out, (f) => f.set("data/SOUL.md", new TextEncoder().encode("changed"))),
+      await withStaleManifest(out, (f) =>
+        f.set("data/SOUL.md", new TextEncoder().encode("changed")),
+      ),
       "data/SOUL.md：sha256 不符",
     );
     await refused(
-      await tampered(out, (f) => f.set("data/playbooks/extra.md", new Uint8Array())),
+      await withStaleManifest(out, (f) => f.set("data/playbooks/extra.md", new Uint8Array())),
       "data/playbooks/extra.md：不在 manifest 裡",
     );
     await refused(
-      await tampered(out, (f) => f.delete("data/MEMORY.md")),
+      await withStaleManifest(out, (f) => f.delete("data/MEMORY.md")),
       "data/MEMORY.md：manifest 有列，匯出檔裡沒有",
     );
   });
@@ -649,7 +645,7 @@ describe("import checks the whole archive first (invariant 5)", () => {
     const { out } = await exportOf(await sourceMachine());
     for (const bad of ["/etc/passwd", "data/../../evil", "data/.hidden.md", "data/agent/log.jsonl"])
       await refused(
-        await resealed(out, (f) => f.set(bad, new Uint8Array())),
+        await withFreshManifest(out, (f) => f.set(bad, new Uint8Array())),
         `${bad}：不是匯出檔會有的路徑`,
       );
   });
@@ -690,7 +686,7 @@ describe("import checks the whole archive first (invariant 5)", () => {
   });
 });
 
-describe("import never overwrites (invariant 6)", () => {
+describe("import never overwrites", () => {
   test("refused while tars serve holds agent.db", async () => {
     const { out } = await exportOf(await sourceMachine());
     const dst = machine();
@@ -786,45 +782,41 @@ describe("import never overwrites (invariant 6)", () => {
   });
 });
 
-describe("import refuses a newer schema (invariant 7)", () => {
+describe("import refuses a newer schema", () => {
   test("agent.db, Pi's tables and wiki.db", async () => {
     const { out } = await exportOf(await sourceMachine());
-    const bump = (path: string, sql: string) => async () =>
-      resealed(out, (f) => {
-        const db = Database.deserialize(f.get(path) ?? new Uint8Array());
-        db.run(sql);
-        f.set(path, db.serialize());
-        db.close();
-      });
-    for (const [make, message] of [
+    for (const [path, sql, recorded, message] of [
       [
-        bump("data/agent/agent.db", "UPDATE meta SET value = '999' WHERE key = 'schema_version'"),
+        "data/agent/agent.db",
+        "UPDATE meta SET value = '999' WHERE key = 'schema_version'",
+        { agentSchemaVersion: 999 },
         "對話資料庫由較新的 tars 建立",
       ],
       [
-        bump(
-          "data/agent/agent.db",
-          "CREATE TABLE IF NOT EXISTS pi_durable_schema (version INTEGER); INSERT INTO pi_durable_schema VALUES (999)",
-        ),
+        "data/agent/agent.db",
+        "CREATE TABLE IF NOT EXISTS pi_durable_schema (version INTEGER); INSERT INTO pi_durable_schema VALUES (999)",
+        {},
         "Pi 資料表由較新的 tars 建立",
       ],
       [
-        bump("data/agent/wiki.db", "UPDATE meta SET value = '999' WHERE key = 'schema_version'"),
+        "data/agent/wiki.db",
+        "UPDATE meta SET value = '999' WHERE key = 'schema_version'",
+        { wikiSchemaVersion: 999 },
         "wiki.db 由較新的 tars 建立",
       ],
     ] as const) {
-      const file = await make();
-      const files = archived(file);
-      const manifest = JSON.parse(new TextDecoder().decode(files.get(MANIFEST)));
-      // The resealed manifest still records the old version; record the new one as export would.
-      if (message.startsWith("對話")) manifest.agentSchemaVersion = 999;
-      if (message.startsWith("wiki")) manifest.wikiSchemaVersion = 999;
-      files.delete(MANIFEST);
-      const { files: _l, format: _f, formatVersion: _v, ...info } = manifest;
-      const path = join(tempHome(), "newer.tar.gz");
-      writeFileSync(path, await packArchive(info, files));
+      const file = await withFreshManifest(
+        out,
+        (f) => {
+          const db = Database.deserialize(f.get(path) ?? new Uint8Array());
+          db.run(sql);
+          f.set(path, db.serialize());
+          db.close();
+        },
+        recorded,
+      );
       const dst = machine();
-      const { code, d } = await tars(dst, "import", path);
+      const { code, d } = await tars(dst, "import", file);
       expect([message, code]).toEqual([message, 1]);
       expect(d.io.stderr.join("\n")).toContain(message);
       expect(existsSync(dst.paths.soul)).toBe(false);

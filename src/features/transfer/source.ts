@@ -4,7 +4,6 @@ import { open, readdir, readlink, rm, type FileHandle } from "node:fs/promises";
 import { join } from "node:path";
 import { TarsError } from "../../core/exit.ts";
 
-/** A directory held open by descriptor; `shown` names it in warnings. */
 export interface Dir {
   readonly handle: FileHandle;
   readonly shown: string;
@@ -21,10 +20,7 @@ const proc = (dir: Dir) => `/proc/self/fd/${dir.handle.fd}`;
 
 const errno = (err: unknown) => (err as NodeJS.ErrnoException).code;
 
-/**
- * The data or config dir itself. It may be a symlink: invariant 1 covers what lies below it.
- * Undefined when it does not exist.
- */
+/** The root itself may be a symlink, as a dotfiles setup makes it; only what lies below must not. */
 export async function openRoot(path: string): Promise<Dir | undefined> {
   let handle: FileHandle;
   try {
@@ -43,10 +39,8 @@ export async function openRoot(path: string): Promise<Dir | undefined> {
 }
 
 /**
- * Invariant 1's one gate: every source export reads is opened here, one name at a time inside a
- * directory already held. /proc/self/fd/<fd> is the directory the descriptor holds, so a name
- * higher up swapped for a symlink changes nothing, and O_NOFOLLOW refuses `name` itself when it
- * is one. The type comes from the open descriptor, so what is checked is what gets read.
+ * Node has no openat: /proc/self/fd/<fd> is the directory the descriptor holds, so a name higher
+ * up swapped for a symlink changes nothing, and O_NOFOLLOW refuses `name` itself when it is one.
  */
 export async function openIn(parent: Dir, name: string): Promise<Opened> {
   const shown = join(parent.shown, name);
@@ -71,7 +65,6 @@ export async function openIn(parent: Dir, name: string): Promise<Opened> {
   return { kind: "refused", warning: `${shown} 不是一般檔案，沒有匯出` };
 }
 
-/** `rel` below `root`, each name through openIn; the directories passed on the way are closed. */
 export async function openPath(root: Dir, rel: string): Promise<Opened> {
   let at: Dir = root;
   let opened: Opened = { kind: "dir", ...root };
@@ -96,7 +89,6 @@ export async function openPath(root: Dir, rel: string): Promise<Opened> {
   }
 }
 
-/** A directory below root; undefined when missing or refused (with a warning). */
 export async function openDirAt(root: Dir, rel: string, warn: Warn): Promise<Dir | undefined> {
   const o = await openPath(root, rel);
   if (o.kind === "dir") return o;
@@ -124,25 +116,19 @@ async function readOpened(o: Opened, warn: Warn): Promise<Uint8Array | undefined
   }
 }
 
-/** The regular file `rel` below root; undefined when missing or refused (with a warning). */
 export const readAt = async (root: Dir, rel: string, warn: Warn) =>
   readOpened(await openPath(root, rel), warn);
 
 export const readIn = async (dir: Dir, name: string, warn: Warn) =>
   readOpened(await openIn(dir, name), warn);
 
-/** Invariant 2: hidden files and editor or upgrade backups never leave. */
 export function skipKind(name: string): "隱藏" | "備份" | undefined {
   if (name.startsWith(".")) return "隱藏";
   if (name.includes(".bak") || /(~|\.orig|\.swp)$/.test(name)) return "備份";
   return undefined;
 }
 
-/**
- * The names in a directory held open, sorted, with hidden and backup entries left out and each
- * named once in a warning (a directory's contents are not listed again).
- */
-export async function namesIn(dir: Dir, warn: Warn): Promise<string[]> {
+export async function exportableNames(dir: Dir, warn: Warn): Promise<string[]> {
   const names: string[] = [];
   const entries = await readdir(proc(dir), { withFileTypes: true });
   for (const e of entries.toSorted((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))) {
@@ -155,11 +141,10 @@ export async function namesIn(dir: Dir, warn: Warn): Promise<string[]> {
   return names;
 }
 
-/** Every regular file below the directory, by its path relative to it. */
 export async function readTree(dir: Dir, warn: Warn): Promise<Map<string, Uint8Array>> {
   const found = new Map<string, Uint8Array>();
   const walk = async (at: Dir, prefix: string): Promise<void> => {
-    for (const name of await namesIn(at, warn)) {
+    for (const name of await exportableNames(at, warn)) {
       const o = await openIn(at, name);
       if (o.kind === "dir")
         try {
@@ -180,10 +165,9 @@ export async function readTree(dir: Dir, warn: Warn): Promise<Map<string, Uint8A
 const SQLITE_COMPANIONS = ["-wal", "-shm", "-journal"];
 
 /**
- * A consistent copy of the SQLite file `rel` below root, written to `to`; false when there is none
- * or it was refused (with a warning). The file and its -wal, -shm and -journal pass the gate first.
- * SQLite then opens them by path, so every file it opened is checked afterwards by descriptor: a
- * symlink swapped in between shows up as a file outside the directory the gate held.
+ * SQLite opens the file and its -wal, -shm and -journal by path, past the descriptor gate, so every
+ * file it opened is checked afterwards: a symlink swapped in after the gate shows up as a file
+ * outside the directory the gate held.
  */
 export async function snapshotDb(root: Dir, rel: string, to: string, warn: Warn): Promise<boolean> {
   const slash = rel.lastIndexOf("/");
@@ -218,7 +202,7 @@ export async function snapshotDb(root: Dir, rel: string, to: string, warn: Warn)
     const db = new Database(join(real, name), { readonly: true });
     try {
       db.exec("PRAGMA busy_timeout=5000");
-      // Temp files would show up below as files outside the directory.
+      // SQLite's temp files would land outside the directory and fail the check below.
       db.exec("PRAGMA temp_store=MEMORY");
       // VACUUM INTO reads one committed snapshot, WAL included, so tars serve may keep writing.
       db.run("VACUUM INTO ?", [to]);
@@ -240,14 +224,13 @@ export async function snapshotDb(root: Dir, rel: string, to: string, warn: Warn)
   }
 }
 
-/** This process's descriptors and what each one names; one closed while listing is left out. */
 function openFds(): Map<string, string> {
   const fds = new Map<string, string>();
   for (const fd of readdirSync("/proc/self/fd"))
     try {
       fds.set(fd, readlinkSync(`/proc/self/fd/${fd}`));
     } catch {
-      // closed between the listing and the readlink
+      // readdirSync lists its own descriptor, already closed by the readlink
     }
   return fds;
 }
