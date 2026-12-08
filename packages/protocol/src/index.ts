@@ -1,4 +1,5 @@
 export * from "./bytes.ts";
+export * from "./chart.ts";
 export * from "./client.ts";
 export * from "./envelope.ts";
 export * from "./frame.ts";
