@@ -2,7 +2,7 @@ import { Database } from "bun:sqlite";
 import { existsSync } from "node:fs";
 import { mkdtemp, readFile, readlink, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, sep } from "node:path";
 import { TarsError } from "../../core/exit.ts";
 import { createExclusive } from "../../core/fs.ts";
 import type { TarsPaths } from "../../core/paths.ts";
@@ -170,6 +170,9 @@ async function exportScripts(
   return count;
 }
 
+/** Windows writes a link's target with its own separator. */
+const CURRENT = sep === "\\" ? /^versions[/\\]([^/\\]+)$/ : /^versions\/([^/]+)$/;
+
 async function exportScript(
   script: Dir,
   name: string,
@@ -177,13 +180,11 @@ async function exportScript(
   warn: Warn,
 ): Promise<boolean> {
   const current = join(script.shown, "current");
-  const target = await readlink(`/proc/self/fd/${script.handle.fd}/current`).catch(
-    (err: NodeJS.ErrnoException) => {
-      if (err.code === "ENOENT" || err.code === "EINVAL") return undefined;
-      throw err;
-    },
-  );
-  const version = /^versions\/([^/]+)$/.exec(target ?? "")?.[1];
+  const target = await readlink(join(script.at, "current")).catch((err: NodeJS.ErrnoException) => {
+    if (err.code === "ENOENT" || err.code === "EINVAL") return undefined;
+    throw err;
+  });
+  const version = CURRENT.exec(target ?? "")?.[1];
   if (version === undefined || !isImportableSegment(version)) {
     warn(
       target === undefined

@@ -13,7 +13,7 @@ import {
   symlink,
   writeFile,
 } from "node:fs/promises";
-import { dirname, join } from "node:path";
+import { dirname, join, sep } from "node:path";
 import { TarsError } from "../../core/exit.ts";
 import type { TarsPaths } from "../../core/paths.ts";
 import { PROVIDERS } from "../../core/secrets.ts";
@@ -37,6 +37,7 @@ import {
   SCRIPT_NOTES,
   SECRET_TYPE_FILE,
   unpackArchive,
+  unusableOn,
   WIKI_DB,
   type Manifest,
 } from "./archive.ts";
@@ -54,6 +55,11 @@ export async function importFrom(paths: TarsPaths, file: string, now: Date): Pro
     throw new TarsError(`讀不到 ${file}（${err.code ?? err.message}）`);
   });
   const { manifest, files } = unpackArchive(gz);
+  const unusable = unusableOn(process.platform, files.keys());
+  if (unusable.length > 0)
+    throw new TarsError(
+      `匯出檔裡下列路徑這台電腦寫不了，沒有匯入；請在原本的電腦改名後重新匯出：\n${unusable.map((p) => `  ${p}`).join("\n")}`,
+    );
   const versions = scriptVersions(files);
   refuseNewerSchemas(files, manifest);
 
@@ -68,6 +74,7 @@ export async function importFrom(paths: TarsPaths, file: string, now: Date): Pro
       throw new TarsError(
         `這台電腦已經有下列資料，沒有匯入，也沒有覆蓋：\n${taken.map((p) => `  ${p}`).join("\n")}`,
       );
+    if (versions.size > 0) await refuseWithoutSymlinks(paths.agent);
     const placed = await place(paths, files, versions, now);
     return {
       manifest,
@@ -160,13 +167,27 @@ async function conflicts(paths: TarsPaths, files: ReadonlyMap<string, Uint8Array
   const exists = async (p: string) => (await lstat(p).catch(() => undefined)) !== undefined;
   for (const t of targets) {
     if (await exists(t)) taken.add(t);
-    const root = t.startsWith(`${paths.config}/`) ? paths.config : paths.data;
+    const root = t.startsWith(`${paths.config}${sep}`) ? paths.config : paths.data;
     for (let dir = dirname(t); dir.length > root.length; dir = dirname(dir)) {
       const info = await lstat(dir).catch(() => undefined);
       if (info !== undefined && !info.isDirectory()) taken.add(dir);
     }
   }
   return [...taken].toSorted();
+}
+
+/** Each script's current is a symlink, which Windows lets a user create only in Developer Mode. */
+async function refuseWithoutSymlinks(dir: string): Promise<void> {
+  const probe = join(dir, `.tars-import-${randomUUID()}`);
+  try {
+    await symlink("versions", probe, "file");
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== "EPERM") throw err;
+    throw new TarsError(
+      "這台電腦不讓 tars 建立 symlink，匯入的腳本要用它指出目前的版本。Windows 請到「設定 → 系統 → 開發人員專用」開啟「開發人員模式」再匯入。沒有匯入",
+    );
+  }
+  await rm(probe, { force: true });
 }
 
 interface Staging {
@@ -196,7 +217,7 @@ async function place(
       for (const [p, bytes] of mine) {
         const to = join(dir, p.slice(prefix.length));
         await mkdir(dirname(to), { recursive: true, mode: 0o700 });
-        // wx: two names one filesystem folds together (macOS ignores case) fail here.
+        // wx: two names this filesystem folds together in a way unusableOn does not model fail here.
         await writeFile(to, bytes, { mode: 0o600, flag: "wx" }).catch(
           (err: NodeJS.ErrnoException) => {
             if (err.code !== "EEXIST") throw err;
@@ -210,7 +231,9 @@ async function place(
       data !== undefined && files.has(AGENT_DB)
         ? signOutMcp(join(data, "agent", "agent.db"), now)
         : [];
-    if (data !== undefined) await chmodIfThere(join(data, "agent", "agent.db"));
+    // Windows has no mode bits: chmod there only flips the read-only attribute.
+    if (data !== undefined && process.platform !== "win32")
+      await chmodIfThere(join(data, "agent", "agent.db"));
     const unapproved =
       data === undefined ? [] : await relinkAndCheckApproval(data, paths.data, versions);
     for (const s of stagings) await moveIn(s.dir, s.root, moved);
@@ -251,7 +274,7 @@ async function relinkAndCheckApproval(
   const real = await realpath(staging);
   const unapproved: { name: string; reason: string }[] = [];
   for (const [name, version] of versions) {
-    await symlink(join("versions", version), join(layout.library, name, "current"));
+    await symlink(join("versions", version), join(layout.library, name, "current"), "dir");
     let reason: string | undefined;
     try {
       const script = await loadScript(layout, name);

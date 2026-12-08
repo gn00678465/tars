@@ -57,6 +57,48 @@ const EXPORT_PATHS: readonly RegExp[] = [
 export const isExportPath = (path: string) =>
   path.split("/").every(isImportableSegment) && EXPORT_PATHS.some((r) => r.test(path));
 
+const WINDOWS_DEVICE = /^(con|prn|aux|nul|conin\$|conout\$|com[0-9¹²³]|lpt[0-9¹²³])$/i;
+
+function windowsRefuses(segment: string): string | undefined {
+  if (WINDOWS_DEVICE.test((segment.split(".")[0] ?? "").trimEnd())) return "Windows 保留的裝置名稱";
+  if (/[<>:"|?*]/.test(segment)) return 'Windows 不接受名稱裡有 < > : " | ? *';
+  if (/[. ]$/.test(segment)) return "Windows 不接受結尾是點或空白的名稱";
+  return undefined;
+}
+
+/** How each platform's default filesystem compares names: NTFS ignores case, APFS case and NFC/NFD. */
+const FOLD: Partial<Record<NodeJS.Platform, (path: string) => string>> = {
+  darwin: (path) => path.normalize("NFC").toLowerCase(),
+  win32: (path) => path.toLowerCase(),
+};
+
+/** Archive paths that `platform` cannot write as they are, each with the reason. */
+export function unusableOn(platform: NodeJS.Platform, paths: Iterable<string>): string[] {
+  const problems: string[] = [];
+  const fold = FOLD[platform];
+  const files = new Map<string, string>();
+  const dirs = new Map<string, string>();
+  for (const path of [...paths].toSorted()) {
+    const segments = path.split("/");
+    const refused =
+      platform === "win32" ? segments.map(windowsRefuses).find((r) => r !== undefined) : undefined;
+    if (refused !== undefined) problems.push(`${path}：${refused}`);
+    if (fold === undefined) continue;
+    const same = files.get(fold(path));
+    if (same !== undefined) problems.push(`${path}：和 ${same} 在這台電腦上是同一個檔`);
+    files.set(fold(path), path);
+    for (let i = 1; i < segments.length; i++) {
+      const dir = segments.slice(0, i).join("/");
+      dirs.set(fold(dir), dir);
+    }
+  }
+  for (const [key, path] of files) {
+    const dir = dirs.get(key);
+    if (dir !== undefined) problems.push(`${path}：和目錄 ${dir} 在這台電腦上是同一個名稱`);
+  }
+  return problems;
+}
+
 const byPath = (a: { path: string }, b: { path: string }) =>
   a.path < b.path ? -1 : a.path > b.path ? 1 : 0;
 

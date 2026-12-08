@@ -1,68 +1,149 @@
 import { Database } from "bun:sqlite";
-import { constants as C, readdirSync, readlinkSync } from "node:fs";
-import { lstat, open, readdir, readlink, rm, type FileHandle } from "node:fs/promises";
-import { join } from "node:path";
+import { constants as C, fstatSync, readdirSync, type BigIntStats } from "node:fs";
+import {
+  lstat,
+  open,
+  readdir,
+  readlink,
+  realpath,
+  rm,
+  stat,
+  type FileHandle,
+} from "node:fs/promises";
+import { join, sep } from "node:path";
 import { TarsError } from "../../core/exit.ts";
+
+/** A file as the filesystem knows it, whatever name reaches it. */
+type FileId = string;
+
+const fileId = (s: BigIntStats): FileId => `${s.dev}:${s.ino}`;
 
 export interface Dir {
   readonly handle: FileHandle;
   readonly shown: string;
+  /** The path its entries are opened under. */
+  readonly at: string;
+  readonly id: FileId;
 }
 
 export type Opened =
-  | { readonly kind: "file" | "dir"; readonly handle: FileHandle; readonly shown: string }
+  | ({ readonly kind: "file" } & Omit<Dir, "at">)
+  | ({ readonly kind: "dir" } & Dir)
   | { readonly kind: "missing" }
   | { readonly kind: "refused"; readonly warning: string };
 
 export type Warn = (line: string) => void;
 
-const proc = (dir: Dir) => `/proc/self/fd/${dir.handle.fd}`;
+interface Platform {
+  /** Added to O_RDONLY for every open below a root. */
+  readonly flags: number;
+  readonly at: (handle: FileHandle, path: string) => string;
+  /** Where the directory is now, for SQLite, which opens by path. */
+  readonly where: (dir: Dir) => Promise<string>;
+  /** Lists this process's descriptors; Windows has no such list. */
+  readonly fds: string | undefined;
+}
+
+// <sys/fcntl.h>: refuses a symlink in any component of the path, not only the last (macOS 11+).
+const O_NOFOLLOW_ANY = 0x20000000;
+
+/**
+ * Node has no openat. Linux names a held directory /proc/self/fd/<fd>, so a name higher up swapped
+ * for a symlink changes nothing. macOS and Windows have no such name: there a directory is named by
+ * its real path, and openIn checks afterwards that the path still reaches the directory it holds.
+ */
+const PLATFORMS: Partial<Record<NodeJS.Platform, Platform>> = {
+  linux: {
+    // O_NONBLOCK: opening a FIFO swapped in after the lstat would otherwise wait for a writer.
+    flags: C.O_NOFOLLOW | C.O_NONBLOCK,
+    at: (handle) => `/proc/self/fd/${handle.fd}`,
+    where: (dir) => readlink(dir.at),
+    fds: "/proc/self/fd",
+  },
+  darwin: {
+    flags: C.O_NOFOLLOW | C.O_NONBLOCK | O_NOFOLLOW_ANY,
+    at: (_, path) => path,
+    where: async (dir) => dir.at,
+    fds: "/dev/fd",
+  },
+  // No O_NOFOLLOW: open follows a symlink or junction, which the lstat before and the identity
+  // check after catch.
+  win32: { flags: 0, at: (_, path) => path, where: async (dir) => dir.at, fds: undefined },
+};
+
+function platform(): Platform {
+  const p = PLATFORMS[process.platform];
+  if (p === undefined)
+    throw new TarsError(`tars export 只支援 Linux、macOS 與 Windows，這台是 ${process.platform}`);
+  return p;
+}
 
 const errno = (err: unknown) => (err as NodeJS.ErrnoException).code;
 
 /** The root itself may be a symlink, as a dotfiles setup makes it; only what lies below must not. */
 export async function openRoot(path: string): Promise<Dir | undefined> {
+  const p = platform();
   let handle: FileHandle;
   try {
-    handle = await open(path, C.O_RDONLY | C.O_DIRECTORY);
+    handle = await open(path, C.O_RDONLY | (C.O_DIRECTORY ?? 0));
   } catch (err) {
     if (errno(err) === "ENOENT") return undefined;
     throw err;
   }
-  const dir = { handle, shown: path };
-  // Without /proc every openIn below would look like a missing file and the export would be empty.
-  if ((await readlink(proc(dir)).catch(() => undefined)) === undefined) {
-    await handle.close();
-    throw new TarsError("tars export 需要 /proc/self/fd（Linux），這台電腦沒有，沒有匯出");
-  }
-  return dir;
-}
-
-/**
- * Node has no openat: /proc/self/fd/<fd> is the directory the descriptor holds, so a name higher
- * up swapped for a symlink changes nothing, and O_NOFOLLOW refuses `name` itself when it is one.
- */
-export async function openIn(parent: Dir, name: string): Promise<Opened> {
-  const shown = join(parent.shown, name);
-  if (name === "" || name === "." || name === ".." || name.includes("/"))
-    return { kind: "refused", warning: `${shown} 不是單一個名稱，沒有匯出` };
-  let handle: FileHandle;
   try {
-    // O_NONBLOCK: opening a FIFO for reading would otherwise wait for a writer.
-    handle = await open(`${proc(parent)}/${name}`, C.O_RDONLY | C.O_NOFOLLOW | C.O_NONBLOCK);
+    const info = await handle.stat({ bigint: true });
+    if (!info.isDirectory()) throw new TarsError(`${path} 不是目錄，沒有匯出`);
+    // O_NOFOLLOW_ANY needs a path with no symlink in it, /tmp and /var on macOS included.
+    const real = await realpath(path);
+    if (fileId(await stat(real, { bigint: true })) !== fileId(info))
+      throw new TarsError(`${path} 在開啟時被換掉，沒有匯出`);
+    return { handle, shown: path, at: p.at(handle, real), id: fileId(info) };
   } catch (err) {
-    if (errno(err) === "ENOENT") return { kind: "missing" };
-    if (errno(err) === "ELOOP")
-      return { kind: "refused", warning: `${shown} 是 symlink，沒有匯出` };
-    if (errno(err) === "ENXIO")
-      return { kind: "refused", warning: `${shown} 不是一般檔案，沒有匯出` };
+    await handle.close();
     throw err;
   }
-  const info = await handle.stat();
-  if (info.isFile()) return { kind: "file", handle, shown };
-  if (info.isDirectory()) return { kind: "dir", handle, shown };
-  await handle.close();
-  return { kind: "refused", warning: `${shown} 不是一般檔案，沒有匯出` };
+}
+
+const refused = (warning: string): Opened => ({ kind: "refused", warning });
+
+/**
+ * The one gate every source file goes through. The lstat refuses a symlink or junction; the
+ * identity checks after the open refuse one swapped in between, and a parent directory whose path
+ * now reaches somewhere else.
+ */
+export async function openIn(parent: Dir, name: string): Promise<Opened> {
+  const p = platform();
+  const shown = join(parent.shown, name);
+  if (name === "" || name === "." || name === ".." || /[/\\]/.test(name))
+    return refused(`${shown} 不是單一個名稱，沒有匯出`);
+  const path = join(parent.at, name);
+  let seen: BigIntStats;
+  try {
+    seen = await lstat(path, { bigint: true });
+  } catch (err) {
+    if (errno(err) === "ENOENT") return { kind: "missing" };
+    throw err;
+  }
+  if (seen.isSymbolicLink()) return refused(`${shown} 是 symlink，沒有匯出`);
+  if (!seen.isFile() && !seen.isDirectory()) return refused(`${shown} 不是一般檔案，沒有匯出`);
+  let handle: FileHandle;
+  try {
+    handle = await open(path, C.O_RDONLY | p.flags);
+  } catch (err) {
+    if (errno(err) === "ENOENT") return { kind: "missing" };
+    if (errno(err) === "ELOOP") return refused(`${shown} 在開啟時被換掉，沒有匯出`);
+    if (errno(err) === "ENXIO") return refused(`${shown} 不是一般檔案，沒有匯出`);
+    throw err;
+  }
+  const info = await handle.stat({ bigint: true });
+  const id = fileId(info);
+  if (id !== fileId(seen) || fileId(await stat(parent.at, { bigint: true })) !== parent.id) {
+    await handle.close();
+    return refused(`${shown} 在開啟時被換掉，沒有匯出`);
+  }
+  return info.isFile()
+    ? { kind: "file", handle, shown, id }
+    : { kind: "dir", handle, shown, at: p.at(handle, path), id };
 }
 
 export async function openPath(root: Dir, rel: string): Promise<Opened> {
@@ -144,7 +225,7 @@ export const isImportableSegment = (name: string) =>
  */
 export async function exportableNames(dir: Dir, warn: Warn): Promise<string[]> {
   const names: string[] = [];
-  const entries = (await readdir(proc(dir), { encoding: "buffer" })).map((bytes) => ({
+  const entries = (await readdir(dir.at, { encoding: "buffer" })).map((bytes) => ({
     bytes,
     name: bytes.toString(),
   }));
@@ -154,7 +235,7 @@ export async function exportableNames(dir: Dir, warn: Warn): Promise<string[]> {
     const kind = skipKind(name);
     const shown = join(dir.shown, name);
     const isDir = () =>
-      lstat(Buffer.concat([Buffer.from(`${proc(dir)}/`), bytes])).then(
+      lstat(Buffer.concat([Buffer.from(`${dir.at}${sep}`), bytes])).then(
         (s) => s.isDirectory(),
         () => false,
       );
@@ -201,9 +282,9 @@ export async function readTree(dir: Dir, warn: Warn): Promise<Map<string, Uint8A
 const SQLITE_COMPANIONS = ["-wal", "-shm", "-journal"];
 
 /**
- * SQLite opens the file and its -wal, -shm and -journal by path, past the descriptor gate, so every
- * file it opened is checked afterwards: a symlink swapped in after the gate shows up as a file
- * outside the directory the gate held.
+ * SQLite opens the file and its -wal, -shm and -journal by path, past the gate, so every file it
+ * opened is checked afterwards against what the gate finds there now: a symlink swapped in after
+ * the gate shows up as a file the gate does not reach.
  */
 export async function snapshotDb(root: Dir, rel: string, to: string, warn: Warn): Promise<boolean> {
   const slash = rel.lastIndexOf("/");
@@ -211,43 +292,30 @@ export async function snapshotDb(root: Dir, rel: string, to: string, warn: Warn)
   const dir = await openDirAt(root, rel.slice(0, slash), warn);
   if (dir === undefined) return false;
   try {
-    for (const file of [name, ...SQLITE_COMPANIONS.map((s) => `${name}${s}`)]) {
-      const o = await openIn(dir, file);
-      if (o.kind === "missing") {
-        if (file === name) return false;
-        continue;
-      }
-      if (o.kind === "refused") {
-        warn(o.warning);
-        if (file !== name) warn(`${join(dir.shown, name)} 因此沒有匯出`);
-        return false;
-      }
-      await o.handle.close();
-      if (o.kind === "dir") {
-        warn(`${o.shown} 是目錄，${join(dir.shown, name)} 沒有匯出`);
-        return false;
-      }
-    }
-    const real = await readlink(proc(dir));
-    const allowed = new Set([
-      ...[name, ...SQLITE_COMPANIONS.map((s) => `${name}${s}`)].map((f) => join(real, f)),
-      to,
-      `${to}-journal`,
-    ]);
-    const before = new Set(openFds().keys());
-    const db = new Database(join(real, name), { readonly: true });
+    const gated = await gateAll(dir, name, warn);
+    if (gated === undefined) return false;
+    const p = platform();
+    const fds = p.fds;
+    const before = fds === undefined ? undefined : held(fds);
+    const db = new Database(join(await p.where(dir), name), { readonly: true });
     try {
       db.exec("PRAGMA busy_timeout=5000");
       // SQLite's temp files would land outside the directory and fail the check below.
       db.exec("PRAGMA temp_store=MEMORY");
       // VACUUM INTO reads one committed snapshot, WAL included, so tars serve may keep writing.
       db.run("VACUUM INTO ?", [to]);
-      const opened = [...openFds()].filter(([fd]) => !before.has(fd)).map(([, target]) => target);
-      const stray = opened.filter((t) => t.startsWith("/") && !allowed.has(t));
-      if (stray.length > 0 || !opened.includes(join(real, name))) {
-        warn(
-          `${join(dir.shown, name)} 在開啟時被換掉${stray.length > 0 ? `（讀到 ${stray.join("、")}）` : ""}，沒有匯出`,
-        );
+      // Windows lists no descriptors, so what the gate found before stands in for what SQLite opened.
+      const opened =
+        fds === undefined || before === undefined
+          ? [...gated.values()]
+          : [...held(fds)].filter(([fd]) => !before.has(fd)).map(([, id]) => id);
+      const now = await gateAll(dir, name, () => undefined);
+      const ours = await Promise.all(
+        [to, `${to}-journal`].map((f) => stat(f, { bigint: true }).then(fileId, () => "")),
+      );
+      const allowed = new Set([...(now?.values() ?? []), ...ours]);
+      if (!opened.includes(now?.get(name) ?? "") || opened.some((id) => !allowed.has(id))) {
+        warn(`${join(dir.shown, name)} 在開啟時被換掉，沒有匯出`);
         await rm(to, { force: true });
         return false;
       }
@@ -260,13 +328,43 @@ export async function snapshotDb(root: Dir, rel: string, to: string, warn: Warn)
   }
 }
 
-function openFds(): Map<string, string> {
-  const fds = new Map<string, string>();
-  for (const fd of readdirSync("/proc/self/fd"))
-    try {
-      fds.set(fd, readlinkSync(`/proc/self/fd/${fd}`));
-    } catch {
-      // readdirSync lists its own descriptor, already closed by the readlink
+/** Each file's identity through the gate; undefined when the database is missing or refused. */
+async function gateAll(
+  dir: Dir,
+  name: string,
+  warn: Warn,
+): Promise<Map<string, FileId> | undefined> {
+  const ids = new Map<string, FileId>();
+  for (const file of [name, ...SQLITE_COMPANIONS.map((s) => `${name}${s}`)]) {
+    const o = await openIn(dir, file);
+    if (o.kind === "missing") {
+      if (file === name) return undefined;
+      continue;
     }
-  return fds;
+    if (o.kind === "refused") {
+      warn(o.warning);
+      if (file !== name) warn(`${join(dir.shown, name)} 因此沒有匯出`);
+      return undefined;
+    }
+    await o.handle.close();
+    if (o.kind === "dir") {
+      warn(`${o.shown} 是目錄，${join(dir.shown, name)} 沒有匯出`);
+      return undefined;
+    }
+    ids.set(file, o.id);
+  }
+  return ids;
+}
+
+/** The regular files this process holds open, by descriptor. */
+function held(fds: string): Map<string, FileId> {
+  const files = new Map<string, FileId>();
+  for (const fd of readdirSync(fds))
+    try {
+      const s = fstatSync(Number(fd), { bigint: true });
+      if (s.isFile()) files.set(fd, fileId(s));
+    } catch {
+      // readdirSync lists its own descriptor, already closed by the fstat
+    }
+  return files;
 }

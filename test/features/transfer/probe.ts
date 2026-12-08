@@ -1,10 +1,20 @@
 import { Database } from "bun:sqlite";
-import { constants as C, mkdirSync, mkdtempSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
+import {
+  constants as C,
+  mkdirSync,
+  mkdtempSync,
+  realpathSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { lstat, open, readdir, readlink, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-const log = (k: string, v: unknown) => console.log(`${k}: ${typeof v === "string" ? v : JSON.stringify(v, (_, x) => (typeof x === "bigint" ? `${x}n` : x))}`);
+const log = (k: string, v: unknown) =>
+  console.log(
+    `${k}: ${typeof v === "string" ? v : JSON.stringify(v, (_, x) => (typeof x === "bigint" ? `${x}n` : x))}`,
+  );
 const tryIt = async (k: string, f: () => Promise<unknown>) => {
   try {
     log(k, await f());
@@ -14,7 +24,14 @@ const tryIt = async (k: string, f: () => Promise<unknown>) => {
 };
 
 log("platform", `${process.platform} ${process.arch} bun ${Bun.version}`);
-log("constants", { O_RDONLY: C.O_RDONLY, O_NOFOLLOW: C.O_NOFOLLOW, O_DIRECTORY: C.O_DIRECTORY, O_NONBLOCK: C.O_NONBLOCK, O_SYMLINK: (C as Record<string, number>).O_SYMLINK, UV_FS_O_FILEMAP: (C as Record<string, number>).UV_FS_O_FILEMAP });
+log("constants", {
+  O_RDONLY: C.O_RDONLY,
+  O_NOFOLLOW: C.O_NOFOLLOW,
+  O_DIRECTORY: C.O_DIRECTORY,
+  O_NONBLOCK: C.O_NONBLOCK,
+  O_SYMLINK: (C as Record<string, number>).O_SYMLINK,
+  UV_FS_O_FILEMAP: (C as Record<string, number>).UV_FS_O_FILEMAP,
+});
 const root = mkdtempSync(join(tmpdir(), "probe-"));
 log("tmp", root);
 log("realpath", realpathSync(root));
@@ -30,7 +47,13 @@ await tryIt("relative dir symlink", async () => symlinkSync("d", join(root, "rel
 for (const n of ["d", "file.md", "lfile", "ldir", "junc", "rel"]) {
   await tryIt(`lstat ${n}`, async () => {
     const s = await lstat(join(root, n), { bigint: true });
-    return { sym: s.isSymbolicLink(), dir: s.isDirectory(), file: s.isFile(), dev: s.dev, ino: s.ino };
+    return {
+      sym: s.isSymbolicLink(),
+      dir: s.isDirectory(),
+      file: s.isFile(),
+      dev: s.dev,
+      ino: s.ino,
+    };
   });
   await tryIt(`readlink ${n}`, () => readlink(join(root, n)));
   await tryIt(`open r ${n}`, async () => {
@@ -103,9 +126,15 @@ await tryIt("stat number ino", async () => {
   const s = await stat(join(root, "file.md"));
   return [s.dev, s.ino];
 });
-await tryIt("readdir buffer", async () => (await readdir(root, { encoding: "buffer" })).map((b) => b.toString()));
+await tryIt("readdir buffer", async () =>
+  (await readdir(root, { encoding: "buffer" })).map((b) => b.toString()),
+);
 await tryIt("readdir types", async () =>
-  (await readdir(root, { withFileTypes: true })).map((e) => [e.name, e.isSymbolicLink(), e.isDirectory()]),
+  (await readdir(root, { withFileTypes: true })).map((e) => [
+    e.name,
+    e.isSymbolicLink(),
+    e.isDirectory(),
+  ]),
 );
 await tryIt("open dir handle readFile", async () => {
   const h = await open(join(root, "d"), "r");
