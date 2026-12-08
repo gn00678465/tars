@@ -1,0 +1,23 @@
+name: transfer-xplat
+on:
+  push:
+    branches: [feat/12-transfer-xplat, feat/12-transfer-xplat-mutation]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  probe:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.5
+      - run: bun install --frozen-lockfile
+      - run: bun test/features/transfer/probe.ts
+      - run: bun test test/features/transfer/
+        continue-on-error: true
