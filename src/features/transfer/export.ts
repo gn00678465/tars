@@ -15,6 +15,7 @@ import { wikiLockSpec } from "../wiki/db.ts";
 import { AGENT_DB, packArchive, WIKI_DB, type ManifestInfo } from "./archive.ts";
 import {
   exportableNames,
+  isImportableSegment,
   openDirAt,
   openIn,
   openPath,
@@ -22,7 +23,6 @@ import {
   readAt,
   readIn,
   readTree,
-  skipKind,
   snapshotDb,
   type Dir,
   type Warn,
@@ -173,11 +173,11 @@ async function exportScript(
     },
   );
   const version = /^versions\/([^/]+)$/.exec(target ?? "")?.[1];
-  if (version === undefined || version === ".." || skipKind(version) !== undefined) {
+  if (version === undefined || !isImportableSegment(version)) {
     warn(
       target === undefined
         ? `${current} 不存在或不是連結，腳本 ${name} 沒有匯出`
-        : `${current} 指向 ${target}，不在同一支腳本的 versions/ 之下，腳本 ${name} 沒有匯出`,
+        : `${current} 指向 ${target}，不是同一支腳本 versions/ 之下可匯出的版本，腳本 ${name} 沒有匯出`,
     );
     return false;
   }

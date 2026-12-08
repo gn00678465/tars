@@ -1,7 +1,7 @@
 import { TarsError } from "../../core/exit.ts";
 import { sha256 } from "../../core/hash.ts";
 import { isRecord, SLUG } from "../script/metadata.ts";
-import { skipKind } from "./source.ts";
+import { isImportableSegment } from "./source.ts";
 
 export const MANIFEST = "manifest.json";
 const FORMAT = "tars-export";
@@ -55,10 +55,7 @@ const EXPORT_PATHS: readonly RegExp[] = [
 ];
 
 const isExportPath = (path: string) =>
-  !path.includes("\\") &&
-  !path.includes("\0") &&
-  path.split("/").every((s) => s !== "" && s !== ".." && skipKind(s) === undefined) &&
-  EXPORT_PATHS.some((r) => r.test(path));
+  path.split("/").every(isImportableSegment) && EXPORT_PATHS.some((r) => r.test(path));
 
 const byPath = (a: { path: string }, b: { path: string }) =>
   a.path < b.path ? -1 : a.path > b.path ? 1 : 0;
@@ -185,6 +182,7 @@ export function tarEntries(tar: Uint8Array): { path: string; data: Uint8Array }[
       const header = tar.subarray(off, off + BLOCK);
       if (isZero(header)) {
         if (!isZero(tar.subarray(off + BLOCK, off + 2 * BLOCK))) throw new Error("結束區塊不完整");
+        if (!isZero(tar.subarray(off + 2 * BLOCK))) throw new Error("結束區塊後還有資料");
         return out;
       }
       const sum = header.reduce((s, b, i) => s + (i >= 148 && i < 156 ? 0x20 : b), 0);

@@ -122,11 +122,18 @@ export const readAt = async (root: Dir, rel: string, warn: Warn) =>
 export const readIn = async (dir: Dir, name: string, warn: Warn) =>
   readOpened(await openIn(dir, name), warn);
 
-export function skipKind(name: string): "隱藏" | "備份" | undefined {
+function skipKind(name: string): "隱藏" | "備份" | undefined {
   if (name.startsWith(".")) return "隱藏";
   if (name.includes(".bak") || /(~|\.orig|\.swp)$/.test(name)) return "備份";
   return undefined;
 }
+
+export const isImportableSegment = (name: string) =>
+  name !== "" &&
+  name !== ".." &&
+  !name.includes("\\") &&
+  !name.includes("\0") &&
+  skipKind(name) === undefined;
 
 export async function exportableNames(dir: Dir, warn: Warn): Promise<string[]> {
   const names: string[] = [];
@@ -134,9 +141,17 @@ export async function exportableNames(dir: Dir, warn: Warn): Promise<string[]> {
   for (const e of entries.toSorted((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))) {
     const kind = skipKind(e.name);
     const shown = join(dir.shown, e.name);
-    if (kind === undefined) names.push(e.name);
-    else if (e.isDirectory()) warn(`${shown} 是${kind}目錄，裡面的檔案都沒有匯出`);
-    else warn(`${shown} 是${kind}檔，沒有匯出`);
+    if (kind !== undefined)
+      warn(
+        e.isDirectory()
+          ? `${shown} 是${kind}目錄，裡面的檔案都沒有匯出`
+          : `${shown} 是${kind}檔，沒有匯出`,
+      );
+    else if (!isImportableSegment(e.name))
+      warn(
+        `${shown} 的名稱含反斜線，匯入時不接受，${e.isDirectory() ? "裡面的檔案都" : ""}沒有匯出`,
+      );
+    else names.push(e.name);
   }
   return names;
 }

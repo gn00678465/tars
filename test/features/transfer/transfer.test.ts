@@ -386,7 +386,7 @@ describe("export reads only regular files below the data and config dirs", () =>
       `${join(bark, "NOTES.md")} 是 symlink，沒有匯出`,
       `${join(edited, "versions")} 是 symlink，沒有匯出`,
       `${join(edited, "current")} 指向的版本打不開，腳本 edited 沒有匯出`,
-      `${join(lib, "escape", "current")} 指向 ../bark-push/versions/${V}，不在同一支腳本的 versions/ 之下，腳本 escape 沒有匯出`,
+      `${join(lib, "escape", "current")} 指向 ../bark-push/versions/${V}，不是同一支腳本 versions/ 之下可匯出的版本，腳本 escape 沒有匯出`,
       `${join(lockLink, "versions", V, "script.py.lock")} 是 symlink，沒有匯出`,
     ]);
     expectNothingOutside(out);
@@ -491,6 +491,29 @@ describe("export leaves hidden files and backups behind, each named", () => {
         `${join(wiki, ".obsidian")} 是隱藏目錄，裡面的檔案都沒有匯出`,
         `${join(wiki, "people", "photo.png")} 不是 wiki 頁面（.md），沒有匯出`,
       ].toSorted(),
+    );
+  });
+
+  test("a name import would refuse, so the rest still imports", async () => {
+    const src = await sourceMachine();
+    const { playbooks } = src.paths;
+    write(join(playbooks, "a\\b.md"), "left behind\n");
+    write(join(playbooks, "x\\y", "c.md"), "left behind\n");
+    const { out, d } = await exportOf(src);
+    expect(names(out).filter((n) => n.startsWith("data/playbooks/"))).toEqual([
+      "data/playbooks/daily.md",
+      "data/playbooks/notes/extra.md",
+    ]);
+    expect(warnings(d)).toEqual([
+      `${join(playbooks, "a\\b.md")} 的名稱含反斜線，匯入時不接受，沒有匯出`,
+      `${join(playbooks, "x\\y")} 的名稱含反斜線，匯入時不接受，裡面的檔案都沒有匯出`,
+    ]);
+    const dst = machine();
+    const { code, d: id } = await tars(dst, "import", out);
+    expect(id.io.stderr).toEqual([]);
+    expect(code).toBe(0);
+    expect(readFileSync(join(dst.paths.playbooks, "daily.md"), "utf8")).toBe(
+      readFileSync(join(playbooks, "daily.md"), "utf8"),
     );
   });
 });
@@ -643,7 +666,13 @@ describe("import checks the whole archive first", () => {
 
   test("paths an export never has, even when the manifest lists them", async () => {
     const { out } = await exportOf(await sourceMachine());
-    for (const bad of ["/etc/passwd", "data/../../evil", "data/.hidden.md", "data/agent/log.jsonl"])
+    for (const bad of [
+      "/etc/passwd",
+      "data/../../evil",
+      "data/.hidden.md",
+      "data/agent/log.jsonl",
+      "data/playbooks/a\\b.md",
+    ])
       await refused(
         await withFreshManifest(out, (f) => f.set(bad, new Uint8Array())),
         `${bad}：不是匯出檔會有的路徑`,
@@ -683,6 +712,15 @@ describe("import checks the whole archive first", () => {
       short(Bun.gzipSync(tar.subarray(0, end)), "noend.tar.gz"),
       "匯出檔損壞（沒有結束區塊）",
     );
+  });
+
+  test("bytes other than zero after the end blocks", async () => {
+    const { out } = await exportOf(await sourceMachine());
+    const tar = Bun.gunzipSync(readFileSync(out));
+    tar[tar.length - 1] = 42;
+    const path = join(tempHome(), "tail.tar.gz");
+    writeFileSync(path, Bun.gzipSync(tar));
+    await refused(path, "匯出檔損壞（結束區塊後還有資料）");
   });
 });
 
