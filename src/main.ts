@@ -21,6 +21,7 @@ import { launch } from "./features/session/launch.ts";
 import { registerSessions, type SessionDeps } from "./features/session/session.ts";
 import { registerServe } from "./features/serve/command.ts";
 import { registerLink } from "./features/serve/link-command.ts";
+import { registerTransferCommands } from "./features/transfer/command.ts";
 import { registerWikiCommands } from "./features/wiki/command.ts";
 
 export type Deps = InstallDeps &
@@ -121,6 +122,7 @@ Examples:
   registerWikiCommands(program, { ...agent, signals: deps.signals }, exitWith);
   registerPluginCommands(program, agent);
   registerMcpCommands(program, agent);
+  registerTransferCommands(program, agent);
   return program;
 }
 

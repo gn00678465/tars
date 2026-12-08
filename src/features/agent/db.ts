@@ -679,7 +679,7 @@ function finishPendingVacuum(db: Database, hooks: OpenHooks | undefined): void {
   }
 }
 
-function schemaVersion(db: Database): number {
+export function schemaVersion(db: Database): number {
   const meta = db.query("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'meta'").get();
   if (meta === null) return 0;
   const row = db.query("SELECT value FROM meta WHERE key = 'schema_version'").get() as {
