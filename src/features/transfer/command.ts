@@ -35,8 +35,9 @@ Examples:
     )
     .action(async (file: string) => {
       refuseInSession(ctx.env);
-      const r = await exportTo(resolvePaths(ctx.env), file, ctx.now());
-      for (const w of r.warnings) ctx.io.err(`warning: ${w}`);
+      const r = await exportTo(resolvePaths(ctx.env), file, ctx.now(), (w) =>
+        ctx.io.err(`warning: ${w}`),
+      );
       ctx.io.out(`已匯出 ${r.files} 個檔案（腳本 ${r.scripts} 支）到 ${file}`);
     });
 

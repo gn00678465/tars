@@ -31,16 +31,19 @@ import {
 export interface ExportResult {
   readonly files: number;
   readonly scripts: number;
-  readonly warnings: readonly string[];
 }
 
-export async function exportTo(paths: TarsPaths, out: string, now: Date): Promise<ExportResult> {
+/** `warn` gets each skipped item as it is found, so a failure later still leaves them named. */
+export async function exportTo(
+  paths: TarsPaths,
+  out: string,
+  now: Date,
+  warn: Warn,
+): Promise<ExportResult> {
   const wikiSyncLock =
     existsSync(paths.wiki) || existsSync(paths.wikiDb)
       ? await acquireLockAt({ ...wikiLockSpec(paths), command: "export" }, now)
       : undefined;
-  const warnings: string[] = [];
-  const warn: Warn = (line) => void warnings.push(line);
   const files = new Map<string, Uint8Array>();
   const work = await mkdtemp(join(tmpdir(), "tars-export-"));
   const data = await openRoot(paths.data);
@@ -103,7 +106,7 @@ export async function exportTo(paths: TarsPaths, out: string, now: Date): Promis
     files,
   );
   if (!(await createExclusive(out, archive, 0o600))) throw new TarsError(`${out} 已存在，沒有覆寫`);
-  return { files: files.size, scripts, warnings };
+  return { files: files.size, scripts };
 }
 
 const single = (name: string, bytes: Uint8Array | undefined): [string, Uint8Array][] =>

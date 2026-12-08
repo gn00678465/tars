@@ -602,6 +602,27 @@ describe("export writes only paths import accepts", () => {
     expect(readFileSync(join(dst.paths.wiki, "index.md"), "utf8")).toBe("# index\n");
   });
 
+  test("a failed export still names what it skipped, before the error", async () => {
+    const src = machine();
+    mkdirSync(src.paths.playbooks, { recursive: true });
+    writeFileSync(
+      Buffer.concat([
+        Buffer.from(`${src.paths.playbooks}/lost-`),
+        Buffer.from([0xff]),
+        Buffer.from(".md"),
+      ]),
+      "precious\n",
+    );
+    const out = join(tempHome(), "tars.tar.gz");
+    const { code, d } = await tars(src, "export", out);
+    expect(code).toBe(1);
+    expect(d.io.stderr).toEqual([
+      `warning: ${join(src.paths.playbooks, "lost-\ufffd.md")} 的名稱不是 UTF-8，沒有匯出`,
+      `error: ${src.paths.data} 與 ${src.paths.config} 都沒有可匯出的資料，沒有寫出 ${out}`,
+    ]);
+    expect(existsSync(out)).toBe(false);
+  });
+
   test("every path in the archive passes import's check, whatever the names on disk", async () => {
     const src = await sourceMachine();
     const { playbooks, wiki, scripts } = src.paths;
