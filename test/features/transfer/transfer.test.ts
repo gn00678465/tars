@@ -27,7 +27,13 @@ import {
   packArchive,
   tarEntries,
 } from "../../../src/features/transfer/archive.ts";
-import { openIn, openRoot, readIn, type Dir } from "../../../src/features/transfer/source.ts";
+import {
+  openIn,
+  openRoot,
+  readIn,
+  readTree,
+  type Dir,
+} from "../../../src/features/transfer/source.ts";
 import { openWikiDb, wikiLockSpec } from "../../../src/features/wiki/db.ts";
 import { run } from "../../../src/main.ts";
 import { tempHome, testDeps, type TestDeps } from "../../helpers.ts";
@@ -451,6 +457,28 @@ describe("export reads only regular files below the data and config dirs", () =>
     expect(names(out)).not.toContain("data/playbooks/pipe.md");
     expect(warnings(d)).toEqual([`${fifo} 不是一般檔案，沒有匯出`]);
   });
+
+  test("a name listed and then gone before it is opened is named", async () => {
+    const dir = tempHome();
+    write(join(dir, ".hidden.md"), "");
+    write(join(dir, "kept.md"), "kept\n");
+    write(join(dir, "gone.md"), "gone\n");
+    const root = (await openRoot(dir)) as Dir;
+    const seen: string[] = [];
+    try {
+      const found = await readTree(root, (line) => {
+        seen.push(line);
+        rmSync(join(dir, "gone.md"), { force: true });
+      });
+      expect([...found.keys()]).toEqual(["kept.md"]);
+    } finally {
+      await root.handle.close();
+    }
+    expect(seen).toEqual([
+      `${join(dir, ".hidden.md")} 是隱藏檔，沒有匯出`,
+      `${join(dir, "gone.md")} 列目錄時還在，開啟時已不存在，沒有匯出`,
+    ]);
+  });
 });
 
 describe("export leaves hidden files and backups behind, each named", () => {
@@ -547,6 +575,30 @@ describe("export writes only paths import accepts", () => {
       skipped.map((f) => `${f} 的名稱含反斜線或控制字元，匯入時不接受，沒有匯出`).toSorted(),
     );
     const dst = await importsInto(out);
+    expect(readFileSync(join(dst.paths.wiki, "index.md"), "utf8")).toBe("# index\n");
+  });
+
+  test("a name that is not UTF-8, in playbooks, wiki and packages", async () => {
+    const src = await sourceMachine();
+    const { playbooks, wiki, scripts } = src.paths;
+    const notUtf8 = (dir: string, name: string) =>
+      Buffer.concat([Buffer.from(`${dir}/${name}-`), Buffer.from([0xff]), Buffer.from(".md")]);
+    const dirs = [playbooks, wiki, join(scripts, "packages")];
+    for (const dir of dirs) writeFileSync(notUtf8(dir, "lost"), "precious\n");
+    mkdirSync(notUtf8(playbooks, "folder"));
+    writeFileSync(Buffer.concat([notUtf8(playbooks, "folder"), Buffer.from("/inside.md")]), "x\n");
+    const { out, d } = await exportOf(src);
+    expect(names(out).filter((n) => /lost|folder/.test(n))).toEqual([]);
+    expect(warnings(d).toSorted()).toEqual(
+      [
+        ...dirs.map((dir) => `${join(dir, "lost-\ufffd.md")} 的名稱不是 UTF-8，沒有匯出`),
+        `${join(playbooks, "folder-\ufffd.md")} 的名稱不是 UTF-8，裡面的檔案都沒有匯出`,
+      ].toSorted(),
+    );
+    const dst = await importsInto(out);
+    expect(readFileSync(join(dst.paths.playbooks, "daily.md"), "utf8")).toBe(
+      readFileSync(join(playbooks, "daily.md"), "utf8"),
+    );
     expect(readFileSync(join(dst.paths.wiki, "index.md"), "utf8")).toBe("# index\n");
   });
 

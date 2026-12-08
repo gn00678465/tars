@@ -1,6 +1,6 @@
 import { Database } from "bun:sqlite";
 import { constants as C, readdirSync, readlinkSync } from "node:fs";
-import { open, readdir, readlink, rm, type FileHandle } from "node:fs/promises";
+import { lstat, open, readdir, readlink, rm, type FileHandle } from "node:fs/promises";
 import { join } from "node:path";
 import { TarsError } from "../../core/exit.ts";
 
@@ -137,23 +137,40 @@ export const isImportableSegment = (name: string) =>
   !hasControlChar(name) &&
   skipKind(name) === undefined;
 
+/**
+ * Names are listed as bytes: a string listing turns bytes that are not UTF-8 into U+FFFD, and that
+ * name opens nothing. Bun ignores withFileTypes for byte names, so a skipped entry is lstat-ed for
+ * its warning.
+ */
 export async function exportableNames(dir: Dir, warn: Warn): Promise<string[]> {
   const names: string[] = [];
-  const entries = await readdir(proc(dir), { withFileTypes: true });
-  for (const e of entries.toSorted((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))) {
-    const kind = skipKind(e.name);
-    const shown = join(dir.shown, e.name);
-    if (kind !== undefined)
+  const entries = (await readdir(proc(dir), { encoding: "buffer" })).map((bytes) => ({
+    bytes,
+    name: bytes.toString(),
+  }));
+  for (const { bytes, name } of entries.toSorted((a, b) =>
+    a.name < b.name ? -1 : a.name > b.name ? 1 : 0,
+  )) {
+    const kind = skipKind(name);
+    const shown = join(dir.shown, name);
+    const isDir = () =>
+      lstat(Buffer.concat([Buffer.from(`${proc(dir)}/`), bytes])).then(
+        (s) => s.isDirectory(),
+        () => false,
+      );
+    if (!Buffer.from(name).equals(bytes))
+      warn(`${shown} 的名稱不是 UTF-8，${(await isDir()) ? "裡面的檔案都" : ""}沒有匯出`);
+    else if (kind !== undefined)
       warn(
-        e.isDirectory()
+        (await isDir())
           ? `${shown} 是${kind}目錄，裡面的檔案都沒有匯出`
           : `${shown} 是${kind}檔，沒有匯出`,
       );
-    else if (!isImportableSegment(e.name))
+    else if (!isImportableSegment(name))
       warn(
-        `${shown} 的名稱含反斜線或控制字元，匯入時不接受，${e.isDirectory() ? "裡面的檔案都" : ""}沒有匯出`,
+        `${shown} 的名稱含反斜線或控制字元，匯入時不接受，${(await isDir()) ? "裡面的檔案都" : ""}沒有匯出`,
       );
-    else names.push(e.name);
+    else names.push(name);
   }
   return names;
 }
@@ -169,6 +186,8 @@ export async function readTree(dir: Dir, warn: Warn): Promise<Map<string, Uint8A
         } finally {
           await o.handle.close();
         }
+      else if (o.kind === "missing")
+        warn(`${join(at.shown, name)} 列目錄時還在，開啟時已不存在，沒有匯出`);
       else {
         const data = await readOpened(o, warn);
         if (data !== undefined) found.set(`${prefix}${name}`, data);
