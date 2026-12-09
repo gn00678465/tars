@@ -74,6 +74,12 @@ export class ScriptGate {
   private approving: string | undefined;
   /** The actions this process is deciding; a running record without one here was interrupted. */
   private readonly running = new Set<string>();
+  /**
+   * Approvals this process saw put `current` on their version whose approved record failed to
+   * write. Each is written before another approval may move `current`; once that moved, nothing on
+   * disk would show the version had gone live.
+   */
+  private readonly unwritten = new Map<string, Settled>();
 
   constructor(
     private readonly d: {
@@ -149,19 +155,22 @@ export class ScriptGate {
   }
 
   /**
-   * A record no process is deciding. running never reached its commit: interrupted. committed is
-   * approved only once `current` is its version. When tars serve stopped before `current` moved
-   * (current is still what it replaced), `current` moves now to the version installVersion already
-   * put in the library, whether or not the submission still waits. A version that is not whole
-   * there, or a `current` something else moved, leaves no proof it went live: interrupted.
+   * A record no process is deciding. One in `unwritten` went live under this process. running
+   * never reached its commit: interrupted. committed is approved only once `current` is its
+   * version. When tars serve stopped before `current` moved (current is still what it replaced),
+   * `current` moves now to the version installVersion already put in the library, whether or not
+   * the submission still waits. A version that is not whole there, or a `current` something else
+   * moved, leaves no proof it went live: interrupted.
    */
   private async settle(action: string, found: Unsettled): Promise<Settled> {
     const { name } = found;
     const record: Settled =
-      found.kind === "committed" && (await this.live(found))
+      this.unwritten.get(action) ??
+      (found.kind === "committed" && (await this.live(found))
         ? { kind: "approved", name, version: found.version }
-        : { kind: "not-approved", name, outcome: { kind: "interrupted" } };
+        : { kind: "not-approved", name, outcome: { kind: "interrupted" } });
     await this.write(action, record);
+    this.unwritten.delete(action);
     return record;
   }
 
@@ -251,10 +260,10 @@ export class ScriptGate {
           ? { kind: "approved", name: p.name, version: outcome.version }
           : { kind: "not-approved", name: p.name, outcome };
       if (outcome.kind === "approved")
-        // committed already says approved; this only spares settle a look at the library.
-        await this.write(p.action, record).catch(() =>
-          this.d.log.log("warning", { kind: "script.decide", script: p.name }),
-        );
+        await this.write(p.action, record).catch(() => {
+          this.unwritten.set(p.action, record);
+          this.d.log.log("warning", { kind: "script.decide", script: p.name });
+        });
       else await this.write(p.action, record);
       return outcome;
     } finally {
@@ -310,6 +319,10 @@ export class ScriptGate {
     if (shown === undefined || shown.name !== p.name || this.d.now() - shown.at > REVIEW_TTL_MS)
       return { kind: "expired" };
     if (shown.digest !== p.digest) return { kind: "changed" };
+    for (const [action, record] of this.unwritten) {
+      await this.write(action, record);
+      this.unwritten.delete(action);
+    }
     try {
       const out = await approveShown(
         p.name,
