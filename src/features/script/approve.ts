@@ -211,6 +211,7 @@ async function enter(
         ...summary(t.time, t.args, t.exit),
         outReadOnly: t.outReadOnly,
         ...(t.outPath === undefined ? {} : { outPath: t.outPath }),
+        ...(t.outEmpty === undefined ? {} : { outEmpty: t.outEmpty }),
       })),
       ignoredTrials: evidence.ignoredTrials,
       review:

@@ -1,4 +1,4 @@
-import { lstat, mkdir, realpath, rm, stat } from "node:fs/promises";
+import { lstat, mkdir, readdir, realpath, rm, stat } from "node:fs/promises";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { TarsError } from "../../core/exit.ts";
 
@@ -117,13 +117,14 @@ export async function prepareOutDir(requested: string, rules: OutDirRules): Prom
  * what the owner keeps under workspace/out. The one exception is this script's own
  * .evidence/<name>, where a writable trial of a new script left the data its readers need. A
  * trial reads data made before, so the directory must exist; outPath is where it is under the
- * workspace, for the record the approver reads.
+ * workspace, for the record the approver reads. outEmpty is tars's own look before the script
+ * starts: a reader that exits 0 on nothing ("no data yet", --help) proves no read.
  */
 export async function prepareReadOnlyOut(
   requested: string,
   rules: OutDirRules,
   name: string,
-): Promise<{ outDir: string; outReadOnly: true; outPath: string }> {
+): Promise<{ outDir: string; outReadOnly: true; outPath: string; outEmpty: boolean }> {
   const workspace = join(rules.data, "workspace");
   const target = resolve(workspace, requested);
   const own = evidenceDir(rules.data, name);
@@ -152,7 +153,12 @@ export async function prepareReadOnlyOut(
     if (real === undefined || !(await stat(real)).isDirectory()) throw missing();
     outDir = await prepareOutDir(real, { ...rules, outRootOnly: true });
   }
-  return { outDir, outReadOnly: true, outPath: relative(await realpath(workspace), outDir) };
+  return {
+    outDir,
+    outReadOnly: true,
+    outPath: relative(await realpath(workspace), outDir),
+    outEmpty: (await readdir(outDir)).length === 0,
+  };
 }
 
 export async function realpathOfExistingAncestorPlusRest(path: string): Promise<string> {

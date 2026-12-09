@@ -279,8 +279,9 @@ const writesOut = (meta: Submission["meta"]) =>
   meta.effects === "local-write" || /--out(?![\w-])/.test(meta.args);
 
 /**
- * A record alone proves nothing: when the writable trial could make no data (no key, no host:),
- * the read-only query fails too. Not every read-only trial must pass, since one that runs a
+ * A record alone proves nothing, nor does exit 0: when the writable trial could make no data (no
+ * key, no host:), a reader fails or exits 0 on an empty directory. Only exit 0 on a directory
+ * tars saw holding something counts. Not every read-only trial must pass, since one that runs a
  * writing subcommand is expected to fail.
  */
 function readOnlyWarning(trials: readonly TrialRecord[]): string[] {
@@ -289,18 +290,18 @@ function readOnlyWarning(trials: readonly TrialRecord[]): string[] {
     return [
       "!! no read-only trial: this script writes --out, and tars chat runs a listed subcommand with --out mounted read-only; a writable trial cannot show what fails only then",
     ];
-  if (readOnly.every((t) => t.exit !== 0))
+  if (!readOnly.some((t) => t.exit === 0 && t.outEmpty === false))
     return [
-      "!! every read-only trial failed: none shows a subcommand reading --out mounted read-only as tars chat mounts it; a subcommand that only writes is expected to fail there, one that reads is not",
+      "!! read-only trials read no data: none exited 0 with a non-empty --out mounted read-only as tars chat mounts it; a subcommand that only writes is expected to fail there, one that reads needs data made before",
     ];
   return [];
 }
 
 function outLine(trial: TrialRecord): string {
   if (!trial.outReadOnly) return "  out: writable evidence directory";
-  return trial.outPath === undefined
-    ? "  out: read-only, directory not recorded"
-    : `  out: read-only workspace/${inline(trial.outPath)}, mounted as tars chat mounts a listed subcommand's --out`;
+  if (trial.outPath === undefined) return "  out: read-only, directory not recorded";
+  const empty = trial.outEmpty === true ? ", empty when the trial started" : "";
+  return `  out: read-only workspace/${inline(trial.outPath)}${empty}, mounted as tars chat mounts a listed subcommand's --out`;
 }
 
 function reviewLines(review: Review): string[] {

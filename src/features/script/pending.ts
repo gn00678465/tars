@@ -50,6 +50,8 @@ export interface TrialRecord extends SandboxResult {
   readonly outReadOnly: boolean;
   /** The read-only directory relative to the workspace; read-only records made before it was kept lack it. */
   readonly outPath?: string;
+  /** Whether the read-only directory held nothing when the trial started; older records lack it. */
+  readonly outEmpty?: boolean;
 }
 
 export type Review =
@@ -215,6 +217,7 @@ export async function recordTrial(
     readonly args: readonly string[];
     readonly outReadOnly?: boolean;
     readonly outPath?: string;
+    readonly outEmpty?: boolean;
   },
   outcome: SandboxResult,
   now: Date,
@@ -225,6 +228,7 @@ export async function recordTrial(
     args: run.args,
     outReadOnly: run.outReadOnly === true,
     ...(run.outPath === undefined ? {} : { outPath: run.outPath }),
+    ...(run.outEmpty === undefined ? {} : { outEmpty: run.outEmpty }),
     ...outcome,
   };
   const trials = join(submission.dir, "trials");
@@ -377,6 +381,7 @@ function parseTrial(text: string): TrialRecord | undefined {
     args,
     outReadOnly = false,
     outPath,
+    outEmpty,
     exit,
     stdout,
     stderr,
@@ -390,6 +395,7 @@ function parseTrial(text: string): TrialRecord | undefined {
     !args.every((a): a is string => typeof a === "string") ||
     typeof outReadOnly !== "boolean" ||
     (outPath !== undefined && typeof outPath !== "string") ||
+    (outEmpty !== undefined && typeof outEmpty !== "boolean") ||
     typeof exit !== "number" ||
     typeof stdout !== "string" ||
     typeof stderr !== "string" ||
@@ -403,6 +409,7 @@ function parseTrial(text: string): TrialRecord | undefined {
     args,
     outReadOnly,
     ...(outPath === undefined ? {} : { outPath }),
+    ...(outEmpty === undefined ? {} : { outEmpty }),
     exit,
     stdout,
     stderr,
