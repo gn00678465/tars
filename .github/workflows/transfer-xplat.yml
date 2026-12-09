@@ -2,7 +2,7 @@ name: transfer-xplat
 
 on:
   push:
-    branches: [feat/12-transfer-xplat, feat/12-transfer-xplat-mutation]
+    branches: [feat/12-transfer-xplat]
   workflow_dispatch:
 
 permissions:
@@ -25,7 +25,10 @@ jobs:
         with:
           bun-version: 1.4.5
       - run: bun install --frozen-lockfile
-      - run: bun test test/features/transfer/
+      - name: transfer tests, each one listed with its assertion count or skip
+        run: |
+          bun test test/features/transfer/ --reporter=junit --reporter-outfile=transfer-junit.xml
+          grep -A1 '<testcase' transfer-junit.xml
       - name: export and import round trip
         run: |
           mkdir -p transfer-out
