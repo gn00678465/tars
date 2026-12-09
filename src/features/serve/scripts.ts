@@ -33,6 +33,15 @@ export const REVIEW_TTL_MS = 30 * 60_000;
 export const LOCAL_FAILURE = "the local end failed; see agent.log";
 
 type Decide = Extract<ClientMessage, { kind: "script.decide" }>["p"];
+/** A review as this gate opened it: a ready one with all its text, which dispatch sends in parts. */
+export type OpenedReview =
+  | Exclude<ScriptReview, { kind: "ready" }>
+  | {
+      readonly kind: "ready";
+      readonly version: string;
+      readonly digest: string;
+      readonly text: string;
+    };
 type Decided = Exclude<ScriptDecideOutcome, { kind: "repeated" }>;
 
 /**
@@ -203,7 +212,7 @@ export class ScriptGate {
     return true;
   }
 
-  async review(conn: string, name: string): Promise<ScriptReview> {
+  async review(conn: string, name: string): Promise<OpenedReview> {
     this.shown.delete(conn);
     let opened;
     try {

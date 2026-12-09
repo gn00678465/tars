@@ -1,10 +1,11 @@
 // @vitest-environment jsdom
 // 入庫核可 from the page: the entry, the review shown as text, and a decision only by typing the name.
-import type { ServerMessage } from "@tars/protocol";
+import { splitParts, type ServerMessage } from "@tars/protocol";
 import { act } from "react";
 import { afterEach, describe, expect, test, vi } from "vite-plus/test";
 import { App } from "./App.tsx";
-import { SCRIPTS_ANSWER_MS, SCRIPTS_RECHECK_MS } from "./scripts/requests.ts";
+import { SCRIPTS_ANSWER_MS, SCRIPTS_RECHECK_MS, SCRIPTS_REVIEW_MS } from "./scripts/requests.ts";
+import { SCRIPTS_REREADS } from "./scripts/state.ts";
 import { render } from "./render.ts";
 import { server, socketHarness, typeInto } from "./testing.ts";
 
@@ -16,6 +17,7 @@ afterEach(() => {
 });
 
 const DIGEST = "d".repeat(64);
+const OTHER_DIGEST = "c".repeat(64);
 const ACTION = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 const VERSION = "0123456789abcdef";
 const STATUS = {
@@ -56,10 +58,35 @@ async function page(awaiting: number | null = 1) {
     });
     await act(async () => new Promise((res) => setTimeout(res, 0)));
   };
-  return { h, ...r, sent, asked, answer, settle };
+  /** The review the local end sends for the last script.review: its head, then its parts. */
+  const review = async (digest: string, text = TEXT, parts = splitParts(text)) => {
+    const re = asked("script.review")?.id ?? "";
+    await act(async () =>
+      h.last().receive(
+        server(
+          "script.review.result",
+          {
+            name: "probe",
+            review: { kind: "ready", version: VERSION, digest, parts: parts.length },
+          },
+          { re },
+        ),
+      ),
+    );
+    await sendParts(
+      re,
+      parts.map((t, index) => ({ index, text: t })),
+    );
+  };
+  const sendParts = async (re: string, parts: readonly { index: number; text: string }[]) => {
+    for (const part of parts)
+      await act(async () => h.last().receive(server("text.part", part, { re })));
+  };
+  return { h, ...r, sent, asked, answer, settle, review, sendParts };
 }
 
-async function reviewing() {
+/** The list read and probe picked: its review asked, not answered yet. */
+async function picked(beforePick = () => {}) {
   const p = await page();
   await act(async () => byText("待核可腳本")?.click());
   await p.settle();
@@ -74,13 +101,15 @@ async function reviewing() {
     },
     "script.pending",
   );
+  beforePick();
   await act(async () => byText("probe")?.click());
   expect(p.asked("script.review")?.p).toEqual({ name: "probe" });
-  await p.answer(
-    "script.review.result",
-    { name: "probe", review: { kind: "ready", version: VERSION, digest: DIGEST, text: TEXT } },
-    "script.review",
-  );
+  return p;
+}
+
+async function reviewing() {
+  const p = await picked();
+  await p.review(DIGEST);
   return p;
 }
 
@@ -160,6 +189,178 @@ test("不核可 sends the decline; content changed after showing is said, and th
   );
   expect(text()).toContain("內容或相關資料有變，沒有核可");
   expect(q.sent().filter((m) => m.kind === "script.review")).toHaveLength(2);
+});
+
+describe("a review too long for one message comes in parts", () => {
+  /** Real-sized: about 400 KB once JSON escapes its quotes, CJK and all. */
+  const BIG = `== script.py: changes ==\n${Array.from(
+    { length: 4_000 },
+    (_, i) => `  | {"dataset": "price", "名稱": "台積電", "收盤": ${i}.5} 第 ${i} 行`,
+  ).join("\n")}\n== gate 2 report ==\nthe end of it\n`;
+  const reviews = (p: Awaited<ReturnType<typeof page>>) =>
+    p.h.sockets.flatMap((w) => w.messages()).filter((m) => m.kind === "script.review");
+  const form = () => document.querySelector("form");
+  const pre = () => document.querySelector("pre.script-review")?.textContent;
+
+  test("nothing to decide until every part came; then the whole text, and the digest it came with", async () => {
+    const p = await picked();
+    const parts = splitParts(BIG);
+    expect(parts.length).toBeGreaterThan(1);
+    const re = p.asked("script.review")?.id ?? "";
+    await act(async () =>
+      p.h.last().receive(
+        server(
+          "script.review.result",
+          {
+            name: "probe",
+            review: { kind: "ready", version: VERSION, digest: DIGEST, parts: parts.length },
+          },
+          { re },
+        ),
+      ),
+    );
+    await p.sendParts(re, [{ index: 0, text: parts[0] as string }]);
+    expect(text()).toContain(`讀取中…（第 1／${parts.length} 段）`);
+    expect(form()).toBeNull();
+    await p.sendParts(
+      re,
+      parts.slice(1).map((t, i) => ({ index: i + 1, text: t })),
+    );
+    expect(pre()).toBe(BIG);
+    expect(pre()).toContain("== script.py: changes ==");
+    expect(pre()).toContain("the end of it");
+    await typeInto(input(), "probe");
+    await submitForm();
+    expect(p.asked("script.decide")?.p).toMatchObject({ decision: "approve", digest: DIGEST });
+  });
+
+  test("a part out of order or again is said, what came is dropped, and the review is read again", async () => {
+    for (const wrong of [[1], [0, 0]]) {
+      const p = await picked();
+      const parts = splitParts(BIG);
+      const re = p.asked("script.review")?.id ?? "";
+      await act(async () =>
+        p.h.last().receive(
+          server(
+            "script.review.result",
+            {
+              name: "probe",
+              review: { kind: "ready", version: VERSION, digest: DIGEST, parts: parts.length },
+            },
+            { re },
+          ),
+        ),
+      );
+      await p.sendParts(
+        re,
+        wrong.map((index) => ({ index, text: parts[index] as string })),
+      );
+      expect(text()).toContain("段落缺漏或順序不對");
+      expect(form()).toBeNull();
+      expect(reviews(p)).toHaveLength(2);
+      // The rest of the first answer changes nothing.
+      await p.sendParts(
+        re,
+        parts.map((t, index) => ({ index, text: t })),
+      );
+      expect(form()).toBeNull();
+      await p.review(OTHER_DIGEST, BIG);
+      expect(pre()).toBe(BIG);
+      expect(text()).not.toContain("段落缺漏");
+      await typeInto(input(), "probe");
+      await submitForm();
+      expect(p.asked("script.decide")?.p).toMatchObject({ digest: OTHER_DIGEST });
+      document.body.innerHTML = "";
+    }
+  });
+
+  test("parts that stop coming: after a while it says so and reads the review again", async () => {
+    // The page's own timers before the pick: the review's wait begins when it is asked.
+    const p = await picked(() => vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] }));
+    const parts = splitParts(BIG);
+    const re = p.asked("script.review")?.id ?? "";
+    await act(async () =>
+      p.h.last().receive(
+        server(
+          "script.review.result",
+          {
+            name: "probe",
+            review: { kind: "ready", version: VERSION, digest: DIGEST, parts: parts.length },
+          },
+          { re },
+        ),
+      ),
+    );
+    await p.sendParts(re, [{ index: 0, text: parts[0] as string }]);
+    await act(async () => void vi.advanceTimersByTime(SCRIPTS_REVIEW_MS));
+    expect(text()).toContain("等太久沒有收齊");
+    expect(reviews(p)).toHaveLength(2);
+    await p.review(DIGEST, BIG);
+    expect(pre()).toBe(BIG);
+  });
+
+  test("the connection drops halfway: it says so, reads it again on the new connection, and approves with the new digest", async () => {
+    const p = await picked();
+    const parts = splitParts(BIG);
+    const re = p.asked("script.review")?.id ?? "";
+    await act(async () =>
+      p.h.last().receive(
+        server(
+          "script.review.result",
+          {
+            name: "probe",
+            review: { kind: "ready", version: VERSION, digest: DIGEST, parts: parts.length },
+          },
+          { re },
+        ),
+      ),
+    );
+    await p.sendParts(re, [{ index: 0, text: parts[0] as string }]);
+    await act(async () => {
+      p.h.last().end(1006);
+      await p.h.advance(10_000);
+    });
+    expect(text()).toContain("連線中斷過");
+    await act(async () => p.h.last().ready());
+    await act(async () =>
+      p.h.last().receive(server("relay.status", { online: true, localSince: 2 })),
+    );
+    expect(
+      p.h
+        .last()
+        .messages()
+        .filter((m) => m.kind === "script.review"),
+    ).toHaveLength(1);
+    await p.review(OTHER_DIGEST, BIG);
+    expect(pre()).toBe(BIG);
+    await typeInto(input(), "probe");
+    await submitForm();
+    expect(p.asked("script.decide")?.p).toMatchObject({ digest: OTHER_DIGEST });
+  });
+
+  test(`${SCRIPTS_REREADS} broken reads in a row: it stops reading and says what to do`, async () => {
+    const p = await picked();
+    for (let i = 0; i < SCRIPTS_REREADS; i++) {
+      const re = p.asked("script.review")?.id ?? "";
+      await act(async () =>
+        p.h.last().receive(
+          server(
+            "script.review.result",
+            {
+              name: "probe",
+              review: { kind: "ready", version: VERSION, digest: DIGEST, parts: 2 },
+            },
+            { re },
+          ),
+        ),
+      );
+      await p.sendParts(re, [{ index: 1, text: "x" }]);
+    }
+    expect(reviews(p)).toHaveLength(SCRIPTS_REREADS);
+    expect(text()).toContain(`連續 ${SCRIPTS_REREADS} 次沒有完整收到`);
+    expect(text()).toContain("tars script approve probe");
+    expect(form()).toBeNull();
+  });
 });
 
 describe("an approval whose answer is lost", () => {
@@ -266,11 +467,7 @@ describe("an approval whose answer is lost", () => {
     await state(p, { kind: "unknown" });
     expect(text()).toContain("本機端沒有收到這次決定");
     expect(p.asked("script.review")?.p).toEqual({ name: "probe" });
-    await p.answer(
-      "script.review.result",
-      { name: "probe", review: { kind: "ready", version: VERSION, digest: OTHER, text: TEXT } },
-      "script.review",
-    );
+    await p.review(OTHER);
     expect(form()).not.toBeNull();
   });
 
@@ -321,11 +518,7 @@ describe("an approval whose answer is lost", () => {
     await reconnect(p);
     expect(form()).toBeNull();
     expect(p.asked("script.review")?.p).toEqual({ name: "probe" });
-    await p.answer(
-      "script.review.result",
-      { name: "probe", review: { kind: "ready", version: VERSION, digest: OTHER, text: TEXT } },
-      "script.review",
-    );
+    await p.review(OTHER);
     await approve();
     expect(p.asked("script.decide")?.p).toMatchObject({ decision: "approve", digest: OTHER });
     await p.answer(

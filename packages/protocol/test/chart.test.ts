@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import {
+  CHART_BYTES,
   CHART_LABEL_CHARS,
   CHART_NAME_CHARS,
   CHART_POINTS,
@@ -11,7 +12,6 @@ import {
   readChart,
 } from "../src/chart.ts";
 import { utf8Bytes } from "../src/bytes.ts";
-import { TOOL_TEXT_BYTES } from "../src/limits.ts";
 
 const days = (n: number) =>
   Array.from({ length: n }, (_, i) => `12-${String(i + 1).padStart(2, "0")}`);
@@ -127,7 +127,7 @@ describe("readChart: what a chart_show chart may hold", () => {
     expect(problem(one(null))).toBe("series：沒有任何數值");
   });
 
-  test("the largest input the limits allow fits TOOL_TEXT_BYTES; anything over is refused first", () => {
+  test("the largest input the limits allow fits CHART_BYTES; anything over is refused first", () => {
     const labels = Array.from({ length: CHART_POINTS }, (_, i) =>
       `${i}`.padEnd(CHART_LABEL_CHARS, "日"),
     );
@@ -141,10 +141,10 @@ describe("readChart: what a chart_show chart may hold", () => {
       })),
       unit: "元".repeat(CHART_UNIT_CHARS),
     };
-    expect(utf8Bytes(JSON.stringify(largest))).toBeLessThan(TOOL_TEXT_BYTES);
+    expect(utf8Bytes(JSON.stringify(largest))).toBeLessThan(CHART_BYTES);
     expect(problem(largest)).toBeUndefined();
-    const over = { ...largest, title: "x".repeat(TOOL_TEXT_BYTES) };
-    expect(problem(over)).toBe(`輸入超過 ${TOOL_TEXT_BYTES} 位元組`);
+    const over = { ...largest, title: "x".repeat(CHART_BYTES) };
+    expect(problem(over)).toBe(`輸入超過 ${CHART_BYTES} 位元組`);
   });
 
   test("anything that is not an object is refused, not thrown", () => {

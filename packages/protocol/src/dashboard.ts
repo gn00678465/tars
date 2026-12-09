@@ -1,14 +1,20 @@
 import { z } from "zod";
 import { withinBytes } from "./bytes.ts";
-import { TOOL_TEXT_BYTES } from "./limits.ts";
 
 export const DASHBOARD_TOOL = "dashboard_show";
 
-export const DASHBOARD_STOCKS = 20;
-export const DASHBOARD_POINTS = 60;
+/** Fifty holdings and watches, each with a year of trading days. */
+export const DASHBOARD_STOCKS = 50;
+export const DASHBOARD_POINTS = 260;
 export const DASHBOARD_NEWS = 3;
 export const DASHBOARD_EVENTS = 4;
-export const DASHBOARD_NODES = 2_000;
+/** Above what the largest dashboard the other limits allow takes (dashboard.test.ts). */
+export const DASHBOARD_NODES = 30_000;
+/**
+ * The input as JSON, above the largest dashboard the other limits allow. Its tool_call item is cut
+ * at TOOL_TEXT_BYTES; the page asks for the whole input with tool.input.
+ */
+export const DASHBOARD_BYTES = 1024 * 1024;
 export const DASHBOARD_DEPTH = 6;
 export const DASHBOARD_TITLE_CHARS = 40;
 export const DASHBOARD_SYMBOL_CHARS = 12;
@@ -216,8 +222,8 @@ export function readDashboard(
   urls: NewsUrlCheck,
 ): { ok: true; dashboard: Dashboard } | { ok: false; problem: string } {
   const json = JSON.stringify(input) ?? "";
-  if (!withinBytes(json, TOOL_TEXT_BYTES))
-    return { ok: false, problem: `輸入超過 ${TOOL_TEXT_BYTES} 位元組，減少股票、收盤價或新聞` };
+  if (!withinBytes(json, DASHBOARD_BYTES))
+    return { ok: false, problem: `輸入超過 ${DASHBOARD_BYTES} 位元組，減少股票、收盤價或新聞` };
   const shape = shapeProblem(input, "", 1, { nodes: 0 });
   if (shape !== undefined) return { ok: false, problem: shape };
   const parsed = dashboard.safeParse(input);

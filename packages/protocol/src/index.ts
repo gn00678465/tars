@@ -5,6 +5,7 @@ export * from "./envelope.ts";
 export * from "./frame.ts";
 export * from "./limits.ts";
 export * from "./parse.ts";
+export * from "./part.ts";
 export * from "./plugin.ts";
 export * from "./question.ts";
 export * from "./script.ts";

@@ -10,6 +10,7 @@ import {
   stockFigures,
 } from "@tars/protocol/dashboard";
 import { lazy, type ReactNode, Suspense, useMemo, useSyncExternalStore } from "react";
+import type { DrawnText } from "../drawn/state.ts";
 import type { DashboardView } from "./dashboard/view.ts";
 
 type ToolCall = Extract<WireItem, { kind: "tool_call" }>;
@@ -18,8 +19,7 @@ const DashboardSurface = lazy(() => import("./dashboard/DashboardSurface.tsx"));
 
 const CURRENCY = { TW: "TWD", US: "USD" } as const;
 
-export function readCall(text: string, truncated: boolean): Dashboard | undefined {
-  if (truncated) return undefined;
+export function readCall(text: string): Dashboard | undefined {
   try {
     const read = readDashboard(JSON.parse(text), { kind: "accepted" });
     return read.ok ? read.dashboard : undefined;
@@ -89,11 +89,17 @@ function watchDay(changed: () => void) {
   };
 }
 
-export default function DashboardCard({ call, step }: { call: ToolCall; step: ReactNode }) {
-  const dashboard = useMemo(
-    () => readCall(call.input, call.truncated),
-    [call.input, call.truncated],
-  );
+export default function DashboardCard({
+  call,
+  input,
+  step,
+}: {
+  call: ToolCall;
+  input: DrawnText;
+  step: ReactNode;
+}) {
+  const text = input.kind === "text" ? input.text : undefined;
+  const dashboard = useMemo(() => (text === undefined ? undefined : readCall(text)), [text]);
   const today = useSyncExternalStore(watchDay, ownerToday);
   const view = useMemo(
     () => (dashboard === undefined ? undefined : viewOf(dashboard, today)),
@@ -105,6 +111,13 @@ export default function DashboardCard({ call, step }: { call: ToolCall; step: Re
       {step}
     </>
   );
+  if (input.kind === "loading")
+    return (
+      <>
+        <p className="ui-form-fallback">儀表板資料較大，正在向本機端讀取完整內容…</p>
+        {step}
+      </>
+    );
   if (view === undefined) return fallback;
   return (
     <Suspense fallback={null}>

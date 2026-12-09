@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import sample from "../../../apps/web/src/components/stock-dashboard.sample.json";
 import {
   canonicalNewsUrl,
+  DASHBOARD_BYTES,
   DASHBOARD_NEWS,
   DASHBOARD_NODES,
   DASHBOARD_POINTS,
@@ -15,7 +16,11 @@ import {
   signedPercent,
   stockFigures,
 } from "../src/dashboard.ts";
-import { TOOL_TEXT_BYTES } from "../src/limits.ts";
+import { utf8Bytes } from "../src/bytes.ts";
+import {
+  bigDashboard,
+  largestDashboard,
+} from "../../../apps/web/src/components/stock-dashboard.big.ts";
 
 type Input = typeof sample;
 const copy = (): Input => structuredClone(sample);
@@ -34,11 +39,10 @@ const withStock = (patch: (s: Record<string, unknown>) => void) => {
 };
 
 describe("readDashboard: the sample", () => {
-  test("eleven cards, every news link seen, fits one tool call", () => {
+  test("eleven cards, every news link seen", () => {
     const r = readDashboard(sample, seenAll);
     expect(r.ok).toBe(true);
     if (r.ok) expect(r.dashboard.stocks.length).toBe(11);
-    expect(new TextEncoder().encode(JSON.stringify(sample)).length).toBeLessThan(TOOL_TEXT_BYTES);
   });
 
   test("the page's check takes the local end's word on links", () => {
@@ -193,9 +197,18 @@ describe("readDashboard: bounds", () => {
     ).toContain("stocks.0.news");
   });
 
+  test("fifty stocks with a year of closes and two news each pass; so does every limit at once", () => {
+    const owner = bigDashboard({ stocks: 50, points: 260, news: 2 });
+    const r = readDashboard(owner, { kind: "accepted" });
+    expect(r.ok && r.dashboard.stocks.length).toBe(50);
+    const largest = largestDashboard();
+    expect(problem(largest, { kind: "accepted" })).toBeUndefined();
+    expect(utf8Bytes(JSON.stringify(largest))).toBeLessThan(DASHBOARD_BYTES);
+  });
+
   test("bytes, values and depth are counted before the schema reads anything", () => {
-    expect(problem({ title: "x".repeat(TOOL_TEXT_BYTES), stocks: [] })).toContain(
-      `${TOOL_TEXT_BYTES} 位元組`,
+    expect(problem({ title: "x".repeat(DASHBOARD_BYTES), stocks: [] })).toContain(
+      `${DASHBOARD_BYTES} 位元組`,
     );
     expect(problem({ title: "x", stocks: Array(DASHBOARD_NODES).fill(0) })).toContain(
       `${DASHBOARD_NODES} 個值`,

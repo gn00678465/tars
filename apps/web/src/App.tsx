@@ -66,6 +66,8 @@ import { categoryOf, wikiReduce, type WikiEvent } from "./wiki/state.ts";
 import { usePluginRequests } from "./plugin/requests.ts";
 import { useScriptsRequests } from "./scripts/requests.ts";
 import type { ScriptsEvent } from "./scripts/state.ts";
+import { useDrawnRequests } from "./drawn/requests.ts";
+import type { DrawnEvent } from "./drawn/state.ts";
 import { PLUGIN_KIT } from "./plugin/kit.ts";
 import { pluginReduce, type McpCallback, type PluginEvent } from "./plugin/state.ts";
 
@@ -267,6 +269,8 @@ export function App({
   const askPlugin = usePluginRequests(socket, state.plugin, toPlugin, reachable, assign);
   const toScripts = useCallback((e: ScriptsEvent) => dispatch({ type: "scripts", e }), []);
   const decideScript = useScriptsRequests(socket, state.scripts, toScripts, reachable);
+  const toDrawn = useCallback((e: DrawnEvent) => dispatch({ type: "drawn", e }), []);
+  useDrawnRequests(socket, state.conv, state.items, state.drawn, toDrawn, reachable);
   const { wiki } = state;
   const wikiNow = useRef(wiki);
   wikiNow.current = wiki;

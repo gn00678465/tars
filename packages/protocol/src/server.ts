@@ -19,6 +19,7 @@ import {
   wireRunning,
   wireStatus,
   wireTurnTime,
+  toolInputResult,
 } from "./wire.ts";
 import { mcpListResult, mcpResult, mcpToolsResult, pluginListResult } from "./plugin.ts";
 import { QUESTION_STATES, wireQuestion } from "./question.ts";
@@ -28,6 +29,7 @@ import {
   scriptReviewResult,
   scriptStateResult,
 } from "./script.ts";
+import { textPart } from "./part.ts";
 import { voiceResult } from "./voice.ts";
 import { wikiList, wikiPage, wikiSearch, wikiSource, wikiStatus } from "./wiki.ts";
 
@@ -195,6 +197,10 @@ export const serverMessage = z.discriminatedUnion("kind", [
   envelope("script.review.result", scriptReviewResult),
   envelope("script.decide.result", scriptDecideResult),
   envelope("script.state.result", scriptStateResult),
+  /** One part of a text an answer said comes in parts, with that answer's re (part.ts). */
+  envelope("text.part", textPart),
+  /** The whole input of a chart_show or dashboard_show call, whose tool_call item is cut. */
+  envelope("tool.input.result", toolInputResult),
   envelope(
     "relay.status",
     z.strictObject({

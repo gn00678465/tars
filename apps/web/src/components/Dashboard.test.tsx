@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import type { ServerMessage, WireItem } from "@tars/protocol";
+import { splitParts, type ServerMessage, type WireItem } from "@tars/protocol";
 import { DASHBOARD_TOOL } from "@tars/protocol/dashboard";
 import { act } from "react";
 import { afterEach, beforeEach, expect, test, vi } from "vite-plus/test";
@@ -10,6 +10,7 @@ import { inScroller, press, server, socketHarness } from "../testing.ts";
 import { DASHBOARD_SHOW } from "./Dashboard.tsx";
 import { readCall, viewOf } from "./DashboardCard.tsx";
 import { buildDashboard, dataModelOf } from "./dashboard/DashboardSurface.tsx";
+import { bigDashboard } from "./stock-dashboard.big.ts";
 import sample from "./stock-dashboard.sample.json";
 import { Thread as Rows } from "./Thread.tsx";
 
@@ -104,7 +105,7 @@ test("eleven cards in the input's order, under a frame the model cannot draw", a
 
 test("the summary: biggest movers of the month with signs, then events from today on", async () => {
   const root = await draw();
-  const view = viewOf(readCall(JSON.stringify(sample), false) ?? (undefined as never), TODAY);
+  const view = viewOf(readCall(JSON.stringify(sample)) ?? (undefined as never), TODAY);
   const month = view.stocks.filter((s) => s.change1m !== null);
   const best = month.toSorted((a, b) => (b.change1m ?? 0) - (a.change1m ?? 0))[0];
   const movers = root.querySelectorAll(".dash-movers ol")[0]?.querySelectorAll("li") ?? [];
@@ -157,7 +158,7 @@ test("filters by market and kind with counts, keyboard radios; sorts by change o
   });
   const order = cards(root);
   expect(order.slice(-2).toSorted()).toEqual(["6669", "LLY"]);
-  const view = viewOf(readCall(JSON.stringify(sample), false) ?? (undefined as never), TODAY);
+  const view = viewOf(readCall(JSON.stringify(sample)) ?? (undefined as never), TODAY);
   const m = (sym: string | null) => view.stocks.find((s) => s.symbol === sym)?.change1m ?? 0;
   for (let i = 1; i < 9; i++)
     expect(m(order[i - 1] ?? null)).toBeGreaterThanOrEqual(m(order[i] ?? null));
@@ -370,7 +371,7 @@ test(
     );
     expect(svg.querySelector("[aria-label]")).toBeNull();
     const model = dataModelOf(
-      viewOf(readCall(JSON.stringify(sample), false) ?? (undefined as never), TODAY),
+      viewOf(readCall(JSON.stringify(sample)) ?? (undefined as never), TODAY),
     );
     for (const s of model.stocks) {
       const text = JSON.stringify([s.spark, s.detail]);
@@ -392,11 +393,23 @@ test("drawn only once the local end reports it shown", async () => {
 });
 
 test(
-  "a shown dashboard cut short or not allowed is a line instead",
+  "a shown dashboard cut short is read whole first; one the local end cannot give, or not allowed, is a line instead",
   { timeout: 30_000 },
   async () => {
+    const cut = items({ truncated: true });
+    const loading = (await render(<Thread state={state(cut)} />)).root;
+    const wait = await until(() => loading.querySelector(".ui-form-fallback"));
+    expect(wait.textContent).toBe("儀表板資料較大，正在向本機端讀取完整內容…");
+    document.body.innerHTML = "";
+    const none = {
+      ...state(cut),
+      drawn: { byCall: { [CALL]: { kind: "missing" } }, pending: {} },
+    } satisfies State;
+    const gone = (await render(<Thread state={none} />)).root;
+    const line = await until(() => gone.querySelector(".ui-form-fallback"));
+    expect(line.textContent).toBe("儀表板內容不完整或格式不對，無法顯示。");
+    document.body.innerHTML = "";
     for (const over of [
-      { truncated: true },
       { input: "{not json" },
       { input: JSON.stringify({ ...sample, spec: { mark: "line" } }) },
       {
@@ -421,7 +434,7 @@ test(
 );
 
 test("the A2UI surface validates strictly", () => {
-  const view = viewOf(readCall(JSON.stringify(sample), false) ?? (undefined as never), TODAY);
+  const view = viewOf(readCall(JSON.stringify(sample)) ?? (undefined as never), TODAY);
   const built = buildDashboard(CALL, view);
   expect(built.ok ? "ok" : built.problem).toBe("ok");
 });
@@ -473,4 +486,142 @@ test("a reloaded page draws it from the snapshot; a call there without its resul
   await act(async () => new Promise((r) => setTimeout(r, 50)));
   expect(pending.root.querySelector(".dash")).toBeNull();
   pending.unmount();
+});
+
+test(
+  "fifty stocks with a year of closes, its item cut: the page reads the whole input in parts and draws every card, after a drop halfway and after a reload too",
+  { timeout: 60_000 },
+  async () => {
+    const json = JSON.stringify(bigDashboard({ stocks: 50, points: 260, news: 2 }));
+    const parts = splitParts(json);
+    expect(parts.length).toBeGreaterThan(1);
+    const open = async () => {
+      const h = socketHarness();
+      const r = await render(<App socket={h.socket} now={h.now} />);
+      await act(async () => h.last().ready());
+      const receive = (m: ServerMessage) => act(async () => h.last().receive(m));
+      const conv = "0a1b2c3d-0000-4000-8000-00000000000c";
+      await receive(server("relay.status", { online: true, localSince: 1 }));
+      await receive(
+        server("conv.list.result", {
+          convs: [{ id: conv, title: "股票", provider: "anthropic", model: "m", updatedAt: 1 }],
+        }),
+      );
+      await act(async () => r.root.querySelector<HTMLButtonElement>(".side-bar .conv")?.click());
+      await receive(
+        server(
+          "conv.snapshot",
+          {
+            epoch: "epoch-1",
+            more: false,
+            items: items({ input: json.slice(0, 16_000), truncated: true }),
+          },
+          { conv },
+        ),
+      );
+      const asked = () =>
+        h
+          .last()
+          .messages()
+          .findLast((m) => m.kind === "tool.input");
+      const answer = async (from: number) => {
+        const re = asked()?.id ?? "";
+        await receive(
+          server(
+            "tool.input.result",
+            { callId: CALL, input: { kind: "parts", parts: parts.length } },
+            { conv, re },
+          ),
+        );
+        for (const [index, text] of parts.entries())
+          if (index >= from) await receive(server("text.part", { index, text }, { re }));
+      };
+      return { h, r, conv, asked, answer, receive };
+    };
+    const cards = (root: HTMLElement) => root.querySelectorAll(".dash-card").length;
+
+    const a = await open();
+    expect(a.asked()?.p).toEqual({ callId: CALL });
+    expect(a.asked()?.conv).toBe(a.conv);
+    expect(a.r.root.textContent).toContain("正在向本機端讀取完整內容");
+    // Half of it, then the connection drops: what came is not drawn, and it is asked again.
+    const re = a.asked()?.id ?? "";
+    await a.receive(
+      server(
+        "tool.input.result",
+        { callId: CALL, input: { kind: "parts", parts: parts.length } },
+        { conv: a.conv, re },
+      ),
+    );
+    await a.receive(server("text.part", { index: 0, text: parts[0] as string }, { re }));
+    await act(async () => {
+      a.h.last().end(1006);
+      await a.h.advance(10_000);
+    });
+    await act(async () => a.h.last().ready());
+    await a.receive(server("relay.status", { online: true, localSince: 2 }));
+    expect(
+      a.h
+        .last()
+        .messages()
+        .filter((m) => m.kind === "tool.input"),
+    ).toHaveLength(1);
+    expect(a.r.root.querySelector(".dash")).toBeNull();
+    await a.answer(0);
+    await until(() => (cards(a.r.root) === 50 ? true : undefined), 20_000);
+    a.r.unmount();
+    document.body.innerHTML = "";
+
+    // A reload starts from the snapshot's cut item and reads it whole again.
+    const b = await open();
+    await b.answer(0);
+    await until(() => (cards(b.r.root) === 50 ? true : undefined), 20_000);
+    b.r.unmount();
+  },
+);
+
+test("a part out of order drops what came and asks again; the local end having none is a line", async () => {
+  const json = JSON.stringify(sample);
+  const h = socketHarness();
+  const r = await render(<App socket={h.socket} now={h.now} />);
+  await act(async () => h.last().ready());
+  const receive = (m: ServerMessage) => act(async () => h.last().receive(m));
+  const conv = "0a1b2c3d-0000-4000-8000-00000000000d";
+  await receive(server("relay.status", { online: true, localSince: 1 }));
+  await receive(
+    server("conv.list.result", {
+      convs: [{ id: conv, title: "股票", provider: "anthropic", model: "m", updatedAt: 1 }],
+    }),
+  );
+  await act(async () => r.root.querySelector<HTMLButtonElement>(".side-bar .conv")?.click());
+  await receive(
+    server(
+      "conv.snapshot",
+      {
+        epoch: "epoch-1",
+        more: false,
+        items: items({ input: json.slice(0, 100), truncated: true }),
+      },
+      { conv },
+    ),
+  );
+  const asks = () =>
+    h
+      .last()
+      .messages()
+      .filter((m) => m.kind === "tool.input");
+  const re = asks()[0]?.id ?? "";
+  await receive(
+    server("tool.input.result", { callId: CALL, input: { kind: "parts", parts: 2 } }, { conv, re }),
+  );
+  await receive(server("text.part", { index: 1, text: json }, { re }));
+  expect(asks()).toHaveLength(2);
+  const again = asks()[1]?.id ?? "";
+  await receive(
+    server("tool.input.result", { callId: CALL, input: { kind: "missing" } }, { conv, re: again }),
+  );
+  const line = await until(() => r.root.querySelector(".ui-form-fallback"));
+  expect(line.textContent).toBe("儀表板內容不完整或格式不對，無法顯示。");
+  expect(asks()).toHaveLength(2);
+  r.unmount();
 });

@@ -57,6 +57,12 @@ export const message = <K extends ServerMessage["kind"]>(
   extra: { conv?: string; re?: string } = {},
 ) => ({ v: PROTOCOL_VERSION, id: hub.newId(), kind, ...extra, p }) as ServerMessage;
 
+/** A text the answer `re` said comes in parts (part.ts): each part a message of its own. */
+export const sendParts = (hub: Hub, conn: string, re: string, parts: readonly string[]) => {
+  for (const [index, text] of parts.entries())
+    hub.send(conn, message(hub, "text.part", { index, text }, { re }));
+};
+
 /** To every connection that said hello. */
 export const broadcast = (hub: Hub, m: () => ServerMessage) => {
   for (const r of hub.registry.ready()) hub.send(r.conn, m());

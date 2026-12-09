@@ -145,6 +145,7 @@ export const CLIENT: Record<string, object> = {
     typed: "bark-push",
   }),
   "script.state": msg("script.state", { name: "bark-push", action: ACTION }),
+  "tool.input": msg("tool.input", { callId: "call-1" }, { conv: ID }),
 };
 
 export const question = {
@@ -343,7 +344,7 @@ export const SERVER: Record<string, object> = {
     "script.review.result",
     {
       name: "bark-push",
-      review: { kind: "ready", version: "0123456789abcdef", digest: HASH, text: "== gate 1 ==\n" },
+      review: { kind: "ready", version: "0123456789abcdef", digest: HASH, parts: 2 },
     },
     { re: ID },
   ),
@@ -351,6 +352,12 @@ export const SERVER: Record<string, object> = {
     "script.decide.result",
     { name: "bark-push", outcome: { kind: "changed" } },
     { re: ID },
+  ),
+  "text.part": msg("text.part", { index: 0, text: "== gate 1 ==\n" }, { re: ID }),
+  "tool.input.result": msg(
+    "tool.input.result",
+    { callId: "call-1", input: { kind: "parts", parts: 1 } },
+    { conv: ID, re: ID },
   ),
   "script.state.result": msg(
     "script.state.result",
@@ -407,6 +414,9 @@ export const REQUIRED_P: Record<string, string> = {
   "script.decide.result": "outcome",
   "script.state": "name",
   "script.state.result": "state",
+  "text.part": "text",
+  "tool.input": "callId",
+  "tool.input.result": "input",
 };
 
 export const TO_LOCAL: Record<string, object> = {

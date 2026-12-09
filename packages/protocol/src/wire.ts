@@ -18,6 +18,7 @@ import {
   SKILLS,
   TOOL_TEXT_BYTES,
 } from "./limits.ts";
+import { partCount } from "./part.ts";
 import { wireVoiceStatus } from "./voice.ts";
 import {
   MCP_ARGUMENTS_CHARS,
@@ -284,6 +285,21 @@ export function approvalProblem(
   const m = { v: PROTOCOL_VERSION, id: big, kind: "approval.request", p: { approval: card } };
   return utf8Bytes(JSON.stringify(m)) > MESSAGE_BYTES ? "message" : undefined;
 }
+
+/**
+ * The whole input of a drawn call (chart_show, dashboard_show): its tool_call item cuts the input
+ * at TOOL_TEXT_BYTES, and the page draws only from all of it. missing: no such drawn call in the
+ * conversation, or its input is over the tool's own limit, so the tool refused it.
+ */
+export const toolInputRequest = z.strictObject({ callId: id });
+export const toolInputResult = z.strictObject({
+  callId: id,
+  input: z.discriminatedUnion("kind", [
+    /** The input's JSON text follows in `parts` text.part messages (part.ts). */
+    z.strictObject({ kind: z.literal("parts"), parts: partCount }),
+    z.strictObject({ kind: z.literal("missing") }),
+  ]),
+});
 
 export const wireRunning = z.strictObject({
   turn: id,

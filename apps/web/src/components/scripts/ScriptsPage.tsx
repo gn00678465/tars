@@ -1,11 +1,17 @@
-import type { ScriptDecideOutcome, ScriptNotApproved } from "@tars/protocol";
+import {
+  SCRIPT_REVIEW_BYTES,
+  type ScriptDecideOutcome,
+  type ScriptNotApproved,
+} from "@tars/protocol";
 import { type FormEvent, useId, useState } from "react";
 import type { ScriptsDecide } from "../../scripts/requests.ts";
-import type {
-  ScriptsEvent,
-  ScriptsResult,
-  ScriptsState,
-  ScriptsUnsettled,
+import {
+  SCRIPTS_REREADS,
+  type ScriptsEvent,
+  type ScriptsReread,
+  type ScriptsResult,
+  type ScriptsState,
+  type ScriptsUnsettled,
 } from "../../scripts/state.ts";
 import "../plugin/plugin.css";
 import "./scripts.css";
@@ -78,6 +84,19 @@ const unsettledText = (u: ScriptsUnsettled) =>
       ? `還不能確認 ${u.name} 的結果，稍後會再向本機端查詢。`
       : `送出的決定沒有收到回覆，正在向本機端查詢 ${u.name} 的實際狀態…`;
 
+function rereadText(name: string, r: ScriptsReread): string {
+  if (r.times >= SCRIPTS_REREADS)
+    return `審查資料連續 ${r.times} 次沒有完整收到，已停止重新取得。請回到清單再開一次 ${name}，或在終端執行 tars script approve ${name}。`;
+  switch (r.why) {
+    case "broken":
+      return "審查資料收到的段落缺漏或順序不對，已捨棄，正在重新取得…";
+    case "timeout":
+      return "審查資料等太久沒有收齊，正在重新取得…";
+    case "dropped":
+      return "連線中斷過，本機端已不認得先前的顯示，正在重新取得審查資料…";
+  }
+}
+
 /**
  * 入庫核可 from the page: the submissions waiting, one's review as the owner's terminal shows it,
  * and the confirmation, which takes the script's name typed in full. Out of the first load.
@@ -93,7 +112,7 @@ export default function ScriptsPage(props: {
   const id = useId();
   const [typed, setTyped] = useState("");
   const [wrong, setWrong] = useState(false);
-  const { selected, review, result, list } = scripts;
+  const { selected, review, result, list, reread } = scripts;
   const busy = Object.values(scripts.pending).includes("decide");
   // Its answer lost: no review and no form until the local end says what became of it.
   const unsettled = busy ? undefined : scripts.unsettled;
@@ -194,8 +213,19 @@ export default function ScriptsPage(props: {
                 </p>
               ) : null}
             </section>
-          ) : review === undefined ? (
-            <p className="mcp-empty">讀取中…</p>
+          ) : review === undefined || review.kind === "asked" || review.kind === "receiving" ? (
+            <>
+              {reread === undefined ? null : (
+                <p className="mcp-notice warn">{rereadText(selected, reread)}</p>
+              )}
+              {reread !== undefined && reread.times >= SCRIPTS_REREADS ? null : (
+                <p className="mcp-empty">
+                  {review?.kind === "receiving"
+                    ? `讀取中…（第 ${review.receiving.texts.length}／${review.receiving.parts} 段）`
+                    : "讀取中…"}
+                </p>
+              )}
+            </>
           ) : review.kind === "ready" ? (
             <section className="mcp-section" aria-labelledby={`${id}-review`}>
               <h2 className="mcp-sec" id={`${id}-review`}>
@@ -252,7 +282,7 @@ export default function ScriptsPage(props: {
               {review.kind === "already-approved"
                 ? `${selected} 版本 ${review.version} 已經在腳本庫。`
                 : review.kind === "too-large"
-                  ? `審查資料有 ${review.bytes} 位元組，超過網頁能顯示的大小；請在終端執行 tars script approve ${selected}。`
+                  ? `審查資料有 ${review.bytes} 位元組，超過網頁的上限 ${SCRIPT_REVIEW_BYTES} 位元組；請在終端執行 tars script approve ${selected}。`
                   : `無法顯示：${review.message}`}
             </p>
           )}

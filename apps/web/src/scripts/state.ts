@@ -7,6 +7,7 @@ import type {
   ScriptState,
   ServerMessage,
 } from "@tars/protocol";
+import { receiving, takePart, type Receiving } from "../parts.ts";
 
 export type ScriptsAsked = "pending" | "review" | "decide" | "state";
 
@@ -32,6 +33,40 @@ export interface ScriptsUnsettled {
 }
 
 /**
+ * The selected submission's review as the page has it. A ready one comes in parts: only once all
+ * of them came, in order, is it ready, and only a ready one offers the form and its digest.
+ */
+export type ScriptsReview =
+  | { readonly kind: "asked"; readonly re: string }
+  | {
+      readonly kind: "receiving";
+      readonly re: string;
+      readonly version: string;
+      readonly digest: string;
+      readonly receiving: Receiving;
+    }
+  | {
+      readonly kind: "ready";
+      readonly version: string;
+      readonly digest: string;
+      readonly text: string;
+    }
+  | Exclude<ScriptReview, { kind: "ready" }>;
+
+/**
+ * Why the review is being read again, said on the page. broken: a part came out of order or
+ * again; timeout: not all of it came in time; dropped: the connection dropped. times counts the
+ * broken and timed out reads in a row: past SCRIPTS_REREADS the page stops reading it again.
+ */
+export interface ScriptsReread {
+  readonly why: "broken" | "timeout" | "dropped";
+  readonly times: number;
+}
+
+/** Reads in a row that did not bring the whole review before the page stops trying. */
+export const SCRIPTS_REREADS = 3;
+
+/**
  * 入庫核可 on this page. Offered only when status has scriptsAwaiting: an older local end has no
  * script.*. A review is the local end's text, shown as text; approving sends its digest back.
  */
@@ -39,7 +74,8 @@ export interface ScriptsState {
   readonly open: boolean;
   readonly list: ScriptPendingResult | undefined;
   readonly selected: string | undefined;
-  readonly review: ScriptReview | undefined;
+  readonly review: ScriptsReview | undefined;
+  readonly reread: ScriptsReread | undefined;
   readonly result: ScriptsResult | undefined;
   readonly unsettled: ScriptsUnsettled | undefined;
   /** Counts results, so the page asks for the list again after each. */
@@ -52,6 +88,7 @@ export const scriptsInitial: ScriptsState = {
   list: undefined,
   selected: undefined,
   review: undefined,
+  reread: undefined,
   result: undefined,
   unsettled: undefined,
   decided: 0,
@@ -77,10 +114,21 @@ const without = <T>(o: Readonly<Record<string, T>>, key: string) => {
   return rest;
 };
 
+/** The review request `re` is still on its way. */
+const reading = (s: ScriptsState, re: string) =>
+  (s.review?.kind === "asked" || s.review?.kind === "receiving") && s.review.re === re;
+
+const again = (s: ScriptsState, why: ScriptsReread["why"]): ScriptsState => ({
+  ...s,
+  review: undefined,
+  reread: { why, times: (s.reread?.times ?? 0) + (why === "dropped" ? 0 : 1) },
+});
+
 export function scriptsReduce(s: ScriptsState, e: ScriptsEvent): ScriptsState {
   switch (e.type) {
     case "asked": {
       const pending = { ...s.pending, [e.id]: e.what };
+      if (e.what === "review") return { ...s, pending, review: { kind: "asked", re: e.id } };
       if (e.what !== "decide") return { ...s, pending };
       const { selected, review } = s;
       return {
@@ -93,17 +141,28 @@ export function scriptsReduce(s: ScriptsState, e: ScriptsEvent): ScriptsState {
             : { name: selected, action: e.action, later: undefined },
       };
     }
-    case "forget":
+    case "forget": {
       // The local end forgot this connection's review when it closed: read it again.
-      return e.id === undefined
-        ? { ...s, pending: {}, review: undefined }
-        : { ...s, pending: without(s.pending, e.id) };
+      if (e.id === undefined)
+        return s.selected === undefined || s.review === undefined
+          ? { ...s, pending: {}, review: undefined }
+          : { ...again(s, "dropped"), pending: {} };
+      const rest = { ...s, pending: without(s.pending, e.id) };
+      return reading(s, e.id) ? again(rest, "timeout") : rest;
+    }
     case "open":
       return e.open
         ? { ...s, open: true }
-        : { ...s, open: false, selected: undefined, review: undefined, result: undefined };
+        : {
+            ...s,
+            open: false,
+            selected: undefined,
+            review: undefined,
+            reread: undefined,
+            result: undefined,
+          };
     case "select":
-      return { ...s, selected: e.name, review: undefined, result: undefined };
+      return { ...s, selected: e.name, review: undefined, reread: undefined, result: undefined };
   }
 }
 
@@ -121,9 +180,39 @@ export function scriptsMessage(s: ScriptsState, m: ServerMessage): ScriptsState 
   switch (m.kind) {
     case "script.pending.result":
       return { ...base, list: m.p };
-    case "script.review.result":
-      // A review for a submission no longer open is late.
-      return m.p.name === s.selected ? { ...base, review: m.p.review } : base;
+    case "script.review.result": {
+      // A review for a submission no longer open, or asked before the last ask, is late.
+      if (m.p.name !== s.selected || !reading(s, m.re as string)) return base;
+      const r = m.p.review;
+      if (r.kind !== "ready") return { ...base, review: r, reread: undefined };
+      return {
+        ...s,
+        review: {
+          kind: "receiving",
+          re: m.re as string,
+          version: r.version,
+          digest: r.digest,
+          receiving: receiving(r.parts),
+        },
+      };
+    }
+    case "text.part": {
+      const r = s.review;
+      if (r?.kind !== "receiving" || r.re !== m.re) return base;
+      const taken = takePart(r.receiving, m.p);
+      switch (taken.kind) {
+        case "more":
+          return { ...s, review: { ...r, receiving: taken.receiving } };
+        case "done":
+          return {
+            ...base,
+            review: { kind: "ready", version: r.version, digest: r.digest, text: taken.text },
+            reread: undefined,
+          };
+        case "broken":
+          return again(base, "broken");
+      }
+    }
     case "script.decide.result": {
       const o = m.p.outcome;
       // The local end had this action already: what became of it is asked like a lost answer.

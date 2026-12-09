@@ -36,6 +36,7 @@ import { tarsCall, text, toolUse } from "../../fakes/anthropic.ts";
 import sample from "../../../apps/web/src/components/ledger-form.sample.json";
 import chartSample from "../../../apps/web/src/components/institutional-chart.sample.json";
 import dashboardSample from "../../../apps/web/src/components/stock-dashboard.sample.json";
+import { bigDashboard } from "../../../apps/web/src/components/stock-dashboard.big.ts";
 import { seedTurn } from "../agent/db-fixture.ts";
 import { tempHome, testDeps } from "../../helpers.ts";
 import {
@@ -1923,6 +1924,64 @@ describe("dashboard_show: the page draws the dashboard from the stored call", ()
       status: "done",
       text: "已在網頁顯示儀表板，共 11 檔。",
     });
+    allValid(s);
+  });
+
+  test("fifty stocks with a year of closes: the item is cut, and tool.input sends the whole input in parts to the page that asked", async () => {
+    const s = await setup();
+    await s.ready(CONN_A);
+    const big = bigDashboard({ stocks: 50, points: 260, news: 2 });
+    const links = big.stocks.flatMap((st) => st.news.map((n) => n.url));
+    writeFileSync(join(s.h.paths.skills, "news.txt"), `${links.join("\n")}\n`);
+    s.h.fake.reply(
+      toolUse("tu0", "file_read", { path: "news.txt" }),
+      toolUse("tu1", "dashboard_show", big),
+      text("畫好了"),
+    );
+    await s.msg(CONN_A, "turn.submit", { requestId: "r-1", text: "幫我做一份股票儀表板" });
+    await until(() => ended(s, CONN_A));
+    await s.d.running;
+    const conv = store.findTurnByRequest(s.db, "r-1")!.convId;
+
+    await s.ready(CONN_B);
+    const open = await s.msg(CONN_B, "conv.open", {}, { conv });
+    const items = (reply(s, CONN_B, open)!.p as { items: WireItem[] }).items;
+    const call = items.find((i) => i.kind === "tool_call" && i.name === "dashboard_show");
+    if (call?.kind !== "tool_call") throw new Error("no dashboard_show call in the snapshot");
+    expect(call.truncated).toBe(true);
+    expect(items.find((i) => i.kind === "tool_result" && i.callId === call.callId)).toMatchObject({
+      status: "done",
+      text: "已在網頁顯示儀表板，共 50 檔。",
+    });
+
+    const asked = await s.msg(CONN_B, "tool.input", { callId: call.callId }, { conv });
+    const head = reply(s, CONN_B, asked);
+    if (head?.kind !== "tool.input.result" || head.p.input.kind !== "parts")
+      throw new Error(`no parts: ${JSON.stringify(head)}`);
+    const parts = s.hub.to(CONN_B, "text.part").filter((m) => m.re === asked);
+    expect(parts.length).toBe(head.p.input.parts);
+    expect(parts.length).toBeGreaterThan(1);
+    const json = parts.map((m) => (m.kind === "text.part" ? m.p.text : "")).join("");
+    const read = readDashboard(JSON.parse(json), { kind: "accepted" });
+    expect(read.ok && read.dashboard.stocks.length).toBe(50);
+    expect(json).toBe(JSON.stringify(big));
+    expect(s.hub.to(CONN_A, "text.part")).toEqual([]);
+
+    const missing = async (callId: string) => {
+      const id = await s.msg(CONN_B, "tool.input", { callId }, { conv });
+      return reply(s, CONN_B, id)?.p;
+    };
+    const fileRead = items.find((i) => i.kind === "tool_call" && i.name === "file_read");
+    for (const other of [fileRead?.kind === "tool_call" ? fileRead.callId : "", "no-such-call"])
+      expect(await missing(other)).toEqual({ callId: other, input: { kind: "missing" } });
+    const elsewhere = await s.msg(CONN_B, "tool.input", { callId: call.callId }, { conv: "nope" });
+    expect(reply(s, CONN_B, elsewhere)).toMatchObject({ kind: "nack", p: { reason: "not_found" } });
+
+    const stranger = "44444444-4444-4444-8444-444444444444";
+    await s.d.onFrame({ t: "open", conn: stranger, jwt: "forged" });
+    const sneaky = await s.msg(stranger, "tool.input", { callId: call.callId }, { conv });
+    expect(s.hub.to(stranger).filter((m) => m.re === sneaky && m.kind !== "nack")).toEqual([]);
+    expect(s.hub.to(stranger, "text.part")).toEqual([]);
     allValid(s);
   });
 

@@ -13,7 +13,7 @@ import { mcpAdd, mcpServerRequest, mcpSignInComplete, mcpToolPolicy } from "./pl
 import { questionAnswerRequest } from "./question.ts";
 import { scriptDecideRequest, scriptReviewRequest, scriptStateRequest } from "./script.ts";
 import { voiceTranscribe } from "./voice.ts";
-import { wireEffort, wireModelRef } from "./wire.ts";
+import { toolInputRequest, wireEffort, wireModelRef } from "./wire.ts";
 import { WIKI_PATH, wikiSearchRequest, wikiSourceRequest } from "./wiki.ts";
 
 const empty = z.strictObject({});
@@ -175,6 +175,11 @@ export const clientMessage = z.discriminatedUnion("kind", [
   envelope("script.review", scriptReviewRequest),
   envelope("script.decide", scriptDecideRequest),
   envelope("script.state", scriptStateRequest),
+  /**
+   * The whole input of a chart_show or dashboard_show call whose tool_call item came cut. A local
+   * end older than it answers bad_message, and the page says it cannot draw that call.
+   */
+  inConv("tool.input", toolInputRequest),
 ]);
 
 export type ClientMessage = z.infer<typeof clientMessage>;

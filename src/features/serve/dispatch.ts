@@ -1,5 +1,6 @@
 import type { Database } from "bun:sqlite";
 import {
+  CHART_BYTES,
   checkClient,
   ID_CHARS,
   MODELS,
@@ -8,6 +9,8 @@ import {
   SKILLS,
   SNAPSHOT_BYTES,
   SNAPSHOT_ITEMS,
+  splitParts,
+  withinBytes,
   type ClientMessage,
   type FrameToLocal,
   type FrameToRelay,
@@ -16,6 +19,7 @@ import {
   type WireItem,
   type WireStatus,
 } from "@tars/protocol";
+import { DASHBOARD_BYTES } from "@tars/protocol/dashboard";
 import { sha256 } from "../../core/hash.ts";
 import type { Env, TarsPaths } from "../../core/paths.ts";
 import * as approvals from "../agent/approvals.ts";
@@ -39,6 +43,7 @@ import {
   decideApproval,
   message,
   RemoteFrontend,
+  sendParts,
   sourceOf,
   wireVia,
   type Hub,
@@ -112,6 +117,12 @@ interface Current {
 }
 
 type Of<K extends ClientMessage["kind"]> = Extract<ClientMessage, { kind: K }>;
+
+/** The calls the page draws from their input, and each tool's own limit on it. */
+const DRAWN_BYTES: Readonly<Record<string, number>> = {
+  chart_show: CHART_BYTES,
+  dashboard_show: DASHBOARD_BYTES,
+};
 type ScriptRequest = Of<"script.pending" | "script.review" | "script.decide" | "script.state">;
 
 /** How a turn starts besides its text; uiCall only with a conversation (a sent form). */
@@ -413,6 +424,8 @@ export class Dispatch {
         return this.wiki(conn, m);
       case "voice.transcribe":
         return this.voice(conn, m);
+      case "tool.input":
+        return this.toolInput(conn, m);
       case "plugin.list":
       case "mcp.list":
       case "mcp.add":
@@ -448,16 +461,31 @@ export class Dispatch {
           conn,
           message(this.d.hub, "script.pending.result", await scripts.pending(), { re: m.id }),
         );
-      case "script.review":
-        return this.d.hub.send(
+      case "script.review": {
+        const opened = await scripts.review(conn, m.p.name);
+        if (opened.kind !== "ready")
+          return this.d.hub.send(
+            conn,
+            message(
+              this.d.hub,
+              "script.review.result",
+              { name: m.p.name, review: opened },
+              { re: m.id },
+            ),
+          );
+        const { text, ...head } = opened;
+        const parts = splitParts(text);
+        this.d.hub.send(
           conn,
           message(
             this.d.hub,
             "script.review.result",
-            { name: m.p.name, review: await scripts.review(conn, m.p.name) },
+            { name: m.p.name, review: { ...head, parts: parts.length } },
             { re: m.id },
           ),
         );
+        return sendParts(this.d.hub, conn, m.id, parts);
+      }
       case "script.state":
         return this.d.hub.send(
           conn,
@@ -500,6 +528,34 @@ export class Dispatch {
     if (!this.registry.valid(conn)) return this.reply(conn, "nack", "auth_expired", m.id);
     const a = await answerMcp(this.d.mcp, m);
     this.d.hub.send(conn, message(this.d.hub, a.kind, a.p, { re: m.id }));
+  }
+
+  /**
+   * The whole input of a drawn call, which its tool_call item cuts at TOOL_TEXT_BYTES. Only
+   * chart_show and dashboard_show, and only within the tool's own limit: one over it the tool
+   * refused, and the page draws nothing from it.
+   */
+  private toolInput(conn: string, m: Of<"tool.input">): void {
+    if (!this.registry.valid(conn)) return this.reply(conn, "nack", "auth_expired", m.id);
+    let conv: store.Conversation;
+    try {
+      conv = store.getConversation(this.d.db, m.conv);
+    } catch {
+      return this.reply(conn, "nack", "not_found", m.id);
+    }
+    const { callId } = m.p;
+    const call = store.readToolCall(this.d.db, conv.id, callId);
+    const limit = DRAWN_BYTES[call?.name ?? ""];
+    const json = JSON.stringify(call?.input) ?? "";
+    const answer = (input: Extract<ServerMessage, { kind: "tool.input.result" }>["p"]["input"]) =>
+      this.d.hub.send(
+        conn,
+        message(this.d.hub, "tool.input.result", { callId, input }, { conv: conv.id, re: m.id }),
+      );
+    if (limit === undefined || !withinBytes(json, limit)) return answer({ kind: "missing" });
+    const parts = splitParts(json);
+    answer({ kind: "parts", parts: parts.length });
+    sendParts(this.d.hub, conn, m.id, parts);
   }
 
   /** The knowledge base, read only and never through a model (serve/wiki.ts). */

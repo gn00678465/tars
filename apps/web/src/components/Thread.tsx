@@ -8,6 +8,7 @@ import {
   useRef,
   useState,
 } from "react";
+import { drawnText } from "../drawn/state.ts";
 import type { State, Thought } from "../state.ts";
 import { useCopy } from "./copy.ts";
 import { CompactEndCard } from "./CompactEndCard.tsx";
@@ -478,10 +479,11 @@ function One({
     case "tool_call": {
       const result = ctx.results.get(item.callId);
       if (!drawNow(item.name, result)) return null;
-      if (item.name === CHART_SHOW)
-        return <Chart call={item} step={<ToolStep call={item} result={result} />} />;
+      const step = <ToolStep call={item} result={result} />;
+      const input = () => drawnText(item, ctx.state.drawn);
+      if (item.name === CHART_SHOW) return <Chart call={item} input={input()} step={step} />;
       if (item.name === DASHBOARD_SHOW)
-        return <Dashboard call={item} step={<ToolStep call={item} result={result} />} />;
+        return <Dashboard call={item} input={input()} step={step} />;
       if (item.name !== UI_SHOW) return null;
       return (
         <UiForm

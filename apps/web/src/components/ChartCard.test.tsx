@@ -190,9 +190,32 @@ test("drawn only once the local end reports it shown: not before, not when refus
   expect((await draw(items({}))).querySelector("figure.chart-card")).not.toBeNull();
 });
 
-test("a shown chart cut short or not allowed is a line instead", async () => {
+test("a shown chart cut short is read whole first; one the local end cannot give, or not allowed, is a line instead", async () => {
+  const cut = items({ truncated: true });
+  const loading = (await render(<Thread state={state(cut)} />)).root;
+  expect(loading.querySelector("figure")).toBeNull();
+  expect(loading.querySelector(".ui-form-fallback")?.textContent).toBe(
+    "圖表資料較大，正在向本機端讀取完整內容…",
+  );
+  document.body.innerHTML = "";
+  const whole = {
+    ...state(cut),
+    drawn: { byCall: { [CALL]: { kind: "ready", text: JSON.stringify(sample) } }, pending: {} },
+  } satisfies State;
+  expect(
+    (await render(<Thread state={whole} />)).root.querySelector("figure.chart-card"),
+  ).not.toBeNull();
+  document.body.innerHTML = "";
+  const none = {
+    ...state(cut),
+    drawn: { byCall: { [CALL]: { kind: "missing" } }, pending: {} },
+  } satisfies State;
+  const root = (await render(<Thread state={none} />)).root;
+  expect(root.querySelector(".ui-form-fallback")?.textContent).toBe(
+    "圖表內容不完整或格式不對，無法顯示。",
+  );
+  document.body.innerHTML = "";
   for (const over of [
-    { truncated: true },
     { input: "{not json" },
     { input: JSON.stringify({ ...sample, href: "https://x.example" }) },
   ]) {

@@ -10,6 +10,7 @@ import type {
   ToolCallEndState,
   ToolCallState,
   TurnKind,
+  ToolCallBody,
   TurnState,
 } from "./types.ts";
 
@@ -793,6 +794,21 @@ export function readItems(db: Database, convId: string): Item[] {
       .query("SELECT seq, turn_id, step, kind, body FROM items WHERE conv_id = ? ORDER BY seq")
       .all(convId) as ItemRow[]
   ).map(toItem);
+}
+
+/** The call `callId` in the conversation, as the model sent it; undefined when there is none. */
+export function readToolCall(
+  db: Database,
+  convId: string,
+  callId: string,
+): ToolCallBody | undefined {
+  const row = db
+    .query(
+      `SELECT body FROM items WHERE conv_id = ? AND kind = 'tool_call'
+       AND json_extract(body, '$.callId') = ? LIMIT 1`,
+    )
+    .get(convId, callId) as { body: string } | null;
+  return row === null ? undefined : (JSON.parse(row.body) as ToolCallBody);
 }
 
 /**

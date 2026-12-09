@@ -1,7 +1,7 @@
-import { type Chart, readChart, type WireItem } from "@tars/protocol";
+import { type Chart, readChart } from "@tars/protocol";
 import { type ReactNode, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 
-type ToolCall = Extract<WireItem, { kind: "tool_call" }>;
+import type { DrawnText } from "../drawn/state.ts";
 
 /**
  * Colour on this page is a state, and a green or orange series would read as good or bad, so
@@ -18,8 +18,7 @@ type Style = (typeof STYLES)[number];
 const FONT = 12;
 const FALLBACK_WIDTH = 640;
 
-function chartOf(text: string, truncated: boolean): Chart | undefined {
-  if (truncated) return undefined;
+function chartOf(text: string): Chart | undefined {
   try {
     const read = readChart(JSON.parse(text));
     return read.ok ? read.chart : undefined;
@@ -83,8 +82,16 @@ function useWidth() {
 }
 
 /** In a frame the model cannot draw. Display only: nothing goes back to the local end. */
-export default function ChartCard({ call, step }: { call: ToolCall; step: ReactNode }) {
-  const chart = useMemo(() => chartOf(call.input, call.truncated), [call.input, call.truncated]);
+export default function ChartCard({ input, step }: { input: DrawnText; step: ReactNode }) {
+  const text = input.kind === "text" ? input.text : undefined;
+  const chart = useMemo(() => (text === undefined ? undefined : chartOf(text)), [text]);
+  if (input.kind === "loading")
+    return (
+      <>
+        <p className="ui-form-fallback">圖表資料較大，正在向本機端讀取完整內容…</p>
+        {step}
+      </>
+    );
   if (chart === undefined)
     return (
       <>

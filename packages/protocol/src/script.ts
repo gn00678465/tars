@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { PARTED_BYTES, partCount } from "./part.ts";
 
 // Gate 3 (入庫核可) from the page. The local end renders the review text the owner's terminal
 // shows; the page shows it as text and confirms with the digest that came with it and the name
@@ -8,7 +9,7 @@ import { z } from "zod";
 /** A script's name as the local end's SLUG allows, bounded. */
 export const SCRIPT_NAME = /^[a-z0-9][a-z0-9-]{0,63}$/;
 /** The review text as JSON encodes it, in bytes: a longer one is reviewed in the terminal. */
-export const SCRIPT_REVIEW_BYTES = 200_000;
+export const SCRIPT_REVIEW_BYTES = PARTED_BYTES;
 export const SCRIPT_PENDING = 100;
 export const SCRIPT_SUMMARY = 200;
 export const SCRIPT_MESSAGE = 500;
@@ -62,12 +63,8 @@ export const scriptPendingResult = z.strictObject({
 export const scriptReviewResult = z.strictObject({
   name,
   review: z.discriminatedUnion("kind", [
-    z.strictObject({
-      kind: z.literal("ready"),
-      version,
-      digest,
-      text: z.string().max(SCRIPT_REVIEW_BYTES),
-    }),
+    /** The text follows in `parts` text.part messages (part.ts). */
+    z.strictObject({ kind: z.literal("ready"), version, digest, parts: partCount }),
     /** An earlier approval of the same bytes; the local end finished it. */
     z.strictObject({ kind: z.literal("already-approved"), version }),
     z.strictObject({ kind: z.literal("too-large"), bytes: z.number().int().positive() }),

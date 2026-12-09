@@ -1,10 +1,10 @@
 import { describe, expect, test } from "bun:test";
 import {
-  MESSAGE_BYTES,
   parseClient,
   parseServer,
+  PARTED_BYTES,
+  PARTS,
   SCRIPT_REVIEW_BYTES,
-  utf8Bytes,
   type Parsed,
 } from "../src/index.ts";
 import { ACTION, HASH, ID, msg, status } from "./fixtures.ts";
@@ -58,18 +58,18 @@ describe("script.decide", () => {
 });
 
 describe("script results", () => {
-  test("the review text at its limit, all of it escaped by JSON, is refused by the schema only past the limit", () => {
-    const ready = (text: string) => ({
+  test("a ready review names its parts; the text comes in text.part", () => {
+    const ready = (parts: number) => ({
       name: "probe",
-      review: { kind: "ready", version: "0123456789abcdef", digest: HASH, text },
+      review: { kind: "ready", version: "0123456789abcdef", digest: HASH, parts },
     });
-    expect(server("script.review.result", ready("a".repeat(SCRIPT_REVIEW_BYTES)))).toBe("ok");
-    expect(server("script.review.result", ready("a".repeat(SCRIPT_REVIEW_BYTES + 1)))).toBe(
-      "bad_message",
-    );
-    // The local end checks the JSON-encoded size, so this bound is what reaches the wire.
-    const encoded = utf8Bytes(JSON.stringify(msg("script.review.result", ready("a"), { re: ID })));
-    expect(encoded + SCRIPT_REVIEW_BYTES).toBeLessThan(MESSAGE_BYTES);
+    expect(server("script.review.result", ready(1))).toBe("ok");
+    expect(server("script.review.result", ready(PARTS))).toBe("ok");
+    for (const parts of [0, PARTS + 1, 1.5])
+      expect(server("script.review.result", ready(parts))).toBe("bad_message");
+    const withText = { ...ready(1), review: { ...ready(1).review, text: "x" } };
+    expect(server("script.review.result", withText)).toBe("bad_message");
+    expect(SCRIPT_REVIEW_BYTES).toBe(PARTED_BYTES);
   });
 
   test("what became of a decision: installed, or what it answered when it installed nothing", () => {

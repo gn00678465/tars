@@ -12,13 +12,14 @@ import {
 import * as fsp from "node:fs/promises";
 import { join } from "node:path";
 import {
+  MESSAGE_BYTES,
   parseServer,
   PROTOCOL_VERSION,
   SCRIPT_ACTION,
   type FrameToRelay,
   type ScriptDecideOutcome,
-  type ScriptReview,
   type ServerMessage,
+  utf8Bytes,
 } from "@tars/protocol";
 import * as fs from "../../../src/core/fs.ts";
 import {
@@ -33,7 +34,12 @@ import {
   withdrawSubmission,
 } from "../../../src/features/script/pending.ts";
 import { Dispatch, DROP } from "../../../src/features/serve/dispatch.ts";
-import { LOCAL_FAILURE, REVIEW_TTL_MS, ScriptGate } from "../../../src/features/serve/scripts.ts";
+import {
+  LOCAL_FAILURE,
+  REVIEW_TTL_MS,
+  ScriptGate,
+  type OpenedReview,
+} from "../../../src/features/serve/scripts.ts";
 import { wireLookup } from "../../../src/features/serve/wire.ts";
 import { loadConfig } from "../../../src/features/agent/config.ts";
 import { tarsCall, text } from "../../fakes/anthropic.ts";
@@ -124,11 +130,19 @@ async function setup() {
     await msg(conn, "hello", {});
   };
   const answer = (conn: string, re: string) => hub.to(conn).find((m) => m.re === re);
-  const review = async (conn: string, name = "probe") => {
+  /** The review as the page puts it together: a ready one from every part that came, in order. */
+  const review = async (conn: string, name = "probe"): Promise<OpenedReview> => {
     const id = await msg(conn, "script.review", { name });
     const m = answer(conn, id);
     if (m?.kind !== "script.review.result") throw new Error(`no review: ${JSON.stringify(m)}`);
-    return m.p.review;
+    const r = m.p.review;
+    if (r.kind !== "ready") return r;
+    const parts = hub.to(conn, "text.part").filter((x) => x.re === id);
+    const texts = parts.map((x) => (x.kind === "text.part" ? x.p : undefined));
+    if (texts.length !== r.parts || texts.some((t, i) => t?.index !== i))
+      throw new Error(`parts ${JSON.stringify(texts.map((t) => t?.index))} of ${r.parts}`);
+    const { parts: _, ...head } = r;
+    return { ...head, text: texts.map((t) => t?.text).join("") };
   };
   /** script.decide runs beside the queue: this waits for its answer. */
   const decide = async (conn: string, p: object): Promise<ScriptDecideOutcome | ServerMessage> => {
@@ -241,7 +255,7 @@ const holdCurrent = (scriptsDir: string) => {
   return held(spy, state);
 };
 
-const ready = (r: ScriptReview) => {
+const ready = (r: OpenedReview) => {
   if (r.kind !== "ready") throw new Error(`not ready: ${JSON.stringify(r)}`);
   return r;
 };
@@ -291,6 +305,29 @@ describe("入庫核可 from the page", () => {
       { script: "probe", connId: expect.any(String), state: "open" },
       { script: "probe", connId: expect.any(String), state: "approved" },
     ]);
+    s.allValid();
+  });
+
+  test("a review over one message goes in parts that each fit one; the page puts back the terminal's text and approves it", async () => {
+    const s = await setup();
+    const line = (i: number) =>
+      `# {"dataset": "price", "名稱": "台積電", "收盤": 1234.5, "路徑": "C:\\\\data"} 第 ${i} 行`;
+    const body = `${Array.from({ length: 6_000 }, (_, i) => line(i)).join("\n")}\nprint('big')`;
+    const submission = await submitted(s.scriptsDir, plainScript("probe", body));
+    await s.ready(CONN_A);
+    await s.ready(CONN_B);
+    const shown = ready(await s.review(CONN_A));
+    const terminal = await openReview("probe", s.gate);
+    expect(terminal.kind === "review" && terminal.text).toBe(shown.text);
+    expect(utf8Bytes(JSON.stringify(shown.text))).toBeGreaterThan(400_000);
+    const parts = s.hub.to(CONN_A, "text.part");
+    expect(parts.length).toBeGreaterThan(1);
+    for (const m of parts) expect(utf8Bytes(JSON.stringify(m))).toBeLessThanOrEqual(MESSAGE_BYTES);
+    expect(s.hub.to(CONN_B, "text.part")).toEqual([]);
+    expect(await s.approveWith(CONN_A, shown.digest)).toMatchObject({
+      kind: "approved",
+      version: submission.version,
+    });
     s.allValid();
   });
 

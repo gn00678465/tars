@@ -20,6 +20,13 @@ import {
   type ScriptsEvent,
   type ScriptsState,
 } from "./scripts/state.ts";
+import {
+  drawnInitial,
+  drawnMessage,
+  drawnReduce,
+  type DrawnEvent,
+  type DrawnState,
+} from "./drawn/state.ts";
 import type { VoiceReply } from "./voice/useVoice.ts";
 import type {
   NackReason,
@@ -207,6 +214,8 @@ export interface State {
   readonly wiki: WikiState;
   readonly plugin: PluginState;
   readonly scripts: ScriptsState;
+  /** The whole inputs of drawn calls whose items came cut. */
+  readonly drawn: DrawnState;
   /**
    * The open conversation's context, from conv.context. Only a local end that takes
    * conv.compact sends it: the page offers compaction only once it came.
@@ -302,7 +311,8 @@ export type Event =
   | { readonly type: "notices_done"; readonly code: string }
   | { readonly type: "wiki"; readonly e: WikiEvent }
   | { readonly type: "plugin"; readonly e: PluginEvent }
-  | { readonly type: "scripts"; readonly e: ScriptsEvent };
+  | { readonly type: "scripts"; readonly e: ScriptsEvent }
+  | { readonly type: "drawn"; readonly e: DrawnEvent };
 
 export const initial: State = {
   connection: "connecting",
@@ -320,6 +330,7 @@ export const initial: State = {
   wiki: wikiInitial,
   plugin: pluginInitial,
   scripts: scriptsInitial,
+  drawn: drawnInitial,
 };
 
 const NOTICES = 5;
@@ -444,6 +455,15 @@ function message(s: State, m: ServerMessage, at: number): State {
         ? { connection: "auth_expired" as const }
         : {}),
     };
+  const drawn = drawnMessage(s.drawn, m);
+  if (drawn !== undefined)
+    return {
+      ...s,
+      drawn,
+      ...(m.kind === "nack" && m.p.reason === "auth_expired"
+        ? { connection: "auth_expired" as const }
+        : {}),
+    };
   const wiki = wikiMessage(s.wiki, m);
   if (wiki !== undefined)
     return {
@@ -489,6 +509,8 @@ function message(s: State, m: ServerMessage, at: number): State {
     case "script.review.result":
     case "script.decide.result":
     case "script.state.result":
+    case "text.part":
+    case "tool.input.result":
       return s;
     case "voice.result":
       return m.re === undefined ? s : { ...s, voice: { re: m.re, result: m.p } };
@@ -967,6 +989,8 @@ export function reduce(s: State, e: Event): State {
       return { ...s, plugin: pluginReduce(s.plugin, e.e) };
     case "scripts":
       return { ...s, scripts: scriptsReduce(s.scripts, e.e) };
+    case "drawn":
+      return { ...s, drawn: drawnReduce(s.drawn, e.e) };
     case "pinged":
       return { ...s, ping: { id: e.id, at: e.at } };
     case "open_conv": {
