@@ -8,11 +8,12 @@ import { tmpdir } from "node:os";
 import { extname, join, normalize } from "node:path";
 import type { ServerWebSocket } from "bun";
 import { exportJWK, generateKeyPair, SignJWT, type JWK } from "jose";
-import { PROTOCOL_VERSION } from "@tars/protocol";
+import { MESSAGE_BYTES, PROTOCOL_VERSION } from "@tars/protocol";
+import { bigDashboard } from "../../apps/web/src/components/stock-dashboard.big.ts";
 import { buildApp, launch, watch } from "../../apps/web/tools/approve/browser.ts";
 import { E2E_BASE_URL_VAR } from "../../src/features/agent/provider.ts";
 import { E2E_ACCESS_CERTS_URL_VAR, E2E_LINK_URL_VAR } from "../../src/features/serve/command.ts";
-import { capabilities, startFakeAnthropic, tarsCall, text } from "../fakes/anthropic.ts";
+import { capabilities, startFakeAnthropic, tarsCall, text, toolUse } from "../fakes/anthropic.ts";
 import { runDialog } from "./pty.ts";
 import {
   EXIT_SKIP,
@@ -58,6 +59,26 @@ import sys
 print("PROBE " + " ".join(sys.argv[1:]))
 `;
 
+/** A script whose review is far over one message: every line has CJK, quotes and a backslash. */
+const bigScript = (name: string) => `# /// script
+# requires-python = ">=3.12"
+# dependencies = []
+#
+# [tool.tars]
+# name = "${name}"
+# summary = "e2e: a review longer than one message"
+# effects = "read-only"
+# args = "<words>"
+# outputs = "one line"
+# exit = { 0 = "ok" }
+# ///
+LINES = [
+${Array.from({ length: 7_000 }, (_, i) => `    "第 ${i} 行：審查資料 \\"引號\\" 與反斜線 \\\\ 都要原樣顯示",`).join("\n")}
+]
+print("${name.toUpperCase()}", len(LINES))
+`;
+const utf8 = (s: string) => new TextEncoder().encode(s).length;
+
 type Frame = Record<string, unknown>;
 interface Side {
   readonly side: "link" | "browser";
@@ -81,7 +102,9 @@ const TYPES: Record<string, string> = {
  * between the two sides pass as the DO passes them. `frames` keeps what the local end sent,
  * `fromBrowsers` what the pages sent. `cut` drops a page's connection as a network would;
  * `loseDecided` keeps the next script.decide.result from its page and cuts that page instead;
- * `hold` turns pages away until it is let go, as a network that stays down.
+ * `hold` turns pages away until it is let go, as a network that stays down; `cutParts` cuts the
+ * page that the next long text's second part goes to, in place of passing it, and keeps the
+ * page's connection in `partCuts`.
  */
 function startRelay(web: string, jwt: () => Promise<string>) {
   let link: ServerWebSocket<Side> | undefined;
@@ -92,6 +115,8 @@ function startRelay(web: string, jwt: () => Promise<string>) {
   const fromBrowsers: Msg[] = [];
   let loseDecided = false;
   let held = false;
+  let cutParts = false;
+  const partCuts: string[] = [];
   const cut = (conn: string) => browsers.get(conn)?.close(1012, "");
   const toLink = (f: Frame) => link?.send(JSON.stringify(f));
   const server = Bun.serve<Side>({
@@ -167,6 +192,16 @@ function startRelay(web: string, jwt: () => Promise<string>) {
           loseDecided = false;
           return cut(f.to as string);
         }
+        if (
+          f.t === "msg" &&
+          cutParts &&
+          (f.m as Msg).kind === "text.part" &&
+          (f.m as Msg).p.index === 1
+        ) {
+          cutParts = false;
+          partCuts.push(f.to as string);
+          return cut(f.to as string);
+        }
         if (f.t === "msg") browsers.get(f.to as string)?.send(JSON.stringify(f.m));
         if (f.t === "drop") {
           closes.push({ conn: f.conn as string, code: f.code as number });
@@ -191,6 +226,8 @@ function startRelay(web: string, jwt: () => Promise<string>) {
     cut,
     loseDecided: () => void (loseDecided = true),
     hold: (on: boolean) => void (held = on),
+    cutParts: () => void (cutParts = true),
+    partCuts,
     toLink,
     linked: () => link !== undefined,
     stop: () => server.stop(true),
@@ -733,6 +770,193 @@ async function inner(): Promise<number> {
         relay.fromBrowsers.some((m) => m.kind === "script.state" && m.p.action === lostC.action),
       `C ${C}; D ${D}; terminal exit ${terminal.exitCode} missed ${terminal.missed}; status ${JSON.stringify(status)}`,
     );
+
+    // --- Reviews far over one message come in parts: the page shows all of it and approves it.
+    const submitBig = async (name: string) => {
+      const dir = join(host.fakeHome, ".local/share/tars/workspace/drafts", name);
+      mkdirSync(dir, { recursive: true });
+      writeFileSync(join(dir, "script.py"), bigScript(name));
+      const r = await run(
+        `submit-${name}`,
+        [
+          `tars script submit ~/.local/share/tars/workspace/drafts/${name}`,
+          `tars script trial ${name} -- e2e`,
+          `tars script review ${name} --report ${host.work}/review.md`,
+          "tars script list --json",
+        ].join(" && "),
+      );
+      const rows = lastJson(r.stdout) as unknown as { name: string; version: string }[];
+      const v = Array.isArray(rows) ? rows.find((x) => x.name === name)?.version : undefined;
+      if (r.exitCode !== 0 || v === undefined) throw new Error(`submit ${name}: ${brief(r)}`);
+      return v;
+    };
+    /** What the local end sent the page for one script.review: its header and its parts. */
+    const sentReview = (conn: string) => {
+      const asked = relay.fromBrowsers.findLast((m) => m.kind === "script.review");
+      const toPage = relay.frames
+        .filter((f) => f.t === "msg" && f.to === conn)
+        .map((f) => f.m as Msg)
+        .filter((m) => m.re === asked?.id);
+      const parts = toPage.filter((m) => m.kind === "text.part");
+      return {
+        head: toPage.find((m) => m.kind === "script.review.result")?.p.review as
+          | { kind?: string; parts?: number }
+          | undefined,
+        parts: parts.length,
+        text: parts.map((m) => String(m.p.text)).join(""),
+        largest: Math.max(...parts.map((m) => utf8(JSON.stringify(m)))),
+      };
+    };
+    const openScript = async (name: string) => {
+      await page.reload();
+      await page.getByRole("button", { name: /待核可腳本/ }).click({ timeout: 30_000 });
+      await page
+        .locator("main.mcp-page")
+        .getByRole("button", { name: new RegExp(name) })
+        .click();
+    };
+    const toEnd = () =>
+      pre.evaluate((el) => {
+        el.scrollTop = el.scrollHeight;
+        el.scrollIntoView({ block: "end" });
+      });
+    const approveFromPage = async (name: string, version: string) => {
+      await page.getByLabel(new RegExp(`輸入腳本名稱 ${name}`)).fill(name);
+      await page.getByRole("button", { name: "核可入庫" }).click();
+      await page
+        .getByText(`已核可 ${name}（版本 ${version}）並放進腳本庫`)
+        .waitFor({ timeout: 120_000 });
+      const r = await run(`show-${name}`, `tars script show ${name} --json`);
+      return {
+        r,
+        version: (JSON.parse(r.stdout.trim().split("\n")[0] ?? "{}") as { version?: string })
+          .version,
+      };
+    };
+
+    const BIG = await submitBig("bigprobe");
+    await openScript("bigprobe");
+    await pre.waitFor({ timeout: 60_000 });
+    const bigShown = (await pre.textContent()) ?? "";
+    const bigSent = sentReview(relay.opened.at(-1) as string);
+    await pre.evaluate((el) => {
+      el.scrollTop = 0;
+      el.scrollIntoView({ block: "start" });
+    });
+    await page.screenshot({ path: join(shots, "r5-1-big-review-start.png") });
+    await toEnd();
+    await page.screenshot({ path: join(shots, "r5-2-big-review-end.png") });
+    check(
+      "big-review-shown",
+      "a review over 400 KB once JSON-encoded comes in parts, each within one message, and the page shows every character of it from the first line of script.py to the report",
+      utf8(JSON.stringify(bigSent.text)) >= 400_000 &&
+        bigSent.head?.kind === "ready" &&
+        bigSent.head.parts === bigSent.parts &&
+        bigSent.parts > 1 &&
+        bigSent.largest <= MESSAGE_BYTES &&
+        bigShown === bigSent.text &&
+        bigShown.includes("  | # /// script") &&
+        bigShown.includes('  |     "第 0 行：審查資料 \\"引號\\" 與反斜線 \\\\ 都要原樣顯示",') &&
+        bigShown.includes(
+          '  |     "第 6999 行：審查資料 \\"引號\\" 與反斜線 \\\\ 都要原樣顯示",',
+        ) &&
+        bigShown.includes('  | print("BIGPROBE", len(LINES))') &&
+        bigShown.includes(`version id     ${BIG}`) &&
+        bigShown.includes("Read every line"),
+      `JSON ${utf8(JSON.stringify(bigSent.text))} bytes in ${bigSent.parts} parts, largest message ${bigSent.largest}; shown ${bigShown.length} chars, equal ${bigShown === bigSent.text}`,
+    );
+    const bigApproved = await approveFromPage("bigprobe", BIG);
+    await page.screenshot({ path: join(shots, "r5-3-big-approved.png") });
+    check(
+      "big-approved",
+      "the owner types the name under the long review: approved from the page, and tars script show has that version",
+      bigApproved.r.exitCode === 0 && bigApproved.version === BIG,
+      brief(bigApproved.r),
+    );
+
+    // --- The connection drops after the first part: the page reads the review again on the new
+    // connection, shows it whole and approves it.
+    const CUT = await submitBig("bigcut");
+    relay.cutParts();
+    await openScript("bigcut");
+    const cutConn = await until("the cut after the first part", () => relay.partCuts[0], 60_000);
+    const asks = () =>
+      relay.fromBrowsers.filter((m) => m.kind === "script.review" && m.p.name === "bigcut").length;
+    const afterCut = await until(
+      "the page's reconnect",
+      () => relay.opened[relay.opened.indexOf(cutConn) + 1],
+      60_000,
+    );
+    await until("bigcut's review asked again", () => asks() === 2, 60_000);
+    await pre.waitFor({ timeout: 60_000 });
+    const cutShown = (await pre.textContent()) ?? "";
+    const cutSent = sentReview(afterCut);
+    await toEnd();
+    await page.screenshot({ path: join(shots, "r5-4-big-after-cut.png") });
+    const cutApproved = await approveFromPage("bigcut", CUT);
+    check(
+      "big-cut-reconnect",
+      "cut after the first part of a long review: the page reads it again on the new connection, shows it whole and approves it",
+      afterCut !== cutConn &&
+        cutSent.parts > 1 &&
+        cutShown === cutSent.text &&
+        cutShown.includes('  | print("BIGCUT", len(LINES))') &&
+        cutApproved.r.exitCode === 0 &&
+        cutApproved.version === CUT,
+      `connection ${cutConn} cut at its second part, then ${afterCut}; parts ${cutSent.parts}; shown ${cutShown.length} chars; ${brief(cutApproved.r)}`,
+    );
+
+    // --- A dashboard of fifty stocks with a year of closes each: drawn whole, and again after a
+    // reload, though the conversation's item carries only the head of the input.
+    const big = bigDashboard({ stocks: 50, points: 260, news: 2 });
+    writeFileSync(
+      join(host.fakeHome, ".local/share/tars/skills/news.txt"),
+      `${big.stocks.flatMap((st) => st.news.map((n) => n.url)).join("\n")}\n`,
+    );
+    fake.reply(
+      toolUse("dash-0", "file_read", { path: "news.txt" }),
+      toolUse("dash-1", "dashboard_show", big),
+      text("畫好了"),
+    );
+    const chat = await browser.newPage({ viewport: { width: 1280, height: 900 } });
+    watch(chat, "dashboard");
+    await chat.goto(relay.url);
+    await chat.locator("#composer-input").fill("幫我做一份股票儀表板");
+    await chat.locator('.composer button.send[type="submit"]').click();
+    const cards = chat.locator(".dash-card");
+    await cards.nth(49).waitFor({ timeout: 120_000 });
+    const drawn = await cards.count();
+    const inputAsks = () => relay.fromBrowsers.filter((m) => m.kind === "tool.input").length;
+    const asksBefore = inputAsks();
+    const dash = chat.locator(".dash");
+    const tall = await dash.evaluate((e) => e.getBoundingClientRect().height);
+    await chat.setViewportSize({ width: 1280, height: Math.ceil(tall) + 400 });
+    await dash.scrollIntoViewIfNeeded();
+    await chat.screenshot({ path: join(shots, "r6-1-dashboard-50.png") });
+    await chat.setViewportSize({ width: 1280, height: 900 });
+    await chat.reload();
+    await cards.nth(49).waitFor({ timeout: 120_000 });
+    const redrawn = await cards.count();
+    await chat.screenshot({ path: join(shots, "r6-2-dashboard-50-reloaded.png") });
+    const inputParts = relay.frames
+      .filter((f) => f.t === "msg" && (f.m as Msg).kind === "text.part")
+      .map((f) => f.m as Msg);
+    const input = relay.frames
+      .filter((f) => f.t === "msg" && (f.m as Msg).kind === "tool.input.result")
+      .map((f) => (f.m as Msg).p.input as { kind?: string; parts?: number });
+    check(
+      "dashboard-50",
+      "fifty stocks with 260 closes and two news each: the page reads the whole input in parts and draws 50 cards, and 50 again after a reload",
+      utf8(JSON.stringify(big)) > 262_144 &&
+        drawn === 50 &&
+        redrawn === 50 &&
+        asksBefore >= 1 &&
+        inputAsks() > asksBefore &&
+        input.every((i) => i.kind === "parts" && (i.parts ?? 0) > 1) &&
+        inputParts.every((m) => utf8(JSON.stringify(m)) <= MESSAGE_BYTES),
+      `input ${utf8(JSON.stringify(big))} bytes; cards ${drawn}, after reload ${redrawn}; tool.input asked ${asksBefore} then ${inputAsks()}; answers ${JSON.stringify(input)}`,
+    );
+    await chat.close();
   } catch (err) {
     check("run", "the suite ran to the end", false, String(err));
   } finally {
