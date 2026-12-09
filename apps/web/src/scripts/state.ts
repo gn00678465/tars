@@ -1,34 +1,32 @@
 import type {
   NackReason,
   ScriptDecideOutcome,
+  ScriptNotApproved,
   ScriptPendingResult,
   ScriptReview,
+  ScriptState,
   ServerMessage,
 } from "@tars/protocol";
 
 export type ScriptsAsked = "pending" | "review" | "decide" | "state";
 
 export type ScriptsResult =
-  | { readonly name: string; readonly outcome: ScriptDecideOutcome }
-  | { readonly name: string; readonly nack: NackReason }
-  /** What the local end held after a decision's answer was lost. */
   | {
       readonly name: string;
-      readonly found:
-        /** current: the library's version now, another when a later approval replaced it. */
-        | { readonly kind: "approved"; readonly version: string; readonly current: string | null }
-        /** waiting: the version sent is still the one submitted. */
-        | { readonly kind: "not-approved"; readonly waiting: boolean };
-    };
+      readonly outcome: Exclude<ScriptDecideOutcome, { kind: "repeated" }>;
+    }
+  | { readonly name: string; readonly nack: NackReason }
+  /** What the local end kept of a decision whose answer was lost. */
+  | { readonly name: string; readonly found: Exclude<ScriptState, { kind: "approving" }> };
 
 /**
  * A decision sent whose answer has not come: the page shows no form to decide until it learns
  * the outcome, so the same approval is not sent twice. When the answer is lost (it waited too
- * long, or the connection dropped) the page asks for the script's state instead.
+ * long, or the connection dropped) the page asks what became of that decision, by its action.
  */
 export interface ScriptsUnsettled {
   readonly name: string;
-  readonly version: string;
+  readonly action: string;
   /** Ask again after a while: an approval of it still runs, or the question was refused. */
   readonly later: "approving" | "refused" | undefined;
 }
@@ -61,7 +59,13 @@ export const scriptsInitial: ScriptsState = {
 };
 
 export type ScriptsEvent =
-  | { readonly type: "asked"; readonly id: string; readonly what: ScriptsAsked }
+  | { readonly type: "asked"; readonly id: string; readonly what: Exclude<ScriptsAsked, "decide"> }
+  | {
+      readonly type: "asked";
+      readonly id: string;
+      readonly what: "decide";
+      readonly action: string;
+    }
   /** No answer will come: the connection dropped, or a request waited too long. */
   | { readonly type: "forget"; readonly id?: string }
   | { readonly type: "open"; readonly open: boolean }
@@ -86,7 +90,7 @@ export function scriptsReduce(s: ScriptsState, e: ScriptsEvent): ScriptsState {
         unsettled:
           selected === undefined || review?.kind !== "ready"
             ? undefined
-            : { name: selected, version: review.version, later: undefined },
+            : { name: selected, action: e.action, later: undefined },
       };
     }
     case "forget":
@@ -103,6 +107,12 @@ export function scriptsReduce(s: ScriptsState, e: ScriptsEvent): ScriptsState {
   }
 }
 
+/** Decided either way: back to the list. Otherwise the review is read again. */
+const settles = (o: ScriptDecideOutcome | ScriptNotApproved) =>
+  o.kind === "approved" ||
+  o.kind === "already-approved" ||
+  (o.kind === "declined" && o.reason === "declined");
+
 /** The page's share of a message, or undefined when it is not one of its own. */
 export function scriptsMessage(s: ScriptsState, m: ServerMessage): ScriptsState | undefined {
   const asked = m.re === undefined ? undefined : s.pending[m.re];
@@ -116,11 +126,8 @@ export function scriptsMessage(s: ScriptsState, m: ServerMessage): ScriptsState 
       return m.p.name === s.selected ? { ...base, review: m.p.review } : base;
     case "script.decide.result": {
       const o = m.p.outcome;
-      // Decided either way: back to the list. Otherwise the review is read again.
-      const done =
-        o.kind === "approved" ||
-        o.kind === "already-approved" ||
-        (o.kind === "declined" && o.reason === "declined");
+      // The local end had this action already: what became of it is asked like a lost answer.
+      if (o.kind === "repeated") return base;
       return {
         ...base,
         result: { name: m.p.name, outcome: o },
@@ -128,7 +135,7 @@ export function scriptsMessage(s: ScriptsState, m: ServerMessage): ScriptsState 
         decided: s.decided + 1,
         // Whatever the decision, what was shown is used up; the owner reads it again to decide.
         review: undefined,
-        ...(done ? { selected: undefined } : {}),
+        ...(settles(o) ? { selected: undefined } : {}),
       };
     }
     case "script.state.result": {
@@ -136,21 +143,14 @@ export function scriptsMessage(s: ScriptsState, m: ServerMessage): ScriptsState 
       if (u === undefined || m.p.name !== u.name) return base;
       const st = m.p.state;
       if (st.kind === "approving") return { ...base, unsettled: { ...u, later: "approving" } };
-      // A version in the library that is still submitted was there before this decision (going
-      // back to it): finishing an approval removes the submission, so this one did not finish.
-      const approved = st.current === u.version || (st.installed && st.pending !== u.version);
+      const done = st.kind === "approved" || (st.kind === "not-approved" && settles(st.outcome));
       return {
         ...base,
-        result: {
-          name: u.name,
-          found: approved
-            ? { kind: "approved", version: u.version, current: st.current }
-            : { kind: "not-approved", waiting: st.pending === u.version },
-        },
+        result: { name: u.name, found: st },
         unsettled: undefined,
         decided: s.decided + 1,
         review: undefined,
-        ...(approved && s.selected === u.name ? { selected: undefined } : {}),
+        ...(done && s.selected === u.name ? { selected: undefined } : {}),
       };
     }
     case "nack":

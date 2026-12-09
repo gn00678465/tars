@@ -249,13 +249,15 @@ export interface ApprovalRecord extends ApprovalHashes {
 
 /**
  * Where the owner typed the name: their own terminal, or a page whose Access login tars serve
- * checked; conn is that browser connection's id, country and ua what the relay said of it.
+ * checked; conn is that browser connection's id, action the page's name for this decision,
+ * country and ua what the relay said of it.
  */
 export type ApprovalVia =
   | { readonly kind: "terminal" }
   | {
       readonly kind: "web";
       readonly conn: string;
+      readonly action: string;
       readonly country?: string;
       readonly ua?: string;
     };
@@ -397,18 +399,29 @@ async function holds(versionDir: string, hashes: ApprovalHashes): Promise<boolea
 }
 
 /**
- * Whether versions/<version>/ of `name` holds an approval of its own files, current or not: an
- * approval installs it there and only retiring the script moves it away. `name` and `version`
- * are already checked.
+ * The version whose approval.json names the page's decision `action`, among the approved versions
+ * of `name`, current or not: an approval installs a version there and only retiring the script
+ * moves it away. A later approval of the same version rewrites its approval.json, naming that one
+ * instead. `name` and `action` are already checked.
  */
-export async function hasApprovedVersion(
+export async function approvedBy(
   layout: ScriptsLayout,
   name: string,
-  version: string,
-): Promise<boolean> {
-  const dir = join(layout.library, name, "versions", version);
-  const source = await readFile(join(dir, "script.py"), "utf8").catch(() => undefined);
-  if (source === undefined) return false;
-  const approved = await checkApproval(dir, source);
-  return typeof approved !== "string" && versionId(approved.script, approved.lock) === version;
+  action: string,
+): Promise<VersionId | undefined> {
+  const versions = join(layout.library, name, "versions");
+  for (const id of await readdir(versions).catch(() => [])) {
+    const dir = join(versions, id);
+    const source = await readFile(join(dir, "script.py"), "utf8").catch(() => undefined);
+    if (source === undefined) continue;
+    const approved = await checkApproval(dir, source);
+    if (typeof approved === "string") continue;
+    const version = versionId(approved.script, approved.lock);
+    if (version !== id) continue;
+    const record: unknown = JSON.parse(await readFile(join(dir, "approval.json"), "utf8"));
+    const gate3 = isRecord(record) ? record.gate3 : undefined;
+    const via = isRecord(gate3) ? gate3.via : undefined;
+    if (isRecord(via) && via.kind === "web" && via.action === action) return version;
+  }
+  return undefined;
 }

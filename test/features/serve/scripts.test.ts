@@ -1,9 +1,10 @@
 import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import {
   parseServer,
   PROTOCOL_VERSION,
+  SCRIPT_ACTION,
   type FrameToRelay,
   type ScriptDecideOutcome,
   type ScriptReview,
@@ -112,18 +113,37 @@ async function setup() {
   };
   /** script.decide runs beside the queue: this waits for its answer. */
   const decide = async (conn: string, p: object): Promise<ScriptDecideOutcome | ServerMessage> => {
-    const id = await msg(conn, "script.decide", p);
+    const id = await msg(conn, "script.decide", { action: crypto.randomUUID(), ...p });
     await until(() => answer(conn, id) !== undefined);
     const m = answer(conn, id) as ServerMessage;
     return m.kind === "script.decide.result" ? m.p.outcome : m;
   };
-  const state = async (conn: string, version: string) => {
-    const id = await msg(conn, "script.state", { name: "probe", version });
+  const state = async (conn: string, action: string, name = "probe") => {
+    const id = await msg(conn, "script.state", { name, action });
     const m = answer(conn, id);
     return m?.kind === "script.state.result" ? m.p.state : m;
   };
-  const approveWith = (conn: string, digest: string, typed = "probe") =>
-    decide(conn, { decision: "approve", name: "probe", digest, typed });
+  const approveWith = (conn: string, digest: string, typed = "probe", action?: string) =>
+    decide(conn, {
+      decision: "approve",
+      name: "probe",
+      digest,
+      typed,
+      ...(action === undefined ? {} : { action }),
+    });
+  /** Approving the submission as it is now, the way the page does, under `action`. */
+  const approveAs = async (conn: string, action: string) => {
+    const shown = await review(conn);
+    if (shown.kind !== "ready") throw new Error(`not ready: ${JSON.stringify(shown)}`);
+    return approveWith(conn, shown.digest, "probe", action);
+  };
+  /** tars serve started again on the same data: a new gate that settles what the last one left. */
+  const restarted = async () => {
+    const gate3 = new ScriptGate({ scriptsDir, gate: () => gate, now: timers.now, log });
+    await gate3.recover();
+    return gate3;
+  };
+  const decisionFile = (action: string) => join(scriptsDir, "decisions", `${action}.json`);
   const library = () => existsSync(join(scriptsDir, "library", "probe"));
   const allValid = () =>
     expect(hub.sent.filter((x) => !parseServer(JSON.stringify(x.m)).ok).map((x) => x.m)).toEqual(
@@ -144,6 +164,9 @@ async function setup() {
     decide,
     state,
     approveWith,
+    approveAs,
+    restarted,
+    decisionFile,
     library,
     allValid,
   };
@@ -186,7 +209,13 @@ describe("入庫核可 from the page", () => {
     });
     const script = await loadScript(scriptsLayout(s.scriptsDir), "probe");
     const record = JSON.parse(readFileSync(join(script.versionDir, "approval.json"), "utf8"));
-    expect(record.gate3.via).toEqual({ kind: "web", conn: CONN_A, country: "TW", ua: "Firefox" });
+    expect(record.gate3.via).toEqual({
+      kind: "web",
+      conn: CONN_A,
+      action: expect.stringMatching(SCRIPT_ACTION),
+      country: "TW",
+      ua: "Firefox",
+    });
     await until(() => s.hub.to(CONN_B, "status").length === 2);
     expect(s.hub.to(CONN_B, "status")[1]?.p).toMatchObject({ scriptsAwaiting: 0 });
     expect(s.log.lines.filter((l) => l.event === "script_gate3").map((l) => l.fields)).toEqual([
@@ -196,55 +225,168 @@ describe("入庫核可 from the page", () => {
     s.allValid();
   });
 
-  test("a page that lost a decision's answer reads the script's state: approving while it runs, then the library's version", async () => {
+  test("a page that lost a decision's answer asks about that decision: approving while it runs, then the version it installed", async () => {
     const s = await setup();
     const submission = await submitted(s.scriptsDir, V1);
     await s.ready(CONN_A);
-    const state = () => s.state(CONN_A, submission.version);
-    expect(await state()).toEqual({
-      kind: "idle",
-      current: null,
-      pending: submission.version,
-      installed: false,
-    });
+    const action = crypto.randomUUID();
+    expect(await s.state(CONN_A, action)).toEqual({ kind: "unknown" });
     const shown = ready(await s.review(CONN_A));
     const id = await s.msg(CONN_A, "script.decide", {
       decision: "approve",
       name: "probe",
+      action,
       digest: shown.digest,
       typed: "probe",
     });
-    expect(await state()).toEqual({ kind: "approving" });
+    expect(await s.state(CONN_A, action)).toEqual({ kind: "approving" });
     await until(() => s.hub.to(CONN_A).some((m) => m.re === id));
-    expect(await state()).toEqual({
-      kind: "idle",
+    expect(await s.state(CONN_A, action)).toEqual({
+      kind: "approved",
+      version: submission.version,
       current: submission.version,
-      pending: null,
-      installed: true,
     });
     s.allValid();
   });
 
-  test("a version approved before another became current still reads as installed", async () => {
+  test("approved, then another version approved, then the first submitted again: that first decision still reads as installed (#385)", async () => {
     const s = await setup();
     const first = await submitted(s.scriptsDir, V1);
     await s.ready(CONN_A);
-    await s.approveWith(CONN_A, ready(await s.review(CONN_A)).digest);
+    const a = crypto.randomUUID();
+    expect(await s.approveAs(CONN_A, a)).toMatchObject({ kind: "approved" });
     const second = await submitted(s.scriptsDir, V2);
-    expect(await s.state(CONN_A, second.version)).toEqual({
-      kind: "idle",
-      current: first.version,
-      pending: second.version,
-      installed: false,
-    });
-    await s.approveWith(CONN_A, ready(await s.review(CONN_A)).digest);
-    expect(await s.state(CONN_A, first.version)).toEqual({
-      kind: "idle",
+    const b = crypto.randomUUID();
+    expect(await s.approveAs(CONN_A, b)).toMatchObject({ kind: "approved" });
+    expect((await submitted(s.scriptsDir, V1)).version).toBe(first.version);
+    // A new connection, as after a reconnect: the same owner asks about the decision it lost.
+    await s.ready(CONN_B);
+    expect(await s.state(CONN_B, a)).toEqual({
+      kind: "approved",
+      version: first.version,
       current: second.version,
-      pending: null,
-      installed: true,
+    });
+    expect(await s.state(CONN_B, b)).toEqual({
+      kind: "approved",
+      version: second.version,
+      current: second.version,
     });
     s.allValid();
+  });
+
+  test("a decision that installed nothing reads as what it answered; an action asked about under another name is unknown", async () => {
+    const s = await setup();
+    await submitted(s.scriptsDir, V1);
+    await s.ready(CONN_A);
+    const no = crypto.randomUUID();
+    ready(await s.review(CONN_A));
+    await s.decide(CONN_A, { decision: "decline", name: "probe", action: no });
+    expect(await s.state(CONN_A, no)).toEqual({
+      kind: "not-approved",
+      outcome: { kind: "declined", reason: "declined" },
+    });
+    const stale = crypto.randomUUID();
+    await s.approveWith(CONN_A, "f".repeat(64), "probe", stale);
+    expect(await s.state(CONN_A, stale)).toEqual({
+      kind: "not-approved",
+      outcome: { kind: "expired" },
+    });
+    expect(await s.state(CONN_A, no, "other")).toEqual({ kind: "unknown" });
+    expect(s.library()).toBe(false);
+    s.allValid();
+  });
+
+  test("the same action sent again decides nothing: it answers repeated and the first approval stands", async () => {
+    const s = await setup();
+    const submission = await submitted(s.scriptsDir, V1);
+    await s.ready(CONN_A);
+    const action = crypto.randomUUID();
+    expect(await s.approveAs(CONN_A, action)).toMatchObject({ kind: "approved" });
+    const approval = join(
+      s.scriptsDir,
+      "library/probe/versions",
+      submission.version,
+      "approval.json",
+    );
+    const before = readFileSync(approval, "utf8");
+    const newer = await submitted(s.scriptsDir, V2);
+    expect(await s.approveAs(CONN_A, action)).toEqual({ kind: "repeated" });
+    expect(await s.decide(CONN_A, { decision: "decline", name: "probe", action })).toEqual({
+      kind: "repeated",
+    });
+    expect(await readSubmission(s.scriptsDir, "probe")).toEqual(newer);
+    expect(existsSync(join(s.scriptsDir, "library/probe/versions", newer.version))).toBe(false);
+    expect(readFileSync(approval, "utf8")).toBe(before);
+    expect(
+      s.log.lines.filter((l) => l.event === "script_gate3" && l.fields.state === "approved"),
+    ).toHaveLength(1);
+    expect(await s.state(CONN_A, action)).toEqual({
+      kind: "approved",
+      version: submission.version,
+      current: submission.version,
+    });
+    s.allValid();
+  });
+
+  test("after tars serve starts again, a decision it finished still reads as it ended", async () => {
+    const s = await setup();
+    const submission = await submitted(s.scriptsDir, V1);
+    await s.ready(CONN_A);
+    const action = crypto.randomUUID();
+    await s.approveAs(CONN_A, action);
+    const gate3 = await s.restarted();
+    expect(await gate3.state("probe", action)).toEqual({
+      kind: "approved",
+      version: submission.version,
+      current: submission.version,
+    });
+  });
+
+  test("tars serve stopped during a decision: installed when its approval.json names it and it became current, otherwise interrupted", async () => {
+    const s = await setup();
+    const submission = await submitted(s.scriptsDir, V1);
+    await s.ready(CONN_A);
+    const running = (action: string) =>
+      writeFileSync(
+        s.decisionFile(action),
+        `${JSON.stringify({ kind: "running", name: "probe" })}\n`,
+      );
+
+    // Stopped after the version went in, before the outcome was written.
+    const done = crypto.randomUUID();
+    await s.approveAs(CONN_A, done);
+    running(done);
+    // Stopped before anything was installed.
+    const early = crypto.randomUUID();
+    running(early);
+    const gate3 = await s.restarted();
+    // Settled when it started: what it found is what stays.
+    expect(JSON.parse(readFileSync(s.decisionFile(done), "utf8"))).toEqual({
+      kind: "approved",
+      name: "probe",
+      version: submission.version,
+    });
+    expect(await gate3.state("probe", done)).toEqual({
+      kind: "approved",
+      version: submission.version,
+      current: submission.version,
+    });
+    expect(await gate3.state("probe", early)).toEqual({
+      kind: "not-approved",
+      outcome: { kind: "interrupted" },
+    });
+
+    // Stopped after approval.json went in but before current moved: still submitted, not current.
+    await submitted(s.scriptsDir, V2);
+    const half = crypto.randomUUID();
+    expect(await s.approveAs(CONN_A, half)).toMatchObject({ kind: "approved" });
+    rmSync(join(s.scriptsDir, "library/probe/current"));
+    await submitted(s.scriptsDir, V2);
+    running(half);
+    expect(await (await s.restarted()).state("probe", half)).toEqual({
+      kind: "not-approved",
+      outcome: { kind: "interrupted" },
+    });
   });
 
   test("a submission changed after the page showed it is not approved", async () => {
@@ -328,6 +470,7 @@ describe("入庫核可 from the page", () => {
     const late = await s.msg(CONN_A, "script.decide", {
       decision: "approve",
       name: "probe",
+      action: crypto.randomUUID(),
       digest: shown.digest,
       typed: "probe",
     });

@@ -168,8 +168,8 @@ export const clientMessage = z.discriminatedUnion("kind", [
   envelope("mcp.tool.policy", mcpToolPolicy),
   /**
    * Gate 3 from the page (script.ts): the submissions waiting, one's review text, the owner's
-   * decision, and one script's state when a decision's answer was lost. A local end older than these answers bad_message: the page offers them only when
-   * status has scriptsAwaiting.
+   * decision, and what became of a decision whose answer was lost. A local end older than these
+   * answers bad_message: the page offers them only when status has scriptsAwaiting.
    */
   envelope("script.pending", empty),
   envelope("script.review", scriptReviewRequest),

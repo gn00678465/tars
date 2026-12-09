@@ -266,7 +266,7 @@ export function App({
   const toPlugin = useCallback((e: PluginEvent) => dispatch({ type: "plugin", e }), []);
   const askPlugin = usePluginRequests(socket, state.plugin, toPlugin, reachable, assign);
   const toScripts = useCallback((e: ScriptsEvent) => dispatch({ type: "scripts", e }), []);
-  const askScripts = useScriptsRequests(socket, state.scripts, toScripts, reachable);
+  const decideScript = useScriptsRequests(socket, state.scripts, toScripts, reachable);
   const { wiki } = state;
   const wikiNow = useRef(wiki);
   wikiNow.current = wiki;
@@ -747,7 +747,7 @@ export function App({
               <ScriptsPage
                 scripts={state.scripts}
                 phone={phone}
-                ask={askScripts}
+                decide={decideScript}
                 dispatch={toScripts}
                 onBack={() => toScripts({ type: "open", open: false })}
               />

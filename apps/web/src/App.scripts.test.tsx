@@ -16,6 +16,7 @@ afterEach(() => {
 });
 
 const DIGEST = "d".repeat(64);
+const ACTION = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 const VERSION = "0123456789abcdef";
 const STATUS = {
   now: 1_800_000_000_000,
@@ -106,6 +107,7 @@ test("the review is shown as text, and approving sends the digest it came with a
   expect(p.asked("script.decide")?.p).toEqual({
     decision: "approve",
     name: "probe",
+    action: expect.stringMatching(ACTION),
     digest: DIGEST,
     typed: "probe",
   });
@@ -135,7 +137,11 @@ test("a name typed wrong sends nothing and says why", async () => {
 test("不核可 sends the decline; content changed after showing is said, and the review is read again", async () => {
   const p = await reviewing();
   await act(async () => byText("不核可")?.click());
-  expect(p.asked("script.decide")?.p).toEqual({ decision: "decline", name: "probe" });
+  expect(p.asked("script.decide")?.p).toEqual({
+    decision: "decline",
+    name: "probe",
+    action: expect.stringMatching(ACTION),
+  });
   await p.answer(
     "script.decide.result",
     { name: "probe", outcome: { kind: "declined", reason: "declined" } },
@@ -178,6 +184,12 @@ describe("an approval whose answer is lost", () => {
   };
   const state = (p: Awaited<ReturnType<typeof reviewing>>, st: unknown) =>
     p.answer("script.state.result", { name: "probe", state: st }, "script.state");
+  /** The question the page asks is about the decision it sent, by that decision's action. */
+  const asksAboutIt = (p: Awaited<ReturnType<typeof reviewing>>) => {
+    const action = (of(p, "script.decide")[0]?.p as { action?: string } | undefined)?.action;
+    expect(action).toMatch(ACTION);
+    expect(p.asked("script.state")?.p).toEqual({ name: "probe", action });
+  };
 
   test("waited too long while the local end in fact approved: it asks, says still running, then installed, and offers no form", async () => {
     const p = await reviewing();
@@ -187,7 +199,7 @@ describe("an approval whose answer is lost", () => {
     await submitForm();
     const decide = p.asked("script.decide");
     await act(async () => void vi.advanceTimersByTime(SCRIPTS_ANSWER_MS));
-    expect(p.asked("script.state")?.p).toEqual({ name: "probe", version: VERSION });
+    asksAboutIt(p);
     expect(form()).toBeNull();
     expect(text()).toContain("正在向本機端查詢 probe");
 
@@ -197,7 +209,7 @@ describe("an approval whose answer is lost", () => {
     await act(async () => void vi.advanceTimersByTime(SCRIPTS_RECHECK_MS));
     expect(of(p, "script.state")).toHaveLength(2);
 
-    await state(p, { kind: "idle", current: VERSION, pending: null, installed: true });
+    await state(p, { kind: "approved", version: VERSION, current: VERSION });
     // The answer to the decision itself, arriving now, changes nothing.
     await act(async () =>
       p.h.last().receive(
@@ -227,20 +239,32 @@ describe("an approval whose answer is lost", () => {
         .messages()
         .filter((m) => m.kind === "script.review"),
     ).toEqual([]);
-    expect(p.asked("script.state")?.p).toEqual({ name: "probe", version: VERSION });
+    asksAboutIt(p);
     expect(form()).toBeNull();
-    await state(p, { kind: "idle", current: VERSION, pending: null, installed: true });
-    expect(text()).toContain(`已核可入庫：probe（版本 ${VERSION}）`);
+    await state(p, { kind: "approved", version: VERSION, current: VERSION });
+    expect(text()).toContain(`已核可入庫：probe（版本 ${VERSION}）。`);
     expect(form()).toBeNull();
     expect(of(p, "script.decide")).toHaveLength(1);
   });
 
-  test("the approval never happened: it says not approved and reads the review again for a new decision", async () => {
+  test("this approval installed its version and another is current now, even with this one submitted again (#385): it says installed and names the current one", async () => {
     const p = await reviewing();
     await approve();
     await reconnect(p);
-    await state(p, { kind: "idle", current: null, pending: VERSION, installed: false });
-    expect(text()).toContain("未核可：probe 仍在待核可清單");
+    await state(p, { kind: "approved", version: VERSION, current: LATER });
+    expect(text()).toContain(`已核可入庫：probe（版本 ${VERSION}），目前版本已是 ${LATER}`);
+    expect(text()).not.toContain("未核可");
+    expect(text()).not.toContain("沒有核可");
+    expect(form()).toBeNull();
+    expect(of(p, "script.decide")).toHaveLength(1);
+  });
+
+  test("the local end never received the approval: it says so and reads the review again for a new decision", async () => {
+    const p = await reviewing();
+    await approve();
+    await reconnect(p);
+    await state(p, { kind: "unknown" });
+    expect(text()).toContain("本機端沒有收到這次決定");
     expect(p.asked("script.review")?.p).toEqual({ name: "probe" });
     await p.answer(
       "script.review.result",
@@ -250,32 +274,46 @@ describe("an approval whose answer is lost", () => {
     expect(form()).not.toBeNull();
   });
 
-  test("the approval finished and a later one made another version current: it still says this one was installed", async () => {
+  test("tars serve stopped during the approval, or it was refused: not approved, and the review is read again", async () => {
     const p = await reviewing();
     await approve();
     await reconnect(p);
-    await state(p, { kind: "idle", current: LATER, pending: null, installed: true });
-    expect(text()).toContain(`已核可入庫：probe（版本 ${VERSION}），目前版本已是 ${LATER}`);
-    expect(text()).not.toContain("未核可");
-    expect(form()).toBeNull();
-    expect(of(p, "script.decide")).toHaveLength(1);
-  });
-
-  test("going back to a version the library holds, the approval did not finish: still submitted, so not approved", async () => {
-    const p = await reviewing();
-    await approve();
-    await reconnect(p);
-    await state(p, { kind: "idle", current: LATER, pending: VERSION, installed: true });
-    expect(text()).toContain("未核可：probe 仍在待核可清單");
+    await state(p, { kind: "not-approved", outcome: { kind: "interrupted" } });
+    expect(text()).toContain("tars serve 在這次核可完成前結束");
     expect(p.asked("script.review")?.p).toEqual({ name: "probe" });
+
+    document.body.innerHTML = "";
+    const q = await reviewing();
+    await approve();
+    await reconnect(q);
+    await state(q, { kind: "not-approved", outcome: { kind: "changed" } });
+    expect(text()).toContain("內容或相關資料有變，沒有核可");
+    expect(q.asked("script.review")?.p).toEqual({ name: "probe" });
   });
 
-  test("the version was never installed and is no longer submitted: it says so", async () => {
+  test("a decline whose answer was lost reads as declined, back to the list", async () => {
+    const p = await reviewing();
+    await act(async () => byText("不核可")?.click());
+    await reconnect(p);
+    asksAboutIt(p);
+    await state(p, { kind: "not-approved", outcome: { kind: "declined", reason: "declined" } });
+    expect(text()).toContain("沒有核可 probe");
+    expect(form()).toBeNull();
+    expect(document.querySelector("pre.script-review")).toBeNull();
+  });
+
+  test("the local end answers repeated: the page asks what became of the decision instead", async () => {
     const p = await reviewing();
     await approve();
-    await reconnect(p);
-    await state(p, { kind: "idle", current: LATER, pending: null, installed: false });
-    expect(text()).toContain("未核可：probe 這次送出的版本已不在待審，也不在腳本庫");
+    await p.answer(
+      "script.decide.result",
+      { name: "probe", outcome: { kind: "repeated" } },
+      "script.decide",
+    );
+    asksAboutIt(p);
+    expect(form()).toBeNull();
+    await state(p, { kind: "approved", version: VERSION, current: VERSION });
+    expect(text()).toContain(`已核可入庫：probe（版本 ${VERSION}）`);
   });
 
   test("a reconnect lets the old review go: the review is read again, and the first approval carries its digest", async () => {

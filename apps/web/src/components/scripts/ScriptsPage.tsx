@@ -1,6 +1,6 @@
-import type { ScriptDecideOutcome } from "@tars/protocol";
+import type { ScriptDecideOutcome, ScriptNotApproved } from "@tars/protocol";
 import { type FormEvent, useId, useState } from "react";
-import type { ScriptsAsk } from "../../scripts/requests.ts";
+import type { ScriptsDecide } from "../../scripts/requests.ts";
 import type {
   ScriptsEvent,
   ScriptsResult,
@@ -12,7 +12,10 @@ import "./scripts.css";
 
 const STATE = { "awaiting-approve": "待核可", "awaiting-review": "尚無審查報告" } as const;
 
-function outcomeText(name: string, o: ScriptDecideOutcome): string {
+function outcomeText(
+  name: string,
+  o: Exclude<ScriptDecideOutcome, { kind: "repeated" }> | ScriptNotApproved,
+): string {
   switch (o.kind) {
     case "approved":
       return [
@@ -32,6 +35,25 @@ function outcomeText(name: string, o: ScriptDecideOutcome): string {
       return "這次顯示已失效（超過 30 分鐘、換了連線，或已經決定過），沒有核可。請重新閱讀。";
     case "refused":
       return `沒有核可：${o.message}`;
+    case "interrupted":
+      return `沒有核可：tars serve 在這次核可完成前結束，${name} 沒有成為可執行的版本。請重新閱讀後再決定。`;
+  }
+}
+
+function foundText(name: string, found: Extract<ScriptsResult, { found: unknown }>["found"]) {
+  switch (found.kind) {
+    case "approved":
+      return `已核可入庫：${name}（版本 ${found.version}）${
+        found.current === found.version
+          ? ""
+          : found.current === null
+            ? "，但現在讀不到腳本庫的目前版本"
+            : `，目前版本已是 ${found.current}`
+      }。`;
+    case "not-approved":
+      return outcomeText(name, found.outcome);
+    case "unknown":
+      return `沒有核可：本機端沒有收到這次決定，${name} 沒有變動。請重新閱讀後再決定。`;
   }
 }
 
@@ -39,17 +61,7 @@ const resultText = (r: ScriptsResult) =>
   "outcome" in r
     ? outcomeText(r.name, r.outcome)
     : "found" in r
-      ? r.found.kind === "approved"
-        ? `已核可入庫：${r.name}（版本 ${r.found.version}）${
-            r.found.current === r.found.version
-              ? ""
-              : r.found.current === null
-                ? "，但現在讀不到腳本庫的目前版本"
-                : `，目前版本已是 ${r.found.current}`
-          }。`
-        : r.found.waiting
-          ? `未核可：${r.name} 仍在待核可清單。請重新閱讀後再決定。`
-          : `未核可：${r.name} 這次送出的版本已不在待審，也不在腳本庫。`
+      ? foundText(r.name, r.found)
       : r.nack === "busy"
         ? "另一個核可正在進行，請稍後再試。"
         : `沒有核可：本機端拒絕了這個請求（${r.nack}）。`;
@@ -73,11 +85,11 @@ const unsettledText = (u: ScriptsUnsettled) =>
 export default function ScriptsPage(props: {
   scripts: ScriptsState;
   phone: boolean;
-  ask: ScriptsAsk;
+  decide: ScriptsDecide;
   dispatch: (e: ScriptsEvent) => void;
   onBack: () => void;
 }) {
-  const { scripts, phone, ask, dispatch } = props;
+  const { scripts, phone, decide, dispatch } = props;
   const id = useId();
   const [typed, setTyped] = useState("");
   const [wrong, setWrong] = useState(false);
@@ -98,12 +110,7 @@ export default function ScriptsPage(props: {
       document.getElementById(`${id}-typed`)?.focus();
       return;
     }
-    ask("decide", "script.decide", {
-      decision: "approve",
-      name: selected,
-      digest: review.digest,
-      typed,
-    });
+    decide({ decision: "approve", name: selected, digest: review.digest, typed });
     setTyped("");
   };
   return (
@@ -233,9 +240,7 @@ export default function ScriptsPage(props: {
                     className="mcp-btn pill"
                     type="button"
                     disabled={busy}
-                    onClick={() =>
-                      ask("decide", "script.decide", { decision: "decline", name: selected })
-                    }
+                    onClick={() => decide({ decision: "decline", name: selected })}
                   >
                     不核可
                   </button>

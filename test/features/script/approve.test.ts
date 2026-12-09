@@ -724,7 +724,12 @@ describe("tars script approve", () => {
 });
 
 describe("approve from the page", () => {
-  const WEB = { kind: "web", conn: "11111111-1111-4111-8111-111111111111", ua: "Firefox" } as const;
+  const WEB = {
+    kind: "web",
+    conn: "11111111-1111-4111-8111-111111111111",
+    action: "3b241101-e2bb-4255-8caf-4136c566a962",
+    ua: "Firefox",
+  } as const;
   const opened = async (ctx: ApproveContext) => {
     const o = await openReview("probe", ctx);
     if (o.kind !== "review") throw new Error(`not a review: ${o.kind}`);

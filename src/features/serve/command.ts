@@ -244,6 +244,7 @@ export async function serve(ctx: ServeContext): Promise<number> {
       now,
       log,
     });
+    await scripts.recover();
     // Read with the keys the link uses; the page shows it on the status bar.
     let certExpiresAt: number | undefined;
     dispatch = new Dispatch({

@@ -1,6 +1,8 @@
 export const ID = "01a1fd71-be41-71e7-809a-4bb1e568ad68";
 export const CONN = "3f2b8c1e-9a4d-4e2f-8b6a-1c2d3e4f5a6b";
 export const HASH = "a".repeat(64);
+/** What crypto.randomUUID() gives: a page names each script decision with one. */
+export const ACTION = "3b241101-e2bb-4255-8caf-4136c566a962";
 export const REF = "0123abcd/89abcdef";
 
 export const wikiEntry = {
@@ -138,10 +140,11 @@ export const CLIENT: Record<string, object> = {
   "script.decide": msg("script.decide", {
     decision: "approve",
     name: "bark-push",
+    action: ACTION,
     digest: HASH,
     typed: "bark-push",
   }),
-  "script.state": msg("script.state", { name: "bark-push", version: "0123456789abcdef" }),
+  "script.state": msg("script.state", { name: "bark-push", action: ACTION }),
 };
 
 export const question = {
@@ -353,7 +356,7 @@ export const SERVER: Record<string, object> = {
     "script.state.result",
     {
       name: "bark-push",
-      state: { kind: "idle", current: "0123456789abcdef", pending: null, installed: true },
+      state: { kind: "approved", version: "0123456789abcdef", current: "fedcba9876543210" },
     },
     { re: ID },
   ),

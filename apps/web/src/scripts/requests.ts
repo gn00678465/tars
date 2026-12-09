@@ -1,4 +1,4 @@
-import type { ClientKind } from "@tars/protocol";
+import type { ClientKind, ClientMessage } from "@tars/protocol";
 import { useEffect } from "react";
 import { useForgetAfter } from "../forget-after.ts";
 import type { ScriptsAsked, ScriptsEvent, ScriptsState } from "./state.ts";
@@ -12,7 +12,11 @@ interface Sender {
   send(kind: ClientKind, p?: unknown): string | undefined;
 }
 
-export type ScriptsAsk = (what: ScriptsAsked, kind: ClientKind, p?: unknown) => void;
+type Decide = Extract<ClientMessage, { kind: "script.decide" }>["p"];
+type DistributiveOmit<T, K extends PropertyKey> = T extends unknown ? Omit<T, K> : never;
+
+/** Sends the owner's decision, named by a new action the page asks about if the answer is lost. */
+export type ScriptsDecide = (p: DistributiveOmit<Decide, "action">) => void;
 
 /**
  * What the page for 入庫核可 asks the local end, and when. `live`: the local end said hello on
@@ -23,8 +27,8 @@ export function useScriptsRequests(
   scripts: ScriptsState,
   dispatch: (e: ScriptsEvent) => void,
   live: boolean,
-): ScriptsAsk {
-  const ask: ScriptsAsk = (what, kind, p = {}) => {
+): ScriptsDecide {
+  const ask = (what: Exclude<ScriptsAsked, "decide">, kind: ClientKind, p: unknown = {}) => {
     const id = socket.send(kind, p);
     if (id !== undefined) dispatch({ type: "asked", id, what });
   };
@@ -50,15 +54,12 @@ export function useScriptsRequests(
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [live, open, selected, missing, decided, socket]);
 
-  // A decision whose answer was lost: ask what the local end holds of the script instead.
+  // A decision whose answer was lost: ask what became of it instead.
   const asking = Object.values(scripts.pending).some((w) => w === "decide" || w === "state");
   useEffect(() => {
     if (!live || unsettled === undefined || asking) return;
     const check = () =>
-      ask("state", "script.state", {
-        name: unsettled.name,
-        version: unsettled.version,
-      });
+      ask("state", "script.state", { name: unsettled.name, action: unsettled.action });
     if (unsettled.later === undefined) return check();
     const t = setTimeout(check, SCRIPTS_RECHECK_MS);
     return () => clearTimeout(t);
@@ -66,5 +67,9 @@ export function useScriptsRequests(
   }, [live, unsettled, asking, socket]);
 
   useForgetAfter(scripts.pending, SCRIPTS_ANSWER_MS, (id) => dispatch({ type: "forget", id }));
-  return ask;
+  return (p) => {
+    const action = crypto.randomUUID();
+    const id = socket.send("script.decide", { ...p, action });
+    if (id !== undefined) dispatch({ type: "asked", id, what: "decide", action });
+  };
 }
