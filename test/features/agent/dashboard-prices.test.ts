@@ -1,6 +1,8 @@
 // dashboard_show reads each stock's closes from an earlier data tool's whole result: the model
 // names the call and the stock, and never copies the numbers.
 import { afterEach, describe, expect, test } from "bun:test";
+import { mkdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import {
   bigDashboard,
   bigDashboardRefs,
@@ -266,6 +268,32 @@ describe("dashboard_show on the engine: a script's output, referenced, drawn who
     expect(forked?.status).toBe("done");
     const again = JSON.parse(store.readToolText(h.db, forked?.callId ?? "", "drawn") ?? "{}");
     expect(again).toEqual(drawn);
+  });
+
+  test("file_read pages a one-line file for the model; the dashboard reads the whole file", async () => {
+    const h = await piHarness();
+    harnesses.push(h);
+    mkdirSync(h.paths.outRoot, { recursive: true });
+    const file = join(h.paths.outRoot, "prices.json");
+    writeFileSync(file, priceText);
+    const plain = { ...BIG, news: 0 };
+    h.fake.reply(
+      toolUse("tu-file", "file_read", { path: file }),
+      toolUse("tu-dash", "dashboard_show", bigDashboardRefs(plain, "tu-file")),
+      text("畫好了"),
+    );
+    const { convId } = ended(await h.turn("用 prices.json 畫儀表板"));
+    const [read, dash] = toolResults(h.db, convId);
+    expect(read?.status).toBe("done");
+    expect(read?.truncated).toBe(true);
+    expect(read?.text).toContain("第 1 行太長，只有前段");
+    expect(dash?.status).toBe("done");
+    const drawn = JSON.parse(store.readToolText(h.db, dash?.callId ?? "", "drawn") ?? "{}") as {
+      stocks: { symbol: string; closes: number[] }[];
+    };
+    expect(drawn.stocks.map((s) => [s.symbol, s.closes])).toEqual(
+      bigDashboard(plain).stocks.map((s) => [s.symbol, s.closes]),
+    );
   });
 
   test("deleting the conversation's content takes the whole texts too, and counts their bytes", async () => {
