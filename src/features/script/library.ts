@@ -395,13 +395,17 @@ export async function installVersion(
 export const makeCurrent = (layout: ScriptsLayout, name: string, version: VersionId) =>
   ensureSymlink(join("versions", version), join(layout.library, name, "current"));
 
-/** `version` when versions/<version>/ of `name` holds the two files its approval.json names. */
+/**
+ * `version` when versions/<version>/ of `name` is a directory, not a link that could lead out of
+ * the library, holding the two files its approval.json names.
+ */
 export async function installedVersion(
   layout: ScriptsLayout,
   name: string,
   version: string,
 ): Promise<VersionId | undefined> {
   const dir = join(layout.library, name, "versions", version);
+  if (!(await lstat(dir).catch(() => undefined))?.isDirectory()) return undefined;
   const source = await readFile(join(dir, "script.py"), "utf8").catch(() => undefined);
   if (source === undefined) return undefined;
   const approved = await checkApproval(dir, source);

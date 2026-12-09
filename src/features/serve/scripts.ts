@@ -80,6 +80,12 @@ export class ScriptGate {
    * disk would show the version had gone live.
    */
   private readonly unwritten = new Map<string, Settled>();
+  /**
+   * Settling a record and an approval (from flushing `unwritten` to moving `current`) run one at a
+   * time. A settle judges a record by what it reads and by `current`; read before the other wrote
+   * or moved them, it would overwrite a result.
+   */
+  private queue: Promise<unknown> = Promise.resolve();
 
   constructor(
     private readonly d: {
@@ -128,9 +134,8 @@ export class ScriptGate {
     // An action another script's decision used is not one this page sent about `name`.
     if (found === undefined || found.name !== name) return { kind: "unknown" };
     const record =
-      found.kind === "running" || found.kind === "committed"
-        ? await this.settle(action, found)
-        : found;
+      found.kind === "running" || found.kind === "committed" ? await this.settle(action) : found;
+    if (record === undefined) return { kind: "unknown" };
     if (record.kind === "not-approved") return { kind: "not-approved", outcome: record.outcome };
     const base = await libraryBase(scriptsLayout(this.d.scriptsDir), name);
     return {
@@ -148,21 +153,33 @@ export class ScriptGate {
   async recover(): Promise<void> {
     for (const file of await readdir(this.decisions).catch(() => [])) {
       const id = file.replace(/\.json$/, "");
-      if (!SCRIPT_ACTION.test(id)) continue;
-      const found = await this.read(id);
-      if (found?.kind === "running" || found?.kind === "committed") await this.settle(id, found);
+      if (SCRIPT_ACTION.test(id)) await this.settle(id);
     }
   }
 
+  private exclusive<T>(step: () => Promise<T>): Promise<T> {
+    const done = this.queue.then(step);
+    this.queue = done.catch(() => undefined);
+    return done;
+  }
+
+  private settle(action: string): Promise<Settled | undefined> {
+    return this.exclusive(() => this.finish(action));
+  }
+
   /**
-   * A record no process is deciding. One in `unwritten` went live under this process. running
-   * never reached its commit: interrupted. committed is approved only once `current` is its
-   * version. When tars serve stopped before `current` moved (current is still what it replaced),
-   * `current` moves now to the version installVersion already put in the library, whether or not
-   * the submission still waits. A version that is not whole there, or a `current` something else
-   * moved, leaves no proof it went live: interrupted.
+   * A record no process is deciding, read again inside `exclusive`: one already settled keeps its
+   * result. One in `unwritten` went live under this process. running never reached its commit:
+   * interrupted. committed is approved only once `current` is its version. When tars serve stopped
+   * before `current` moved (current is still what it replaced), `current` moves now to the version
+   * installVersion already put in the library, whether or not the submission still waits. A version
+   * that is not whole there, or a `current` something else moved, leaves no proof it went live:
+   * interrupted.
    */
-  private async settle(action: string, found: Unsettled): Promise<Settled> {
+  private async finish(action: string): Promise<Settled | undefined> {
+    const found = await this.read(action);
+    if (found === undefined || found.kind === "approved" || found.kind === "not-approved")
+      return found;
     const { name } = found;
     const record: Settled =
       this.unwritten.get(action) ??
@@ -319,28 +336,27 @@ export class ScriptGate {
     if (shown === undefined || shown.name !== p.name || this.d.now() - shown.at > REVIEW_TTL_MS)
       return { kind: "expired" };
     if (shown.digest !== p.digest) return { kind: "changed" };
-    for (const [action, record] of this.unwritten) {
-      await this.write(action, record);
-      this.unwritten.delete(action);
-    }
     try {
-      const out = await approveShown(
-        p.name,
-        {
-          digest: p.digest,
-          typed: p.typed,
-          via: {
-            kind: "web",
-            conn: reg.conn,
-            action: p.action,
-            ...(reg.country === undefined ? {} : { country: reg.country }),
-            ...(reg.ua === undefined ? {} : { ua: reg.ua }),
+      const out = await this.exclusive(async () => {
+        for (const action of this.unwritten.keys()) await this.finish(action);
+        return approveShown(
+          p.name,
+          {
+            digest: p.digest,
+            typed: p.typed,
+            via: {
+              kind: "web",
+              conn: reg.conn,
+              action: p.action,
+              ...(reg.country === undefined ? {} : { country: reg.country }),
+              ...(reg.ua === undefined ? {} : { ua: reg.ua }),
+            },
           },
-        },
-        this.d.gate(),
-        (version, replaced) =>
-          this.write(p.action, { kind: "committed", name: p.name, version, replaced }),
-      );
+          this.d.gate(),
+          (version, replaced) =>
+            this.write(p.action, { kind: "committed", name: p.name, version, replaced }),
+        );
+      });
       switch (out.kind) {
         case "approved":
           return {
