@@ -404,6 +404,11 @@ export const wireStatus = z.strictObject({
   access: z.literal(true).optional(),
   /** The local end takes voice.transcribe: ready, or why not. Absent from an older local end. */
   voice: wireVoiceStatus.optional(),
+  /**
+   * Submissions with gate 2's report attached, waiting for the owner's 入庫核可. Present when the
+   * local end takes script.*: the page offers the page for them only then.
+   */
+  scriptsAwaiting: z.number().int().nonnegative().optional(),
 });
 
 /** A turn's times in conv.snapshot, by the local end's clock (epoch ms). */

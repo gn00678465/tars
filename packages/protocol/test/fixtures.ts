@@ -133,6 +133,14 @@ export const CLIENT: Record<string, object> = {
   }),
   "pending.check": msg("pending.check", { ids: [ID] }),
   "voice.transcribe": msg("voice.transcribe", { audio: "AAAA", format: "webm", durationMs: 1200 }),
+  "script.pending": msg("script.pending", {}),
+  "script.review": msg("script.review", { name: "bark-push" }),
+  "script.decide": msg("script.decide", {
+    decision: "approve",
+    name: "bark-push",
+    digest: HASH,
+    typed: "bark-push",
+  }),
 };
 
 export const question = {
@@ -312,6 +320,34 @@ export const SERVER: Record<string, object> = {
     { state: "ok", text: "午餐 120", costUsd: 0.001 },
     { re: ID },
   ),
+  "script.pending.result": msg(
+    "script.pending.result",
+    {
+      scripts: [
+        {
+          name: "bark-push",
+          summary: "推播",
+          version: "0123456789abcdef",
+          state: "awaiting-approve",
+        },
+      ],
+      broken: 0,
+    },
+    { re: ID },
+  ),
+  "script.review.result": msg(
+    "script.review.result",
+    {
+      name: "bark-push",
+      review: { kind: "ready", version: "0123456789abcdef", digest: HASH, text: "== gate 1 ==\n" },
+    },
+    { re: ID },
+  ),
+  "script.decide.result": msg(
+    "script.decide.result",
+    { name: "bark-push", outcome: { kind: "changed" } },
+    { re: ID },
+  ),
 };
 
 /** A required key of each kind's p, when it has one. */
@@ -352,6 +388,11 @@ export const REQUIRED_P: Record<string, string> = {
   "question.resolved": "state",
   "conv.access": "allows",
   "voice.result": "state",
+  "script.review": "name",
+  "script.decide": "name",
+  "script.pending.result": "scripts",
+  "script.review.result": "review",
+  "script.decide.result": "outcome",
 };
 
 export const TO_LOCAL: Record<string, object> = {
