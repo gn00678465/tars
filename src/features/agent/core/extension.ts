@@ -30,6 +30,7 @@ import type { ToolOutcome } from "../tools.ts";
 import type { Refusal, SystemBlock, ToolCallEndState } from "../types.ts";
 import { uiShow } from "../ui-form.ts";
 import { chartShow } from "../chart.ts";
+import { dashboardShow } from "../dashboard.ts";
 import { withContextBreakpoint } from "./cache-point.ts";
 import {
   approvalGate,
@@ -283,6 +284,21 @@ export function createTarsExtension(host: ExtensionHost, opts: ExtensionOptions)
         const place = await placeOf(api, ctx);
         if (t === undefined || place === undefined) return result(TEXT.noTurn, "failed");
         const o = chartShow(args, t.frontend.via);
+        settle(place.key, o);
+        return fromOutcome(o);
+      },
+    }),
+    defineTool({
+      ...spec("dashboard_show"),
+      executionMode: "sequential",
+      execute: async (args, api, ctx) => {
+        const t = liveOf(api);
+        const place = await placeOf(api, ctx);
+        if (t === undefined || place === undefined) return result(TEXT.noTurn, "failed");
+        const texts = store
+          .readItems(db, t.convId)
+          .flatMap((i) => (i.kind === "tool_result" ? [i.body.text] : []));
+        const o = dashboardShow(args, t.frontend.via, texts);
         settle(place.key, o);
         return fromOutcome(o);
       },

@@ -476,3 +476,32 @@ describe("chart_show in the rules", () => {
     expect(spec?.description).toEndWith("只在遠端網頁能用，這次能不能用看最後一個 <tars-status>。");
   });
 });
+
+describe("dashboard_show in the rules", () => {
+  const lines = PREAMBLE.split("\n");
+
+  test("when to use it, where the playbook is, and only what the tools returned", () => {
+    const rule = lines.find((l) => l.startsWith("- 擁有者要股票儀表板")) ?? "";
+    for (const part of [
+      "file_read 讀 tars-mode/playbooks/stock-dashboard.md",
+      "用 MCP 搜尋或讀網頁腳本找新聞，再用 dashboard_show 畫",
+      "只能用這個對話工具結果裡出現過的，原樣填入，不估算、不補值、不編造",
+      "取不到的就不放，並在回覆說明",
+      "終端呼叫 dashboard_show 會回文字表格，照它回覆",
+    ])
+      expect(rule).toContain(part);
+    const search =
+      lines.find((l) => l.startsWith("網路搜尋與讀網頁的工具由 MCP server 提供")) ?? "";
+    expect(search).toContain("dashboard_show 的新聞網址照搜尋結果原樣填");
+  });
+
+  test("the spec asks for data, not a chart spec, and links the tools returned", () => {
+    const spec = MODEL_TOOL_SPECS.find((t) => t.name === "dashboard_show");
+    expect(spec?.description).toContain("只給資料，不給圖表規格");
+    expect(spec?.description).toContain("只能用這個對話工具結果裡原樣出現過的 https 網址");
+    const route = readFileSync(join(REPO_SKILLS, "tars-mode/SKILL.md"), "utf8");
+    expect(route).toContain(
+      "| 股票儀表板、看板、一次看持有與關注股票的價格與新聞 | `playbooks/stock-dashboard.md` |",
+    );
+  });
+});

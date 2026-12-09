@@ -10,6 +10,23 @@ import {
   CHART_VALUE_ABS,
   CHART_VALUE_MIN,
 } from "@tars/protocol";
+import {
+  DASHBOARD_EVENT_CHARS,
+  DASHBOARD_EVENT_KINDS,
+  DASHBOARD_EVENTS,
+  DASHBOARD_KINDS,
+  DASHBOARD_MARKETS,
+  DASHBOARD_NAME_CHARS,
+  DASHBOARD_NEWS,
+  DASHBOARD_NEWS_TITLE_CHARS,
+  DASHBOARD_NOTE_CHARS,
+  DASHBOARD_POINTS,
+  DASHBOARD_RELATIONS,
+  DASHBOARD_SOURCE_CHARS,
+  DASHBOARD_STOCKS,
+  DASHBOARD_SYMBOL_CHARS,
+  DASHBOARD_TITLE_CHARS,
+} from "@tars/protocol/dashboard";
 import { mkdir } from "node:fs/promises";
 import { relative, resolve, sep } from "node:path";
 import {
@@ -309,6 +326,115 @@ export const TOOL_SPECS: readonly ToolSpec[] = [
         unit: { type: "string", maxLength: CHART_UNIT_CHARS },
       },
       required: ["title", "type", "labels", "series"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "dashboard_show",
+    description:
+      "在遠端網頁的對話裡畫一份股票儀表板：頂端摘要、每檔一張卡片（價格、單日與近 1 月漲跌、走勢圖、新聞、事件），擁有者可在網頁上篩選、排序、展開詳情。只給資料，不給圖表規格：價格、漲跌與走勢由網頁從 dates 與 closes 算出，closes 填工具結果裡依日期由舊到新的收盤價，原樣填入，不估算、不補值。新聞的 url 只能用這個對話工具結果裡原樣出現過的 https 網址。終端不能畫，會回同樣資料的文字表格，照它回覆。",
+    inputSchema: {
+      type: "object",
+      properties: {
+        title: { type: "string", maxLength: DASHBOARD_TITLE_CHARS },
+        stocks: {
+          type: "array",
+          minItems: 1,
+          maxItems: DASHBOARD_STOCKS,
+          items: {
+            type: "object",
+            properties: {
+              symbol: {
+                type: "string",
+                maxLength: DASHBOARD_SYMBOL_CHARS,
+                description: "例如 2330、AAPL",
+              },
+              name: { type: "string", maxLength: DASHBOARD_NAME_CHARS },
+              market: { type: "string", enum: DASHBOARD_MARKETS },
+              kind: { type: "string", enum: DASHBOARD_KINDS },
+              relation: {
+                type: "string",
+                enum: DASHBOARD_RELATIONS,
+                description: "held：帳本裡持有；watched：關注",
+              },
+              dates: {
+                type: "array",
+                minItems: 1,
+                maxItems: DASHBOARD_POINTS,
+                items: { type: "string", description: "YYYY-MM-DD" },
+                description: "交易日，由舊到新；近 1 月漲跌要涵蓋一個月前的那天",
+              },
+              closes: {
+                type: "array",
+                minItems: 1,
+                maxItems: DASHBOARD_POINTS,
+                items: { type: "number" },
+                description: "和 dates 一一對應的收盤價",
+              },
+              range52w: {
+                type: "object",
+                properties: { low: { type: "number" }, high: { type: "number" } },
+                required: ["low", "high"],
+                additionalProperties: false,
+                description: "工具結果有 52 週高低時才填",
+              },
+              holding: {
+                type: "object",
+                properties: {
+                  shares: { type: "number" },
+                  avgCost: { type: "number" },
+                  note: { type: "string", maxLength: DASHBOARD_NOTE_CHARS },
+                },
+                required: ["shares"],
+                additionalProperties: false,
+                description: "帳本裡的持股數與平均成本",
+              },
+              news: {
+                type: "array",
+                maxItems: DASHBOARD_NEWS,
+                items: {
+                  type: "object",
+                  properties: {
+                    title: { type: "string", maxLength: DASHBOARD_NEWS_TITLE_CHARS },
+                    url: { type: "string" },
+                    source: { type: "string", maxLength: DASHBOARD_SOURCE_CHARS },
+                    date: { type: "string", description: "YYYY-MM-DD" },
+                  },
+                  required: ["title", "url", "source", "date"],
+                  additionalProperties: false,
+                },
+              },
+              events: {
+                type: "array",
+                maxItems: DASHBOARD_EVENTS,
+                items: {
+                  type: "object",
+                  properties: {
+                    kind: { type: "string", enum: DASHBOARD_EVENT_KINDS },
+                    date: { type: "string", description: "YYYY-MM-DD" },
+                    label: { type: "string", maxLength: DASHBOARD_EVENT_CHARS },
+                  },
+                  required: ["kind", "date", "label"],
+                  additionalProperties: false,
+                },
+              },
+            },
+            required: [
+              "symbol",
+              "name",
+              "market",
+              "kind",
+              "relation",
+              "dates",
+              "closes",
+              "news",
+              "events",
+            ],
+            additionalProperties: false,
+          },
+        },
+      },
+      required: ["title", "stocks"],
       additionalProperties: false,
     },
   },

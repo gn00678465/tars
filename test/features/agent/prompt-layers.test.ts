@@ -265,13 +265,19 @@ describe("T45 and T46 the time and the status a message carries", () => {
       [
         "入口：終端",
         "不可用：ui_show、ask_owner、chart_show（只在遠端網頁能用）",
+        "dashboard_show：回文字表格，不畫圖",
         "核准模式：Manual",
       ],
-      ["入口：遠端網頁", "可用：ui_show、ask_owner、chart_show", "核准模式：Manual"],
-      ["入口：遠端網頁", "可用：ui_show、ask_owner、chart_show", "核准模式：Auto"],
+      [
+        "入口：遠端網頁",
+        "可用：ui_show、ask_owner、chart_show、dashboard_show",
+        "核准模式：Manual",
+      ],
+      ["入口：遠端網頁", "可用：ui_show、ask_owner、chart_show、dashboard_show", "核准模式：Auto"],
       [
         "入口：終端",
         "不可用：ui_show、ask_owner、chart_show（只在遠端網頁能用）",
+        "dashboard_show：回文字表格，不畫圖",
         "核准模式：Manual",
       ],
     ]);

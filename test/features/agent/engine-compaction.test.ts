@@ -18,12 +18,12 @@ import {
   type HarnessOptions,
 } from "./engine-fixture.ts";
 
-// A 22,750-token window: the system prompt and tools are about 6,700 estimated tokens, the
+// A 28,750-token window: the system prompt and tools are about 8,400 estimated tokens, the
 // context's first entry carries them again, and a seeded turn is about 1,500, so a few turns stay
-// under the compact line (18,655) and the stop line (19,338). overLine() lowers the line under
+// under the compact line (23,575) and the stop line (24,438). overLine() lowers the line under
 // what two seeded turns hold.
 const BASE = {
-  max_input_tokens: 22750,
+  max_input_tokens: 28750,
   context_warn_ratio: 0.8,
   context_compact_ratio: 0.82,
   context_stop_ratio: 0.85,
@@ -267,7 +267,7 @@ describe("automatic compaction", () => {
   test("when that compaction fails over the stop line, the message is stopped unsent", async () => {
     const h = await setup();
     const convId = await seed(h, 2);
-    // A stop line of about 14,800 tokens: the summary request, without the system, fits; the turn, with
+    // A stop line of about 18,700 tokens: the summary request, without the system, fits; the turn, with
     // a SOUL.md of about 6,000 tokens, does not.
     writeFileSync(h.paths.soul, `# Soul\n${"s".repeat(10000)}\n`);
     overLine(h, { context_stop_ratio: 0.65 });
@@ -364,7 +364,7 @@ describe("after a compaction", () => {
 
   test("every way a turn ends keeps the next request valid", async () => {
     // Room for all seven endings under the compact line, so none starts a compaction of its own.
-    const h = await setup({ max_input_tokens: 25750 });
+    const h = await setup({ max_input_tokens: 31750 });
     const convId = await seed(h, 2);
     h.fake.reply(summaryReply());
     await compact(h, convId);

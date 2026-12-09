@@ -15,6 +15,7 @@ import {
   type WireItem,
   type WireStatus,
 } from "@tars/protocol";
+import { readDashboard } from "@tars/protocol/dashboard";
 import { utcDay } from "../../../src/features/agent/catalog.ts";
 import type { ProviderConfig } from "../../../src/features/agent/config.ts";
 import { VOICE_RESERVE_USD_PER_MINUTE } from "../../../src/features/serve/voice.ts";
@@ -33,6 +34,7 @@ import type { Verdict } from "../../../src/features/serve/access.ts";
 import { tarsCall, text, toolUse } from "../../fakes/anthropic.ts";
 import sample from "../../../apps/web/src/components/ledger-form.sample.json";
 import chartSample from "../../../apps/web/src/components/institutional-chart.sample.json";
+import dashboardSample from "../../../apps/web/src/components/stock-dashboard.sample.json";
 import { seedTurn } from "../agent/db-fixture.ts";
 import { tempHome, testDeps } from "../../helpers.ts";
 import {
@@ -1885,6 +1887,37 @@ describe("chart_show: the page draws the chart from the stored call", () => {
   });
 });
 
+describe("dashboard_show: the page draws the dashboard from the stored call", () => {
+  test("news links a tool result held pass, and a page opening the conversation later gets the call again", async () => {
+    const s = await setup();
+    await s.ready(CONN_A);
+    const links = dashboardSample.stocks.flatMap((st) => st.news.map((n) => n.url));
+    writeFileSync(join(s.h.paths.skills, "news.txt"), `${links.join("\n")}\n`);
+    s.h.fake.reply(
+      toolUse("tu0", "file_read", { path: "news.txt" }),
+      toolUse("tu1", "dashboard_show", dashboardSample),
+      text("畫好了"),
+    );
+    await s.msg(CONN_A, "turn.submit", { requestId: "r-1", text: "幫我做一份股票儀表板" });
+    await until(() => ended(s, CONN_A));
+    await s.d.running;
+    const conv = store.findTurnByRequest(s.db, "r-1")!.convId;
+
+    await s.ready(CONN_B);
+    const open = await s.msg(CONN_B, "conv.open", {}, { conv });
+    const items = (reply(s, CONN_B, open)!.p as { items: WireItem[] }).items;
+    const call = items.find((i) => i.kind === "tool_call" && i.name === "dashboard_show");
+    if (call?.kind !== "tool_call") throw new Error("no dashboard_show call in the snapshot");
+    expect(call.truncated).toBe(false);
+    expect(readDashboard(JSON.parse(call.input), { kind: "accepted" }).ok).toBe(true);
+    expect(items.find((i) => i.kind === "tool_result" && i.callId === call.callId)).toMatchObject({
+      status: "done",
+      text: "已在網頁顯示儀表板「我的股票儀表板」，共 11 檔。",
+    });
+    allValid(s);
+  });
+});
+
 describe("ui.submit: a form shown by ui_show, sent from a page", () => {
   const values = {
     date: "2026-11-23",
@@ -2232,6 +2265,7 @@ describe("/beancount-ledger from the web page: the fava-ledger version, no shell
       expect(tools).toEqual([
         "ask_owner",
         "chart_show",
+        "dashboard_show",
         "file_read",
         "mcp_call",
         "mcp_describe",
