@@ -48,7 +48,7 @@ export interface TrialRecord extends SandboxResult {
   readonly args: readonly string[];
   /** Records written before the read-only trial existed lack it; they all wrote to .evidence. */
   readonly outReadOnly: boolean;
-  /** The read-only directory under workspace/out; read-only records made before it was kept lack it. */
+  /** The read-only directory relative to the workspace; read-only records made before it was kept lack it. */
   readonly outPath?: string;
 }
 

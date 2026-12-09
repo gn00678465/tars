@@ -279,12 +279,15 @@ TARS_OUT, which is <data>/workspace/.evidence/<name> (printed first, on stderr);
 abandon remove it. With --read-only-out, TARS_OUT is that directory instead, and the script
 can read it but write nowhere: use it for a subcommand tars chat runs without asking, against
 the data the script made before. As tars chat reads --out, the directory is relative to
-<data>/workspace and must be an existing subdirectory of <data>/workspace/out.
+<data>/workspace and must be an existing subdirectory of <data>/workspace/out, or this
+script's own .evidence/<name>, where an earlier trial without it wrote.
 Exit codes: as tars script run.
 
 Examples:
   tars script trial bark-push -- --title ""
   tars script trial download -- not-a-url
+  tars script trial finmind-market -- --set price --id 2330
+  tars script trial finmind-market --read-only-out .evidence/finmind-market -- query --dataset price --id 2330
   tars script trial finmind-market --read-only-out out/market -- query --dataset price --id 2330`,
     )
     .action(async (name: string, args: string[], opts: RunOptions & { readOnlyOut?: string }) => {
@@ -296,7 +299,7 @@ Examples:
               outDir: await prepareOutDir(evidenceDir(rules.data, name), rules),
               outReadOnly: false,
             }
-          : await prepareReadOnlyOut(opts.readOnlyOut, rules);
+          : await prepareReadOnlyOut(opts.readOnlyOut, rules, name);
       ctx.io.err(out.outReadOnly ? `read-only out: ${out.outDir}` : `evidence: ${out.outDir}`);
       const { runTrial } = await import("./execute.ts");
       const outcome = await runTrial(

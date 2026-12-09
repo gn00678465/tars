@@ -228,7 +228,7 @@ export interface RunSummary {
   readonly exit: number;
 }
 
-/** outPath is the read-only directory under workspace/out, when the trial recorded it. */
+/** outPath is the read-only directory relative to the workspace, when the trial recorded it. */
 export interface TrialSummary extends RunSummary {
   readonly outReadOnly: boolean;
   readonly outPath?: string;

@@ -105,6 +105,11 @@ export function renderDossier(dossier: Dossier, now: Date, hosts?: Hosts): strin
     "",
     "== trials (gate 2) ==",
     ...(evidence.trials.length === 0 ? ["!! no trial ran this script.py"] : []),
+    ...(writesOut(meta) && !evidence.trials.some((t) => t.outReadOnly)
+      ? [
+          "!! no read-only trial: this script writes --out, and tars chat runs a listed subcommand with --out mounted read-only; a writable trial cannot show what fails only then",
+        ]
+      : []),
     ...(evidence.ignoredTrials === 0
       ? []
       : [
@@ -273,11 +278,15 @@ function trialLines(trial: TrialRecord, index: number): string[] {
   ];
 }
 
+/** A script that may write --out: local-write, or a call that names --out. */
+const writesOut = (meta: Submission["meta"]) =>
+  meta.effects === "local-write" || /--out(?![\w-])/.test(meta.args);
+
 function outLine(trial: TrialRecord): string {
   if (!trial.outReadOnly) return "  out: writable evidence directory";
   return trial.outPath === undefined
     ? "  out: read-only, directory not recorded"
-    : `  out: read-only workspace/out/${inline(trial.outPath)}, as tars chat mounts it for a listed subcommand`;
+    : `  out: read-only workspace/${inline(trial.outPath)}, mounted as tars chat mounts a listed subcommand's --out`;
 }
 
 function reviewLines(review: Review): string[] {
