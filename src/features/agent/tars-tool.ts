@@ -145,7 +145,7 @@ export const SUBCOMMANDS: readonly Subcommand[] = [
   },
   {
     head: "script run",
-    usage: "script run <名稱> [--timeout <秒>] [--out out/<子目錄>] [-- <參數>…]",
+    usage: `script run <名稱> [--timeout <秒，1 到 ${RUN_MAX_S}，預設 ${RUN_DEFAULT_S}>] [--out out/<子目錄>] [-- <參數>…]`,
     classify: (rest, ctx) => run(rest, ctx),
   },
   {

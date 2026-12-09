@@ -19,7 +19,10 @@ const EXPECTED: [string, string][] = [
   ["script search", "script search <字>… [--json]"],
   ["script list", "script list [--json]"],
   ["script show", "script show <名稱> [--json]"],
-  ["script run", "script run <名稱> [--timeout <秒>] [--out out/<子目錄>] [-- <參數>…]"],
+  [
+    "script run",
+    "script run <名稱> [--timeout <秒，1 到 300，預設 120>] [--out out/<子目錄>] [-- <參數>…]",
+  ],
   ["secret list", "secret list [--json]"],
   ["cost", "cost [--json]"],
   ["models list", "models list [--json]"],
