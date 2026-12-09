@@ -95,10 +95,11 @@ export async function openRoot(path: string): Promise<Dir | undefined> {
     const info = await handle.stat({ bigint: true });
     if (!info.isDirectory()) throw new TarsError(`${path} 不是目錄，沒有匯出`);
     // O_NOFOLLOW_ANY needs a path with no symlink in it, /tmp and /var on macOS included.
-    const real = await realpath(path);
-    if (fileId(await stat(real, { bigint: true })) !== fileId(info))
-      throw new TarsError(`${path} 在開啟時被換掉，沒有匯出`);
-    return { handle, shown: path, at: p.at(handle, real), id: fileId(info) };
+    const at = p.at(handle, await realpath(path));
+    // Where /proc is missing every openIn below would find nothing, and the export would be empty.
+    if ((await stat(at, { bigint: true }).then(fileId, () => undefined)) !== fileId(info))
+      throw new TarsError(`${at} 開不到 ${path}，沒有匯出`);
+    return { handle, shown: path, at, id: fileId(info) };
   } catch (err) {
     await handle.close();
     throw err;
