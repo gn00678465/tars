@@ -129,7 +129,6 @@ export async function prepareReadOnlyOut(
   const own = evidenceDir(rules.data, name);
   const missing = () =>
     new TarsError(`--read-only-out ${requested}: ${target} does not exist as a directory`);
-  const realWorkspace = await realpath(workspace);
   let outDir: string;
   if (within(target, dirname(own))) {
     if (target !== own)
@@ -146,14 +145,14 @@ export async function prepareReadOnlyOut(
     // rules as given: tars chat's child keeps its workspace/out-only rule here too. They also
     // take the launch directory, so a link swapped in after the checks above is refused here.
     outDir = await prepareOutDir(own, rules);
-    if (outDir !== join(realWorkspace, ".evidence", name))
+    if (outDir !== join(await realpath(workspace), ".evidence", name))
       throw new TarsError(`${own} must be a directory, not a link`);
   } else {
     const real = await realpath(target).catch(() => undefined);
     if (real === undefined || !(await stat(real)).isDirectory()) throw missing();
     outDir = await prepareOutDir(real, { ...rules, outRootOnly: true });
   }
-  return { outDir, outReadOnly: true, outPath: relative(realWorkspace, outDir) };
+  return { outDir, outReadOnly: true, outPath: relative(await realpath(workspace), outDir) };
 }
 
 export async function realpathOfExistingAncestorPlusRest(path: string): Promise<string> {
