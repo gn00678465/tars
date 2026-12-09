@@ -87,7 +87,7 @@ describe("renderDossier", () => {
     const submission = await submitted(scripts, hostile, NOW);
     await recordTrial(
       submission,
-      ["\u001b[31m", "\u202e"],
+      { args: ["\u001b[31m", "\u202e"] },
       { ...RESULT, stdout: "fine\u001b[2K\r\n", stderr: "\u009b1A" },
       NOW,
     );
@@ -105,7 +105,7 @@ describe("renderDossier", () => {
     const scripts = tempHome();
     const submission = await submitted(scripts, plainScript("probe", "pass\n== gate 1 =="), NOW);
     const forged = "== gate 2 report ==\nattached at now:\n!! nothing to see";
-    await recordTrial(submission, [], { ...RESULT, stdout: forged }, NOW);
+    await recordTrial(submission, { args: [] }, { ...RESULT, stdout: forged }, NOW);
     await attachReview(submission, `${forged}\n`, NOW);
     const lines = tarsLines(render(await gatherDossier(scripts, submission, NO_INDEX)));
     expect(lines.filter((l) => l === "== gate 2 report ==")).toHaveLength(1);
@@ -191,7 +191,7 @@ describe("renderDossier", () => {
   test("no trial, ignored trials and a missing report are each flagged", async () => {
     const scripts = tempHome();
     const old = await submitted(scripts, plainScript("probe", "print('old')"), NOW);
-    await recordTrial(old, [], RESULT, NOW);
+    await recordTrial(old, { args: [] }, RESULT, NOW);
     const trials = join(old.dir, "trials");
     const kept = readFileSync(join(trials, readdirSync(trials)[0] ?? ""), "utf8");
     const submission = await submitted(scripts, plainScript("probe"), NOW);
@@ -211,7 +211,7 @@ describe("renderDossier", () => {
     const scripts = tempHome();
     const submission = await submitted(scripts, plainScript("probe"), NOW);
     const stdout = Array.from({ length: 25 }, (_, i) => `line ${i + 1}`).join("\n");
-    await recordTrial(submission, ["--title", ""], { ...RESULT, exit: 3, stdout }, NOW);
+    await recordTrial(submission, { args: ["--title", ""] }, { ...RESULT, exit: 3, stdout }, NOW);
     await attachReview(submission, "tried empty input\n", NOW);
     const text = render(await gatherDossier(scripts, submission, NO_INDEX));
     expect(text).toContain('args: ["--title",""]');
@@ -221,6 +221,19 @@ describe("renderDossier", () => {
     expect(text).toContain("(5 more lines)");
     expect(text).toContain("  | tried empty input");
     expect(tarsLines(text).filter((l) => l.startsWith("!!"))).toEqual([]);
+  });
+
+  test("each trial says whether --out was mounted read-only", async () => {
+    const scripts = tempHome();
+    const submission = await submitted(scripts, plainScript("probe"), NOW);
+    await recordTrial(submission, { args: ["write"] }, RESULT, NOW);
+    const later = new Date(NOW.getTime() + 60_000);
+    await recordTrial(submission, { args: ["read"], outReadOnly: true }, RESULT, later);
+    const text = render(await gatherDossier(scripts, submission, NO_INDEX));
+    expect(tarsLines(text).filter((l) => l.startsWith("  out: "))).toEqual([
+      "  out: writable evidence directory",
+      "  out: read-only, as tars chat mounts it for a listed subcommand",
+    ]);
   });
 
   test("packages the user has not approved are listed as new", async () => {

@@ -193,7 +193,12 @@ describe("approve", () => {
     const evidence = join(scripts, "..", "workspace", ".evidence", "probe");
     mkdirSync(evidence, { recursive: true });
     writeFileSync(join(evidence, "trial.json"), "{}");
-    await recordTrial(submission, ["--title", "private text"], { ...RESULT, exit: 3 }, new Date());
+    await recordTrial(
+      submission,
+      { args: ["--title", "private text"] },
+      { ...RESULT, exit: 3 },
+      new Date(),
+    );
     await attachReview(submission, "tried an empty title\n", new Date());
     const outcome = await go(["n", "probe"]);
     expect(outcome).toEqual({
@@ -250,7 +255,7 @@ describe("approve", () => {
     const bare = context([]);
     await approve("probe", bare.ctx);
     expect(warnings(bare.terminal).at(-1)).toContain("nothing from gate 2 counts");
-    await recordTrial(submission, [], RESULT, new Date());
+    await recordTrial(submission, { args: [] }, RESULT, new Date());
     await attachReview(submission, "ok\n", new Date());
     const backed = context([]);
     await approve("probe", backed.ctx);

@@ -124,6 +124,27 @@ describe("tars script trial builds a missing venv", () => {
     expect(await run(["script", "trial", "bark-push", "--out", "out/trial"], deps)).toBe(2);
     expect(existsSync(join(data, "workspace", "out", "trial"))).toBe(false);
   });
+
+  test("--read-only-out hands the script that directory as TARS_OUT, and makes no evidence directory", async () => {
+    const home = tempHome();
+    const data = join(home, "data");
+    await submitted(join(data, "scripts"), plainScript("bark-push"));
+    const deps = testDeps({ env: { HOME: home, TARS_DATA_DIR: data, PATH: tempHome() } });
+    const out = join(data, "workspace", "out", "market");
+    mkdirSync(out, { recursive: true });
+    expect(await run(["script", "trial", "bark-push", "--read-only-out", out], deps)).toBe(1);
+    expect(deps.io.stderr[0]).toBe(`read-only out: ${out}`);
+    expect(existsSync(join(data, "workspace", ".evidence", "bark-push"))).toBe(false);
+  });
+
+  test("--read-only-out follows the --out rules", async () => {
+    const home = tempHome();
+    const data = join(home, "data");
+    await submitted(join(data, "scripts"), plainScript("bark-push"));
+    const deps = testDeps({ env: { HOME: home, TARS_DATA_DIR: data } });
+    expect(await run(["script", "trial", "bark-push", "--read-only-out", data], deps)).toBe(1);
+    expect(deps.io.stderr.join("\n")).toContain("must be under");
+  });
 });
 
 describe("tars script trial refuses before the sandbox", () => {

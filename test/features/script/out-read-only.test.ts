@@ -2,7 +2,8 @@ import type { Subprocess } from "bun";
 import { afterAll, describe, expect, test } from "bun:test";
 import { mkdirSync, readdirSync } from "node:fs";
 import { join } from "node:path";
-import { runWithSecret } from "../../../src/features/script/execute.ts";
+import { runTrial, runWithSecret } from "../../../src/features/script/execute.ts";
+import { readEvidence } from "../../../src/features/script/pending.ts";
 import { seccompHelper } from "../../../src/features/script/seccomp.ts";
 import { fakeSecrets, tempHome } from "../../helpers.ts";
 import { plainScript, submitted, testToolchain } from "./gates.ts";
@@ -56,6 +57,36 @@ time.sleep(120)`,
   );
   await writer.stdout.getReader().read();
   return writer;
+}
+
+const OPEN_BODY = `
+import os, sqlite3
+db = f"{os.environ['TARS_OUT']}/market.db"
+for query in ["mode=ro", "mode=ro&immutable=1"]:
+    try:
+        con = sqlite3.connect(f"file:{db}?{query}", uri=True)
+        print(query, con.execute("SELECT close FROM price").fetchall())
+    except sqlite3.Error as e:
+        print(query, e.sqlite_errorname)
+`;
+
+/** A WAL-mode market.db after its last connection closed, which removes -wal and -shm. */
+function closedMarket(out: string) {
+  mkdirSync(out, { recursive: true });
+  const made = Bun.spawnSync([
+    "python3",
+    "-c",
+    `import sqlite3, sys
+db = sqlite3.connect(sys.argv[1])
+db.execute("PRAGMA journal_mode=WAL")
+db.execute("CREATE TABLE price (close)")
+db.execute("INSERT INTO price VALUES (612.5)")
+db.commit()
+db.close()`,
+    join(out, "market.db"),
+  ]);
+  if (made.exitCode !== 0) throw new Error(made.stderr.toString());
+  return out;
 }
 
 describe.skipIf(!sandboxed)("--out read-only in the real sandbox", async () => {
@@ -116,5 +147,23 @@ describe.skipIf(!sandboxed)("--out read-only in the real sandbox", async () => {
     expect(run.stdout).toContain("read [(612.5,)]");
     expect(run.stdout).toContain("create written");
     expect(readdirSync(out)).toContain("new.txt");
+  });
+
+  test("a trial with --out read-only meets what tars chat's listed run meets: once -wal and -shm are gone, mode=ro cannot open the WAL database and immutable=1 reads it", async () => {
+    const out = closedMarket(join(data, "workspace", "out", "closed"));
+    expect(readdirSync(out)).toEqual(["market.db"]);
+    const trialed = await submitted(scriptsDir, plainScript("market-open", OPEN_BODY));
+    const run = await runTrial(
+      trialed,
+      { args: [], timeoutMs: 60_000, outDir: out, outReadOnly: true },
+      { host: ctx.host, toolchain, now: new Date() },
+    );
+    expect(run.stderr).toBe("");
+    expect(run.stdout.trim().split("\n")).toEqual([
+      "mode=ro SQLITE_CANTOPEN",
+      "mode=ro&immutable=1 [(612.5,)]",
+    ]);
+    expect(readdirSync(out)).toEqual(["market.db"]);
+    expect((await readEvidence(trialed)).trials.map((t) => t.outReadOnly)).toEqual([true]);
   });
 });
