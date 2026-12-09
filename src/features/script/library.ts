@@ -395,6 +395,21 @@ export async function installVersion(
 export const makeCurrent = (layout: ScriptsLayout, name: string, version: VersionId) =>
   ensureSymlink(join("versions", version), join(layout.library, name, "current"));
 
+/** `version` when versions/<version>/ of `name` holds the two files its approval.json names. */
+export async function installedVersion(
+  layout: ScriptsLayout,
+  name: string,
+  version: string,
+): Promise<VersionId | undefined> {
+  const dir = join(layout.library, name, "versions", version);
+  const source = await readFile(join(dir, "script.py"), "utf8").catch(() => undefined);
+  if (source === undefined) return undefined;
+  const approved = await checkApproval(dir, source);
+  if (typeof approved === "string") return undefined;
+  const id = versionId(approved.script, approved.lock);
+  return id === version ? id : undefined;
+}
+
 /** Whether `versionDir` is an approved version of exactly these two files. */
 async function holds(versionDir: string, hashes: ApprovalHashes): Promise<boolean> {
   const source = await readFile(join(versionDir, "script.py"), "utf8").catch(() => undefined);

@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, setDefaultTimeout, spyOn, test } from "bun:test";
-import { existsSync, mkdirSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync } from "node:fs";
 import { join } from "node:path";
 import {
   parseServer,
@@ -11,9 +11,17 @@ import {
   type ServerMessage,
 } from "@tars/protocol";
 import * as fs from "../../../src/core/fs.ts";
-import { openReview, type GateContext } from "../../../src/features/script/approve.ts";
+import {
+  approveShown,
+  openReview,
+  type GateContext,
+} from "../../../src/features/script/approve.ts";
 import { loadScript, scriptsLayout } from "../../../src/features/script/library.ts";
-import { attachReview, readSubmission } from "../../../src/features/script/pending.ts";
+import {
+  attachReview,
+  readSubmission,
+  withdrawSubmission,
+} from "../../../src/features/script/pending.ts";
 import { Dispatch, DROP } from "../../../src/features/serve/dispatch.ts";
 import { LOCAL_FAILURE, REVIEW_TTL_MS, ScriptGate } from "../../../src/features/serve/scripts.ts";
 import { wireLookup } from "../../../src/features/serve/wire.ts";
@@ -431,6 +439,56 @@ describe("入庫核可 from the page", () => {
       // The version installed before the commit carries this action in its approval.json; the
       // record, not that file, says what the decision did.
       expect(approvalAction(s.scriptsDir, second.version)).toBe(action);
+    }
+  });
+
+  test("tars serve stopped after its commit: what is done to the library before it starts again decides whether the approval finishes (#400)", async () => {
+    // Each case runs while tars serve is down, after the commit and before `current` moved.
+    const cases = [
+      { done: "the submission was withdrawn", approved: true },
+      { done: "the installed version lost its script.py", approved: false },
+      { done: "another version was approved", approved: false },
+    ] as const;
+    for (const c of cases) {
+      const s = await setup();
+      const first = await submitted(s.scriptsDir, V1);
+      await s.ready(CONN_A);
+      await s.approveAs(CONN_A, crypto.randomUUID());
+      const second = await submitted(s.scriptsDir, V2);
+      const action = crypto.randomUUID();
+      const held = holdCurrent(s.scriptsDir);
+      const shown = ready(await s.review(CONN_A));
+      await s.msg(CONN_A, "script.decide", {
+        decision: "approve",
+        name: "probe",
+        action,
+        digest: shown.digest,
+        typed: "probe",
+      });
+      await until(() => held.reached);
+      held.restore();
+      let current = c.approved ? second.version : first.version;
+      if (c.done === "the submission was withdrawn")
+        await withdrawSubmission(s.scriptsDir, "probe");
+      if (c.done === "the installed version lost its script.py")
+        rmSync(join(s.scriptsDir, "library/probe/versions", second.version, "script.py"));
+      if (c.done === "another version was approved") {
+        const third = await submitted(s.scriptsDir, plainScript("probe", "print('v3')"));
+        const opened = await openReview("probe", s.gate);
+        if (opened.kind !== "review") throw new Error(opened.kind);
+        const via = { kind: "terminal" } as const;
+        await approveShown("probe", { digest: opened.digest, typed: "probe", via }, s.gate, () =>
+          Promise.resolve(),
+        );
+        current = third.version;
+      }
+      const gate3 = await s.restarted();
+      expect(await gate3.state("probe", action)).toEqual(
+        c.approved
+          ? { kind: "approved", version: second.version, current }
+          : { kind: "not-approved", outcome: { kind: "interrupted" } },
+      );
+      expect((await loadScript(scriptsLayout(s.scriptsDir), "probe")).version).toBe(current);
     }
   });
 

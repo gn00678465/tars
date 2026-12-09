@@ -21,7 +21,7 @@ import { createExclusive, writeFileAtomic } from "../../core/fs.ts";
 import type { Log } from "../agent/log.ts";
 import { shortId } from "../agent/store.ts";
 import { approveShown, openReview, type GateContext } from "../script/approve.ts";
-import { libraryBase, makeCurrent, scriptsLayout } from "../script/library.ts";
+import { installedVersion, libraryBase, makeCurrent, scriptsLayout } from "../script/library.ts";
 import { isRecord } from "../script/metadata.ts";
 import { listSubmissions } from "../script/pending.ts";
 import type { Registration } from "./access.ts";
@@ -41,8 +41,8 @@ type Decided = Exclude<ScriptDecideOutcome, { kind: "repeated" }>;
  * decision the local end received is never unknown. An approval replaces it with committed just
  * before `current` moves (installVersion's commit): that write is where the version goes live with
  * its approval or not at all, so a running record left behind never put anything live, and a
- * committed one did or still will (settle). Readable by the owner only: it names scripts and
- * versions.
+ * committed one did or settle finishes it. approved is written only once `current` is the version.
+ * Readable by the owner only: it names scripts and versions.
  */
 type Decision =
   | { readonly kind: "running"; readonly name: string }
@@ -150,27 +150,31 @@ export class ScriptGate {
 
   /**
    * A record no process is deciding. running never reached its commit: interrupted. committed is
-   * approved; when tars serve stopped before `current` moved (current is still what it replaced
-   * and the version still waits), `current` moves now. When anything else moved it since, that
-   * later approval stands.
+   * approved only once `current` is its version. When tars serve stopped before `current` moved
+   * (current is still what it replaced), `current` moves now to the version installVersion already
+   * put in the library, whether or not the submission still waits. A version that is not whole
+   * there, or a `current` something else moved, leaves no proof it went live: interrupted.
    */
   private async settle(action: string, found: Unsettled): Promise<Settled> {
     const { name } = found;
-    if (found.kind === "running") {
-      const record: Settled = { kind: "not-approved", name, outcome: { kind: "interrupted" } };
-      await this.write(action, record);
-      return record;
-    }
-    const layout = scriptsLayout(this.d.scriptsDir);
-    const base = await libraryBase(layout, name);
-    const current = base.kind === "current" ? base.script.version : null;
-    const { submissions } = await listSubmissions(this.d.scriptsDir);
-    const waiting = submissions.find((s) => s.submission.name === name)?.submission;
-    if (current === found.replaced && waiting?.version === found.version)
-      await makeCurrent(layout, name, waiting.version);
-    const record: Settled = { kind: "approved", name, version: found.version };
+    const record: Settled =
+      found.kind === "committed" && (await this.live(found))
+        ? { kind: "approved", name, version: found.version }
+        : { kind: "not-approved", name, outcome: { kind: "interrupted" } };
     await this.write(action, record);
     return record;
+  }
+
+  private async live(found: Extract<Decision, { kind: "committed" }>): Promise<boolean> {
+    const layout = scriptsLayout(this.d.scriptsDir);
+    const base = await libraryBase(layout, found.name);
+    const current = base.kind === "current" ? base.script.version : null;
+    if (current === found.version) return true;
+    if (current !== found.replaced) return false;
+    const version = await installedVersion(layout, found.name, found.version);
+    if (version === undefined) return false;
+    await makeCurrent(layout, found.name, version);
+    return true;
   }
 
   async review(conn: string, name: string): Promise<ScriptReview> {
