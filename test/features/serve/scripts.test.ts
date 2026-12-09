@@ -190,6 +190,29 @@ describe("入庫核可 from the page", () => {
     s.allValid();
   });
 
+  test("a page that lost a decision's answer reads the script's state: approving while it runs, then the library's version", async () => {
+    const s = await setup();
+    const submission = await submitted(s.scriptsDir, V1);
+    await s.ready(CONN_A);
+    const state = async () => {
+      const id = await s.msg(CONN_A, "script.state", { name: "probe" });
+      const m = s.hub.to(CONN_A).find((x) => x.re === id);
+      return m?.kind === "script.state.result" ? m.p.state : m;
+    };
+    expect(await state()).toEqual({ kind: "idle", current: null, pending: submission.version });
+    const shown = ready(await s.review(CONN_A));
+    const id = await s.msg(CONN_A, "script.decide", {
+      decision: "approve",
+      name: "probe",
+      digest: shown.digest,
+      typed: "probe",
+    });
+    expect(await state()).toEqual({ kind: "approving" });
+    await until(() => s.hub.to(CONN_A).some((m) => m.re === id));
+    expect(await state()).toEqual({ kind: "idle", current: submission.version, pending: null });
+    s.allValid();
+  });
+
   test("a submission changed after the page showed it is not approved", async () => {
     const s = await setup();
     await submitted(s.scriptsDir, V1);

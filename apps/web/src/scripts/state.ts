@@ -6,11 +6,31 @@ import type {
   ServerMessage,
 } from "@tars/protocol";
 
-export type ScriptsAsked = "pending" | "review" | "decide";
+export type ScriptsAsked = "pending" | "review" | "decide" | "state";
 
 export type ScriptsResult =
   | { readonly name: string; readonly outcome: ScriptDecideOutcome }
-  | { readonly name: string; readonly nack: NackReason };
+  | { readonly name: string; readonly nack: NackReason }
+  /** What the local end held after a decision's answer was lost. */
+  | {
+      readonly name: string;
+      readonly found:
+        | { readonly kind: "approved"; readonly version: string }
+        /** waiting: the version sent is still the one submitted. */
+        | { readonly kind: "not-approved"; readonly waiting: boolean };
+    };
+
+/**
+ * A decision sent whose answer has not come: the page shows no form to decide until it learns
+ * the outcome, so the same approval is not sent twice. When the answer is lost (it waited too
+ * long, or the connection dropped) the page asks for the script's state instead.
+ */
+export interface ScriptsUnsettled {
+  readonly name: string;
+  readonly version: string;
+  /** Ask again after a while: an approval of it still runs, or the question was refused. */
+  readonly later: "approving" | "refused" | undefined;
+}
 
 /**
  * 入庫核可 on this page. Offered only when status has scriptsAwaiting: an older local end has no
@@ -22,6 +42,7 @@ export interface ScriptsState {
   readonly selected: string | undefined;
   readonly review: ScriptReview | undefined;
   readonly result: ScriptsResult | undefined;
+  readonly unsettled: ScriptsUnsettled | undefined;
   /** Counts results, so the page asks for the list again after each. */
   readonly decided: number;
   readonly pending: Readonly<Record<string, ScriptsAsked>>;
@@ -33,6 +54,7 @@ export const scriptsInitial: ScriptsState = {
   selected: undefined,
   review: undefined,
   result: undefined,
+  unsettled: undefined,
   decided: 0,
   pending: {},
 };
@@ -52,14 +74,25 @@ const without = <T>(o: Readonly<Record<string, T>>, key: string) => {
 
 export function scriptsReduce(s: ScriptsState, e: ScriptsEvent): ScriptsState {
   switch (e.type) {
-    case "asked":
+    case "asked": {
+      const pending = { ...s.pending, [e.id]: e.what };
+      if (e.what !== "decide") return { ...s, pending };
+      const { selected, review } = s;
       return {
         ...s,
-        pending: { ...s.pending, [e.id]: e.what },
-        ...(e.what === "decide" ? { result: undefined } : {}),
+        pending,
+        result: undefined,
+        unsettled:
+          selected === undefined || review?.kind !== "ready"
+            ? undefined
+            : { name: selected, version: review.version, later: undefined },
       };
+    }
     case "forget":
-      return { ...s, pending: e.id === undefined ? {} : without(s.pending, e.id) };
+      // The local end forgot this connection's review when it closed: read it again.
+      return e.id === undefined
+        ? { ...s, pending: {}, review: undefined }
+        : { ...s, pending: without(s.pending, e.id) };
     case "open":
       return e.open
         ? { ...s, open: true }
@@ -90,15 +123,45 @@ export function scriptsMessage(s: ScriptsState, m: ServerMessage): ScriptsState 
       return {
         ...base,
         result: { name: m.p.name, outcome: o },
+        unsettled: undefined,
         decided: s.decided + 1,
         // Whatever the decision, what was shown is used up; the owner reads it again to decide.
         review: undefined,
         ...(done ? { selected: undefined } : {}),
       };
     }
+    case "script.state.result": {
+      const u = s.unsettled;
+      if (u === undefined || m.p.name !== u.name) return base;
+      const st = m.p.state;
+      if (st.kind === "approving") return { ...base, unsettled: { ...u, later: "approving" } };
+      const approved = st.current === u.version;
+      return {
+        ...base,
+        result: {
+          name: u.name,
+          found: approved
+            ? { kind: "approved", version: u.version }
+            : { kind: "not-approved", waiting: st.pending === u.version },
+        },
+        unsettled: undefined,
+        decided: s.decided + 1,
+        review: undefined,
+        ...(approved && s.selected === u.name ? { selected: undefined } : {}),
+      };
+    }
     case "nack":
-      return asked === "decide" && m.p.reason !== "auth_expired"
-        ? { ...base, result: { name: s.selected ?? "", nack: m.p.reason } }
+      if (asked === "state" && s.unsettled !== undefined)
+        return { ...base, unsettled: { ...s.unsettled, later: "refused" } };
+      // A decision the local end refused did not start: nothing is unsettled.
+      return asked === "decide"
+        ? {
+            ...base,
+            unsettled: undefined,
+            ...(m.p.reason === "auth_expired"
+              ? {}
+              : { result: { name: s.selected ?? "", nack: m.p.reason } }),
+          }
         : base;
     default:
       return undefined;

@@ -21,6 +21,9 @@ const message = z.string().max(SCRIPT_MESSAGE);
 
 export const scriptReviewRequest = z.strictObject({ name });
 
+/** Read only: what the local end holds of one script now, for a page that lost a decision's answer. */
+export const scriptStateRequest = z.strictObject({ name });
+
 export const scriptDecideRequest = z.discriminatedUnion("decision", [
   z.strictObject({
     decision: z.literal("approve"),
@@ -89,6 +92,21 @@ export const scriptDecideResult = z.strictObject({
   ]),
 });
 
+export const scriptStateResult = z.strictObject({
+  name,
+  state: z.discriminatedUnion("kind", [
+    /** An approval of it runs on the local end; ask again later. */
+    z.strictObject({ kind: z.literal("approving") }),
+    /** The library's current version and the submission waiting; null: none. */
+    z.strictObject({
+      kind: z.literal("idle"),
+      current: version.nullable(),
+      pending: version.nullable(),
+    }),
+  ]),
+});
+
 export type ScriptPendingResult = z.infer<typeof scriptPendingResult>;
 export type ScriptReview = z.infer<typeof scriptReviewResult>["review"];
 export type ScriptDecideOutcome = z.infer<typeof scriptDecideResult>["outcome"];
+export type ScriptState = z.infer<typeof scriptStateResult>["state"];

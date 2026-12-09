@@ -141,6 +141,7 @@ export const CLIENT: Record<string, object> = {
     digest: HASH,
     typed: "bark-push",
   }),
+  "script.state": msg("script.state", { name: "bark-push" }),
 };
 
 export const question = {
@@ -348,6 +349,11 @@ export const SERVER: Record<string, object> = {
     { name: "bark-push", outcome: { kind: "changed" } },
     { re: ID },
   ),
+  "script.state.result": msg(
+    "script.state.result",
+    { name: "bark-push", state: { kind: "idle", current: "0123456789abcdef", pending: null } },
+    { re: ID },
+  ),
 };
 
 /** A required key of each kind's p, when it has one. */
@@ -393,6 +399,8 @@ export const REQUIRED_P: Record<string, string> = {
   "script.pending.result": "scripts",
   "script.review.result": "review",
   "script.decide.result": "outcome",
+  "script.state": "name",
+  "script.state.result": "state",
 };
 
 export const TO_LOCAL: Record<string, object> = {

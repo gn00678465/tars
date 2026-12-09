@@ -9,11 +9,13 @@ import {
   type ScriptDecideOutcome,
   type ScriptPendingResult,
   type ScriptReview,
+  type ScriptState,
 } from "@tars/protocol";
 import { TarsError } from "../../core/exit.ts";
 import type { Log } from "../agent/log.ts";
 import { shortId } from "../agent/store.ts";
 import { approveShown, openReview, type GateContext } from "../script/approve.ts";
+import { libraryBase, scriptsLayout } from "../script/library.ts";
 import { listSubmissions } from "../script/pending.ts";
 import type { Registration } from "./access.ts";
 
@@ -33,8 +35,8 @@ export class ScriptGate {
     string,
     { readonly name: string; readonly digest: string; readonly at: number }
   >();
-  /** One approval at a time on this machine: two would race on the same library entry. */
-  private approving = false;
+  /** The script being approved. One at a time on this machine: two would race on the library. */
+  private approving: string | undefined;
 
   constructor(
     private readonly d: {
@@ -47,7 +49,7 @@ export class ScriptGate {
   ) {}
 
   get busy(): boolean {
-    return this.approving;
+    return this.approving !== undefined;
   }
 
   forget(conn: string): void {
@@ -77,6 +79,19 @@ export class ScriptGate {
           state,
         })),
       broken: broken.length,
+    };
+  }
+
+  /** Read only, for a page whose decision's answer was lost: it tells approved from not by these. */
+  async state(name: string): Promise<ScriptState> {
+    if (this.approving === name) return { kind: "approving" };
+    const base = await libraryBase(scriptsLayout(this.d.scriptsDir), name);
+    const { submissions } = await listSubmissions(this.d.scriptsDir);
+    const waiting = submissions.find((s) => s.submission.name === name);
+    return {
+      kind: "idle",
+      current: base.kind === "current" ? base.script.version : null,
+      pending: waiting === undefined ? null : waiting.submission.version,
     };
   }
 
@@ -125,7 +140,7 @@ export class ScriptGate {
     if (shown === undefined || shown.name !== p.name || this.d.now() - shown.at > REVIEW_TTL_MS)
       return { kind: "expired" };
     if (shown.digest !== p.digest) return { kind: "changed" };
-    this.approving = true;
+    this.approving = p.name;
     try {
       const out = await approveShown(
         p.name,
@@ -159,7 +174,7 @@ export class ScriptGate {
     } catch (err) {
       return refused(err);
     } finally {
-      this.approving = false;
+      this.approving = undefined;
     }
   }
 }

@@ -1,7 +1,12 @@
 import type { ScriptDecideOutcome } from "@tars/protocol";
 import { type FormEvent, useId, useState } from "react";
 import type { ScriptsAsk } from "../../scripts/requests.ts";
-import type { ScriptsEvent, ScriptsResult, ScriptsState } from "../../scripts/state.ts";
+import type {
+  ScriptsEvent,
+  ScriptsResult,
+  ScriptsState,
+  ScriptsUnsettled,
+} from "../../scripts/state.ts";
 import "../plugin/plugin.css";
 import "./scripts.css";
 
@@ -33,12 +38,27 @@ function outcomeText(name: string, o: ScriptDecideOutcome): string {
 const resultText = (r: ScriptsResult) =>
   "outcome" in r
     ? outcomeText(r.name, r.outcome)
-    : r.nack === "busy"
-      ? "另一個核可正在進行，請稍後再試。"
-      : `沒有核可：本機端拒絕了這個請求（${r.nack}）。`;
+    : "found" in r
+      ? r.found.kind === "approved"
+        ? `已核可入庫：${r.name}（版本 ${r.found.version}）。`
+        : r.found.waiting
+          ? `未核可：${r.name} 仍在待核可清單。請重新閱讀後再決定。`
+          : `未核可：${r.name} 這次送出的版本已不在待審，也不在腳本庫。`
+      : r.nack === "busy"
+        ? "另一個核可正在進行，請稍後再試。"
+        : `沒有核可：本機端拒絕了這個請求（${r.nack}）。`;
 
 const good = (r: ScriptsResult) =>
-  "outcome" in r && (r.outcome.kind === "approved" || r.outcome.kind === "already-approved");
+  "outcome" in r
+    ? r.outcome.kind === "approved" || r.outcome.kind === "already-approved"
+    : "found" in r && r.found.kind === "approved";
+
+const unsettledText = (u: ScriptsUnsettled) =>
+  u.later === "approving"
+    ? `仍在處理：本機端還在核可 ${u.name}，完成後這裡會顯示結果。`
+    : u.later === "refused"
+      ? `還不能確認 ${u.name} 的結果，稍後會再向本機端查詢。`
+      : `送出的決定沒有收到回覆，正在向本機端查詢 ${u.name} 的實際狀態…`;
 
 /**
  * 入庫核可 from the page: the submissions waiting, one's review as the owner's terminal shows it,
@@ -57,6 +77,8 @@ export default function ScriptsPage(props: {
   const [wrong, setWrong] = useState(false);
   const { selected, review, result, list } = scripts;
   const busy = Object.values(scripts.pending).includes("decide");
+  // Its answer lost: no review and no form until the local end says what became of it.
+  const unsettled = busy ? undefined : scripts.unsettled;
   const pick = (name: string | undefined) => {
     setTyped("");
     setWrong(false);
@@ -112,13 +134,15 @@ export default function ScriptsPage(props: {
       <div className="mcp-scroll">
         <div className="mcp-col">
           <div role="status">
-            {result === undefined ? null : (
+            {unsettled !== undefined ? (
+              <p className="mcp-notice warn">{unsettledText(unsettled)}</p>
+            ) : result === undefined ? null : (
               <p className={good(result) ? "mcp-notice" : "mcp-notice warn"}>
                 {resultText(result)}
               </p>
             )}
           </div>
-          {selected === undefined ? (
+          {unsettled !== undefined && selected !== undefined ? null : selected === undefined ? (
             <section className="mcp-section" aria-labelledby={`${id}-list`}>
               <h2 className="mcp-sec" id={`${id}-list`}>
                 送審中

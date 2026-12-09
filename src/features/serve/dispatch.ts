@@ -112,7 +112,7 @@ interface Current {
 }
 
 type Of<K extends ClientMessage["kind"]> = Extract<ClientMessage, { kind: K }>;
-type ScriptRequest = Of<"script.pending" | "script.review" | "script.decide">;
+type ScriptRequest = Of<"script.pending" | "script.review" | "script.decide" | "script.state">;
 
 /** How a turn starts besides its text; uiCall only with a conversation (a sent form). */
 interface Start {
@@ -428,6 +428,7 @@ export class Dispatch {
       case "script.pending":
       case "script.review":
       case "script.decide":
+      case "script.state":
         return this.script(conn, m);
     }
   }
@@ -454,6 +455,16 @@ export class Dispatch {
             this.d.hub,
             "script.review.result",
             { name: m.p.name, review: await scripts.review(conn, m.p.name) },
+            { re: m.id },
+          ),
+        );
+      case "script.state":
+        return this.d.hub.send(
+          conn,
+          message(
+            this.d.hub,
+            "script.state.result",
+            { name: m.p.name, state: await scripts.state(m.p.name) },
             { re: m.id },
           ),
         );

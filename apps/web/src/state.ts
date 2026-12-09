@@ -488,6 +488,7 @@ function message(s: State, m: ServerMessage, at: number): State {
     case "script.pending.result":
     case "script.review.result":
     case "script.decide.result":
+    case "script.state.result":
       return s;
     case "voice.result":
       return m.re === undefined ? s : { ...s, voice: { re: m.re, result: m.p } };
