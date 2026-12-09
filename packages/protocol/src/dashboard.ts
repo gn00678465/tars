@@ -75,16 +75,27 @@ export function canonicalNewsUrl(url: string): string | undefined {
   return u.href;
 }
 
+// Inside a URL these are written percent-encoded, so in a text they end it.
+const URL_END = /[\s"'<>\\`{}|^[\]（）「」『』【】《》〈〉，。、！？；：]/u;
+
 /**
- * Every https URL written in a text, as canonicalNewsUrl gives it. A JSON writer may escape the
- * slashes; trailing punctuation belongs to the sentence, not the address.
+ * Every https URL written whole in a text, as canonicalNewsUrl gives it. A URL runs from its
+ * scheme to the first character that cannot be in one, or to a `)` that closes nothing inside it,
+ * as Markdown's `[t](url)` needs; nothing is cut off its end, so no URL the text lacks gets in.
+ * A JSON writer may escape the slashes.
  */
 export function newsUrlsIn(text: string): Set<string> {
+  const t = text.replaceAll("\\/", "/");
   const found = new Set<string>();
-  for (const m of text
-    .replaceAll("\\/", "/")
-    .matchAll(/https:\/\/[^\s"'<>\\`{}|^\]）」』，。、]+/g)) {
-    const href = canonicalNewsUrl(m[0].replace(/[.,;:!?)]+$/, ""));
+  for (const m of t.matchAll(/(?<![A-Za-z0-9+.-])https:\/\//gi)) {
+    let end = m.index + m[0].length;
+    for (let open = 0; end < t.length; end++) {
+      const c = t[end] as string;
+      if (URL_END.test(c)) break;
+      if (c === "(") open++;
+      else if (c === ")" && open-- === 0) break;
+    }
+    const href = canonicalNewsUrl(t.slice(m.index, end));
     if (href !== undefined) found.add(href);
   }
   return found;
@@ -142,6 +153,12 @@ const stock = z
       }
     if (s.range52w !== undefined && s.range52w.low > s.range52w.high)
       ctx.addIssue({ code: "custom", path: ["range52w"], message: "low 大於 high" });
+    if (s.relation === "watched" && s.holding !== undefined)
+      ctx.addIssue({
+        code: "custom",
+        path: ["holding"],
+        message: "關注的股票沒有持股，不帶 holding；帳本有持股就寫 relation: held",
+      });
   });
 
 const dashboard = z
@@ -165,8 +182,8 @@ export type DashboardNews = DashboardStock["news"][number];
 export type DashboardEvent = DashboardStock["events"][number];
 
 /**
- * Where a news link may come from. The local end checks each against the URLs its conversation's
- * tool results held; the page draws only a call the local end reported done, and its copy of the
+ * Where a news link may come from. The local end checks each against the URLs in the tool results
+ * it counts as sources; the page draws only a call the local end reported done, and its copy of the
  * results is cut, so it takes the local end's word.
  */
 export type NewsUrlCheck =
@@ -218,7 +235,7 @@ export function readDashboard(
       if (urls.kind === "seen" && !urls.urls.has(href))
         return {
           ok: false,
-          problem: `${at}這個網址沒有出現在這個對話的工具結果裡，只能用工具結果原樣給的網址`,
+          problem: `${at}這個網址沒有完整出現在這個對話取資料的工具結果裡，只能原樣照抄那些結果裡的完整網址，連結尾的標點也一樣`,
         };
       n.url = href;
     }
@@ -232,11 +249,14 @@ export interface StockFigures {
   readonly change1m: number | null;
 }
 
-const monthBefore = (d: string) => {
-  const [y, m, day] = d.split("-").map(Number) as [number, number, number];
-  const last = new Date(Date.UTC(y, m - 1, 0)).getUTCDate();
-  return new Date(Date.UTC(y, m - 2, Math.min(day, last))).toISOString().slice(0, 10);
-};
+/** The longest gap a previous close may be: Taiwan's Lunar New Year closing runs 12 days. */
+export const DASHBOARD_DAY_GAP_DAYS = 14;
+export const DASHBOARD_MONTH_DAYS = 30;
+export const DASHBOARD_MONTH_MIN_DAYS = 28;
+export const DASHBOARD_MONTH_MAX_DAYS = 35;
+
+const daysBetween = (from: string, to: string) =>
+  (Date.parse(`${to}T00:00:00Z`) - Date.parse(`${from}T00:00:00Z`)) / 86_400_000;
 
 const pct = (now: number, then: number) => ((now - then) / then) * 100;
 
@@ -244,22 +264,65 @@ export function stockFigures(s: Pick<DashboardStock, "dates" | "closes">): Stock
   const n = s.closes.length;
   const price = s.closes[n - 1] as number;
   const asOf = s.dates[n - 1] as string;
-  const prev = s.closes[n - 2];
-  const cut = monthBefore(asOf);
-  const base = s.dates.findLastIndex((d) => d <= cut);
+  const prevDate = s.dates[n - 2];
+  const dayBase =
+    prevDate !== undefined && daysBetween(prevDate, asOf) <= DASHBOARD_DAY_GAP_DAYS
+      ? (s.closes[n - 2] as number)
+      : undefined;
+  let monthBase: number | undefined;
+  let off = Infinity;
+  for (const [i, d] of s.dates.entries()) {
+    const back = daysBetween(d, asOf);
+    if (back < DASHBOARD_MONTH_MIN_DAYS || back > DASHBOARD_MONTH_MAX_DAYS) continue;
+    if (Math.abs(back - DASHBOARD_MONTH_DAYS) < off) {
+      off = Math.abs(back - DASHBOARD_MONTH_DAYS);
+      monthBase = s.closes[i] as number;
+    }
+  }
   return {
     price,
     asOf,
-    change1d: prev === undefined ? null : pct(price, prev),
-    change1m: base < 0 ? null : pct(price, s.closes[base] as number),
+    change1d: dayBase === undefined ? null : pct(price, dayBase),
+    change1m: monthBase === undefined ? null : pct(price, monthBase),
   };
 }
 
+export type Trend = "up" | "down" | "flat" | "none";
+
+/** The one flat test: a change is flat when it shows as 0.00%, so color, sign and ranks agree. */
+export function percentTrend(v: number | null): Trend {
+  if (v === null) return "none";
+  if (Math.abs(v).toFixed(2) === "0.00") return "flat";
+  return v > 0 ? "up" : "down";
+}
+
 export function signedPercent(v: number | null): string {
-  if (v === null) return "—";
-  const t = Math.abs(v).toFixed(2);
-  if (t === "0.00") return "0.00%";
-  return `${v > 0 ? "+" : "−"}${t}%`;
+  const t = percentTrend(v);
+  if (v === null || t === "none") return "—";
+  const digits = Math.abs(v).toFixed(2);
+  return t === "flat" ? `${digits}%` : `${t === "up" ? "+" : "−"}${digits}%`;
+}
+
+export function dayAt(now: Date, timeZone?: string): string {
+  const parts = new Intl.DateTimeFormat("en-US", {
+    ...(timeZone === undefined ? {} : { timeZone }),
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).formatToParts(now);
+  const part = (type: string) => parts.find((p) => p.type === type)?.value ?? "";
+  return `${part("year")}-${part("month")}-${part("day")}`;
+}
+
+export function eventsFrom<E extends { readonly date: string }>(
+  events: readonly E[],
+  today: string,
+): { upcoming: E[]; past: E[] } {
+  const sorted = events.toSorted((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : 0));
+  return {
+    upcoming: sorted.filter((e) => e.date >= today),
+    past: sorted.filter((e) => e.date < today),
+  };
 }
 
 export const DASHBOARD_WORDS = {

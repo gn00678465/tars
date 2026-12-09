@@ -6,9 +6,13 @@ import {
   DASHBOARD_NODES,
   DASHBOARD_POINTS,
   DASHBOARD_STOCKS,
+  dayAt,
+  eventsFrom,
   type NewsUrlCheck,
   newsUrlsIn,
+  percentTrend,
   readDashboard,
+  signedPercent,
   stockFigures,
 } from "../src/dashboard.ts";
 import { TOOL_TEXT_BYTES } from "../src/limits.ts";
@@ -98,7 +102,7 @@ describe("readDashboard: news links", () => {
 
   test("an https URL not in this conversation's tool results is refused", () => {
     expect(problem(link("https://news.example.com/tw/made-up"))).toBe(
-      "stocks.0.news.0.url：這個網址沒有出現在這個對話的工具結果裡，只能用工具結果原樣給的網址",
+      "stocks.0.news.0.url：這個網址沒有完整出現在這個對話取資料的工具結果裡，只能原樣照抄那些結果裡的完整網址，連結尾的標點也一樣",
     );
   });
 
@@ -114,12 +118,47 @@ describe("readDashboard: news links", () => {
 
   test("newsUrlsIn reads URLs out of prose, JSON and Markdown", () => {
     const text =
-      '{"link":"https:\\/\\/a.example.com\\/x"} [b](https://b.example.org/y), https://c.example.net/z. http://d.example.com/w';
+      '{"link":"https:\\/\\/a.example.com\\/x"} [b](https://b.example.org/y)，見 https://c.example.net/z。 http://d.example.com/w <https://e.example.com/v>';
     expect([...newsUrlsIn(text)]).toEqual([
       "https://a.example.com/x",
       "https://b.example.org/y",
       "https://c.example.net/z",
+      "https://e.example.com/v",
     ]);
+  });
+
+  test("a URL counts only as written whole: nothing is cut off its end", () => {
+    for (const end of ["!", ";", ")", ".", ","]) {
+      const whole = `https://news.example/story${end === ")" ? "(1)" : end}`;
+      expect([...newsUrlsIn(`see ${whole} now`)], whole).toEqual([whole]);
+    }
+    expect([...newsUrlsIn("https://news.example/a(b)")]).toEqual(["https://news.example/a(b)"]);
+    expect([...newsUrlsIn("(see https://news.example/a)")]).toEqual(["https://news.example/a"]);
+    expect([...newsUrlsIn("讀 https://news.example/a！")]).toEqual(["https://news.example/a"]);
+    expect([...newsUrlsIn("xhttps://news.example/a")]).toEqual([]);
+  });
+
+  test("a model link that drops what the text wrote after it is refused", () => {
+    for (const [said, given] of [
+      ["https://news.example.com/story!", "https://news.example.com/story"],
+      ["https://news.example.com/a(b)", "https://news.example.com/a(b"],
+      ["https://news.example.com/x.", "https://news.example.com/x"],
+    ] as const) {
+      const d = link(given);
+      const seen: NewsUrlCheck = { kind: "seen", urls: newsUrlsIn(`result: ${said}`) };
+      expect(problem({ ...d, stocks: [d.stocks[0]] }, seen), said).toContain("沒有完整出現");
+      const whole = link(said);
+      expect(problem({ ...whole, stocks: [whole.stocks[0]] }, seen), said).toBeUndefined();
+    }
+  });
+
+  test("the scheme's case does not matter, as the host's does not", () => {
+    expect([...newsUrlsIn("HTTPS://News.Example.com/story")]).toEqual([
+      "https://news.example.com/story",
+    ]);
+    const d = link("Https://news.example.com/story");
+    const seen: NewsUrlCheck = { kind: "seen", urls: newsUrlsIn("HTTPS://NEWS.example.com/story") };
+    expect(problem({ ...d, stocks: [d.stocks[0]] }, seen)).toBeUndefined();
   });
 
   test("canonicalNewsUrl keeps https only", () => {
@@ -177,6 +216,14 @@ describe("readDashboard: bounds", () => {
     expect(problem(withStock((s) => ((s.dates as string[])[0] = "12/01")))).toContain("YYYY-MM-DD");
   });
 
+  test("a watched stock has no holding; a held one may lack it", () => {
+    const watched = withStock((s) => (s.relation = "watched"));
+    expect(problem(watched)).toBe(
+      "stocks.0.holding：關注的股票沒有持股，不帶 holding；帳本有持股就寫 relation: held",
+    );
+    expect(problem(withStock((s) => delete s.holding))).toBeUndefined();
+  });
+
   test("prices are positive, the range is ordered, symbols are unique per market", () => {
     expect(problem(withStock((s) => ((s.closes as number[])[0] = 0)))).toContain("closes.0");
     expect(problem(withStock((s) => (s.range52w = { low: 2, high: 1 })))).toContain(
@@ -209,11 +256,68 @@ describe("stockFigures", () => {
     expect(f.change1m).toBeCloseTo(100);
   });
 
+  test("a previous close counts for the day only within 14 days, a long closing included", () => {
+    const day = (from: string) =>
+      stockFigures({ dates: [from, "2025-02-03"], closes: [100, 110] }).change1d;
+    expect(day("2025-01-22")).toBeCloseTo(10);
+    expect(day("2025-01-20")).toBeCloseTo(10);
+    expect(day("2025-01-19")).toBeNull();
+    const far = stockFigures({ dates: ["2026-01-01", "2026-12-01"], closes: [100, 120] });
+    expect(far.change1d).toBeNull();
+    expect(far.change1m).toBeNull();
+  });
+
+  test("a month's base is the close nearest 30 days back, from 28 to 35 days only", () => {
+    const month = (from: string) =>
+      stockFigures({ dates: [from, "2026-12-08"], closes: [100, 110] }).change1m;
+    expect(month("2026-11-10")).toBeCloseTo(10);
+    expect(month("2026-11-03")).toBeCloseTo(10);
+    expect(month("2026-11-11")).toBeNull();
+    expect(month("2026-11-02")).toBeNull();
+    const two = stockFigures({
+      dates: ["2026-11-06", "2026-11-09", "2026-12-08"],
+      closes: [50, 100, 110],
+    });
+    expect(two.change1m).toBeCloseTo(10);
+  });
+
   test("the sample's short histories: 4 closes and 9 closes have no month", () => {
     expect(stockFigures(at("6669")).change1m).toBeNull();
     expect(stockFigures(at("6669")).change1d).not.toBeNull();
     expect(stockFigures(at("LLY")).change1m).toBeNull();
     expect(stockFigures(at("2330")).change1m).not.toBeNull();
     expect(stockFigures({ dates: ["2026-12-08"], closes: [1] }).change1d).toBeNull();
+  });
+});
+
+describe("one flat test for signs, colors and ranks", () => {
+  test("what shows as 0.00% is flat, either side", () => {
+    for (const v of [0.004, -0.004, 0, 0.0049])
+      expect([percentTrend(v), signedPercent(v)], String(v)).toEqual(["flat", "0.00%"]);
+    expect([percentTrend(0.006), signedPercent(0.006)]).toEqual(["up", "+0.01%"]);
+    expect([percentTrend(-0.006), signedPercent(-0.006)]).toEqual(["down", "−0.01%"]);
+    expect([percentTrend(null), signedPercent(null)]).toEqual(["none", "—"]);
+  });
+});
+
+describe("events against today", () => {
+  test("today in Taipei, or in the machine's zone", () => {
+    const late = new Date("2026-12-09T17:00:00Z");
+    expect(dayAt(late, "Asia/Taipei")).toBe("2026-12-10");
+    expect(dayAt(late, "UTC")).toBe("2026-12-09");
+    expect(dayAt(late)).toMatch(/^\d{4}-\d{2}-\d{2}$/);
+  });
+
+  test("by date, today's counted as coming, earlier ones apart", () => {
+    const e = (date: string) => ({ date });
+    expect(
+      eventsFrom(
+        [e("2026-12-22"), e("2026-02-01"), e("2026-12-09"), e("2026-12-08")],
+        "2026-12-09",
+      ),
+    ).toEqual({
+      upcoming: [e("2026-12-09"), e("2026-12-22")],
+      past: [e("2026-02-01"), e("2026-12-08")],
+    });
   });
 });
