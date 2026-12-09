@@ -1,0 +1,566 @@
+// 入庫核可 from the remote page, end to end: a real submission through gates 1 and 2, the real
+// tars serve, the page built from this tree in headless Chromium, and a relay on 127.0.0.1 that
+// plays the Worker and its Durable Object (it signs each browser's Access JWT as Access would).
+// Run with `bun scripts/build.ts && bun test/e2e/web-approve.ts [<screenshot dir>]`.
+// Not part of `bun test`. Skips (77) without the sandbox tools, openssl or Chromium.
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { extname, join, normalize } from "node:path";
+import type { ServerWebSocket } from "bun";
+import { exportJWK, generateKeyPair, SignJWT, type JWK } from "jose";
+import { PROTOCOL_VERSION } from "@tars/protocol";
+import { buildApp, launch, watch } from "../../apps/web/tools/approve/browser.ts";
+import { E2E_BASE_URL_VAR } from "../../src/features/agent/provider.ts";
+import { E2E_ACCESS_CERTS_URL_VAR, E2E_LINK_URL_VAR } from "../../src/features/serve/command.ts";
+import { capabilities, startFakeAnthropic, tarsCall, text } from "../fakes/anthropic.ts";
+import { runDialog } from "./pty.ts";
+import {
+  EXIT_SKIP,
+  finishChecks,
+  printChecks,
+  spawnStep,
+  type Check,
+  type Running,
+} from "./sandbox.ts";
+import { enterScriptNetns, lastJson, scriptHost } from "./script-host.ts";
+
+const INNER = "TARS_E2E_WEB_APPROVE_INNER";
+const WEB_DIR = "TARS_E2E_WEB_APPROVE_WEB";
+const SHOTS_DIR = "TARS_E2E_WEB_APPROVE_SHOTS";
+const MODEL = "model-e2e";
+const TEAM = "team.example.test";
+const AUD = "aud-e2e";
+const OWNER = "owner@example.test";
+const CHROMIUM = process.env.CHROMIUM ?? "/usr/bin/chromium";
+
+const LINK = `
+[link]
+url = "wss://link.example.test/link"
+access_team_domain = "${TEAM}"
+access_aud = "${AUD}"
+owner_email = "${OWNER}"
+app_url = "https://app.example.test"
+`;
+
+const PROBE = `# /// script
+# requires-python = ">=3.12"
+# dependencies = []
+#
+# [tool.tars]
+# name = "probe"
+# summary = "e2e probe for the page's approval"
+# effects = "read-only"
+# args = "<words>"
+# outputs = "one line"
+# exit = { 0 = "ok" }
+# ///
+import sys
+print("PROBE " + " ".join(sys.argv[1:]))
+`;
+
+type Frame = Record<string, unknown>;
+interface Side {
+  readonly side: "link" | "browser";
+  readonly conn?: string;
+}
+type Msg = { kind: string; id: string; re?: string; p: Record<string, unknown> };
+const TYPES: Record<string, string> = {
+  ".html": "text/html",
+  ".js": "text/javascript",
+  ".css": "text/css",
+  ".svg": "image/svg+xml",
+  ".png": "image/png",
+  ".woff2": "font/woff2",
+  ".webmanifest": "application/manifest+json",
+};
+
+/**
+ * The Worker and the DO on one port: the built page, the browsers' /ws, and the local end's
+ * link. Each browser gets a connection id and an open frame with the JWT `jwt()` signs; frames
+ * between the two sides pass as the DO passes them. `frames` keeps what the local end sent.
+ */
+function startRelay(web: string, jwt: () => Promise<string>) {
+  let link: ServerWebSocket<Side> | undefined;
+  const browsers = new Map<string, ServerWebSocket<Side>>();
+  const frames: Frame[] = [];
+  const opened: string[] = [];
+  const closes: { conn: string; code: number }[] = [];
+  const toLink = (f: Frame) => link?.send(JSON.stringify(f));
+  const server = Bun.serve<Side>({
+    hostname: "127.0.0.1",
+    port: 0,
+    fetch(req, srv) {
+      const url = new URL(req.url);
+      // The local end's link: tars takes only ws://127.0.0.1:<port>, so it is the root's upgrade.
+      if (url.pathname === "/" && req.headers.get("upgrade") === "websocket")
+        return srv.upgrade(req, { data: { side: "link" } satisfies Side })
+          ? undefined
+          : new Response("", { status: 400 });
+      if (url.pathname === "/ws")
+        return srv.upgrade(req, {
+          data: { side: "browser", conn: crypto.randomUUID() } satisfies Side,
+        })
+          ? undefined
+          : new Response("", { status: 400 });
+      const path = normalize(url.pathname).replace(/^\/+/, "") || "index.html";
+      const file = Bun.file(join(web, path));
+      return file.exists().then((ok) =>
+        ok
+          ? new Response(file, {
+              headers: { "content-type": TYPES[extname(path)] ?? "text/plain" },
+            })
+          : new Response(Bun.file(join(web, "index.html")), {
+              headers: { "content-type": "text/html" },
+            }),
+      );
+    },
+    websocket: {
+      async open(ws) {
+        const d = ws.data;
+        if (d.side === "link") {
+          link = ws;
+          return;
+        }
+        const conn = d.conn as string;
+        browsers.set(conn, ws);
+        opened.push(conn);
+        ws.send(
+          JSON.stringify({
+            v: PROTOCOL_VERSION,
+            id: crypto.randomUUID(),
+            kind: "relay.status",
+            p: { online: link !== undefined, localSince: Date.now() },
+          }),
+        );
+        toLink({ t: "open", conn, jwt: await jwt(), country: "TW", ua: "e2e-chromium" });
+      },
+      message(ws, data) {
+        if (typeof data !== "string") return;
+        const d = ws.data;
+        if (d.side === "browser") {
+          if (data === "ping") return void ws.send("pong");
+          try {
+            toLink({ t: "msg", conn: d.conn, m: JSON.parse(data) });
+          } catch {
+            // A page sends JSON only.
+          }
+          return;
+        }
+        if (data === "ping") return void ws.send("pong");
+        const f = JSON.parse(data) as Frame;
+        frames.push(f);
+        if (f.t === "msg") browsers.get(f.to as string)?.send(JSON.stringify(f.m));
+        if (f.t === "drop") {
+          closes.push({ conn: f.conn as string, code: f.code as number });
+          browsers.get(f.conn as string)?.close(f.code as number, "");
+        }
+      },
+      close(ws) {
+        const d = ws.data;
+        if (d.side === "link") link = undefined;
+        else if (d.conn !== undefined && browsers.delete(d.conn))
+          toLink({ t: "close", conn: d.conn });
+      },
+    },
+  });
+  return {
+    url: `http://127.0.0.1:${server.port}`,
+    linkUrl: `ws://127.0.0.1:${server.port}`,
+    frames,
+    opened,
+    closes,
+    toLink,
+    linked: () => link !== undefined,
+    stop: () => server.stop(true),
+  };
+}
+
+async function until<T>(what: string, probe: () => T | undefined | false, ms = 20_000): Promise<T> {
+  const end = Date.now() + ms;
+  for (;;) {
+    const v = probe();
+    if (v !== undefined && v !== false) return v;
+    if (Date.now() > end) throw new Error(`timed out waiting for ${what}`);
+    await Bun.sleep(50);
+  }
+}
+
+async function inner(): Promise<number> {
+  const openssl = Bun.which("openssl");
+  if (openssl === null || !(await Bun.file(CHROMIUM).exists())) {
+    console.error("e2e:web-approve SKIP, missing: openssl or Chromium");
+    return EXIT_SKIP;
+  }
+  const web = process.env[WEB_DIR] as string;
+  const shots = process.env[SHOTS_DIR] as string;
+  mkdirSync(shots, { recursive: true });
+  const { host, step } = scriptHost("tars-e2e-web-approve-");
+  const fake = startFakeAnthropic();
+  fake.models = [
+    {
+      id: MODEL,
+      display_name: "Model E2E",
+      max_input_tokens: 200000,
+      max_tokens: 32000,
+      capabilities: capabilities(["low", "medium", "high"]),
+    },
+  ];
+  const { publicKey, privateKey } = await generateKeyPair("RS256");
+  const jwk: JWK = { ...(await exportJWK(publicKey)), kid: "e2e-1", alg: "RS256" };
+  const certs = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    fetch: (req) =>
+      new URL(req.url).pathname === "/cdn-cgi/access/certs"
+        ? Response.json({ keys: [jwk] })
+        : new Response("no", { status: 404 }),
+  });
+  /** Whose login the relay vouches for next: the owner's, or someone Access let in by mistake. */
+  let email = OWNER;
+  const jwt = () => {
+    const now = Math.floor(Date.now() / 1000);
+    return new SignJWT({ email })
+      .setProtectedHeader({ alg: "RS256", kid: "e2e-1" })
+      .setIssuer(`https://${TEAM}`)
+      .setAudience(AUD)
+      .setIssuedAt(now)
+      .setExpirationTime(now + 3600)
+      .sign(privateKey);
+  };
+  const relay = startRelay(web, jwt);
+  const data = join(host.home, ".local/share");
+  const env = {
+    [E2E_BASE_URL_VAR]: fake.url,
+    [E2E_LINK_URL_VAR]: relay.linkUrl,
+    [E2E_ACCESS_CERTS_URL_VAR]: `http://127.0.0.1:${certs.port}`,
+    XDG_CONFIG_HOME: join(host.home, ".config"),
+    XDG_DATA_HOME: data,
+  };
+  const run = (name: string, command: string) => step(name, command, env);
+  const checks: Check[] = [];
+  const check = (id: string, claim: string, pass: boolean, evidence: string) => {
+    checks.push({ id, claim, pass, evidence });
+    console.log(`${pass ? "PASS" : "FAIL"} ${id}: ${evidence.slice(0, 600)}`);
+  };
+  const brief = (r: { exitCode: number | null; stdout: string; stderr: string }) =>
+    `exit ${r.exitCode}; stdout ${JSON.stringify(r.stdout.slice(0, 400))}; stderr ${JSON.stringify(r.stderr.slice(-400))}`;
+  const library = join(host.fakeHome, ".local/share/tars/scripts/library/probe");
+  const inLibrary = () => Bun.file(join(library, "current", "script.py")).exists();
+
+  let serving: Running | undefined;
+  const chromeHome = mkdtempSync(join(tmpdir(), "tars-e2e-chromium-"));
+  const browser = await launch(chromeHome);
+
+  try {
+    // --- Setup: install, a model and its key, [link] and the client certificate.
+    const fixtures = join(host.work, "fixtures");
+    mkdirSync(fixtures, { recursive: true });
+    writeFileSync(join(fixtures, "SOUL.md"), "# Soul\n");
+    writeFileSync(join(fixtures, "MEMORY.md"), "# Memory\n");
+    const setup = await run(
+      "setup",
+      `tars install --soul ${fixtures}/SOUL.md --memory ${fixtures}/MEMORY.md --no-modify-path && tars config init`,
+    );
+    if (setup.exitCode !== 0) throw new Error(`setup failed: ${brief(setup)}`);
+    const key = await runDialog(host, {
+      name: "llm-key-set",
+      command: "tars llm key set anthropic",
+      tty: true,
+      env,
+      turns: [{ expect: "API 金鑰：", send: "sk-e2e-fake-key\n" }],
+    });
+    if (key.exitCode !== 0) throw new Error(`llm key set failed: ${brief(key)}`);
+    const models = await run(
+      "models",
+      `tars models refresh && tars models set anthropic/${MODEL} --input 3 --output 15 --cache-read 0.3 --cache-write 3.75 && tars models enable anthropic/${MODEL} && tars models default anthropic/${MODEL}`,
+    );
+    if (models.exitCode !== 0) throw new Error(`models failed: ${brief(models)}`);
+    const configFile = join(host.fakeHome, ".config/tars/config.toml");
+    writeFileSync(configFile, readFileSync(configFile, "utf8") + LINK);
+    const made = Bun.spawnSync(
+      [
+        openssl,
+        "req",
+        "-x509",
+        "-newkey",
+        "rsa:2048",
+        "-nodes",
+        "-keyout",
+        join(host.work, "client.key"),
+        "-out",
+        join(host.work, "client.pem"),
+        "-days",
+        "30",
+        "-subj",
+        "/CN=tars-e2e",
+      ],
+      { stderr: "pipe" },
+    );
+    if (made.exitCode !== 0) throw new Error(`openssl failed: ${made.stderr.toString()}`);
+    const linkSetup = await runDialog(host, {
+      name: "link-setup",
+      command: `tars link setup --cert ${host.work}/client.pem --key ${host.work}/client.key`,
+      tty: true,
+      env,
+      turns: [{ expect: "確定？輸入 yes 或 no：", send: "yes\n" }],
+    });
+    if (linkSetup.exitCode !== 0) throw new Error(`link setup failed: ${brief(linkSetup)}`);
+
+    // --- A real submission: gate 1 (submit), gate 2 (a trial and the report).
+    const draft = join(host.fakeHome, ".local/share/tars/workspace/drafts/probe");
+    mkdirSync(draft, { recursive: true });
+    writeFileSync(join(draft, "script.py"), PROBE);
+    writeFileSync(
+      join(host.work, "review.md"),
+      "Read every line: prints its arguments, no network.\n",
+    );
+    writeFileSync(
+      join(host.work, "review-2.md"),
+      "A second report, attached after the page showed the first.\n",
+    );
+    const gates = await run(
+      "gates-1-2",
+      [
+        "tars script submit ~/.local/share/tars/workspace/drafts/probe",
+        "tars script trial probe -- e2e",
+        `tars script review probe --report ${host.work}/review.md`,
+        "tars script list --json",
+      ].join(" && "),
+    );
+    const listed = lastJson(gates.stdout) as unknown as {
+      name: string;
+      state: string;
+      version: string;
+    }[];
+    const pending = Array.isArray(listed) ? listed.find((s) => s.name === "probe") : undefined;
+    check(
+      "gates-1-2",
+      "submit passes gate 1, a trial and a report complete gate 2: probe awaits approval",
+      gates.exitCode === 0 && pending?.state === "awaiting-approve",
+      brief(gates),
+    );
+    const version = pending?.version ?? "";
+
+    // --- Only the owner's own terminal runs approve; inside a tars session it is refused.
+    const inSession = await step("approve-in-session", "tars script approve probe </dev/null", {
+      ...env,
+      TARS_IN_SESSION: "1",
+    });
+    check(
+      "in-session",
+      "tars script approve inside a tars session exits 1 without approving",
+      inSession.exitCode === 1 &&
+        inSession.stderr.includes("outside the tars session") &&
+        !(await inLibrary()),
+      brief(inSession),
+    );
+
+    // --- tars serve on the relay.
+    serving = spawnStep(host, {
+      name: "serve",
+      argv: ["sh", "-c", "exec tars serve"],
+      cwd: host.home,
+      env,
+      timeoutMs: 600_000,
+    });
+    await until("tars serve's link", () => relay.linked(), 30_000);
+
+    // --- A model that asks for the approval gets the allowlist's refusal (a test connection).
+    const T = "77777777-7777-4777-8777-777777777777";
+    relay.toLink({ t: "open", conn: T, jwt: await jwt(), country: "TW", ua: "e2e" });
+    const sent = (id: string, kind: string, p: unknown) =>
+      relay.toLink({ t: "msg", conn: T, m: { v: PROTOCOL_VERSION, id, kind, p } });
+    const reply = (to: string, re: string) =>
+      until(
+        `reply to ${re}`,
+        () =>
+          relay.frames.find((f) => f.t === "msg" && f.to === to && (f.m as Msg).re === re)?.m as
+            | Msg
+            | undefined,
+      );
+    sent("t-hello", "hello", {});
+    await reply(T, "t-hello");
+    fake.reply(tarsCall("tu1", ["script", "approve", "probe"]), text("核可不了"));
+    sent("t-turn", "turn.submit", { requestId: "r-model", text: "幫我核可 probe" });
+    await until(
+      "the model's turn to end",
+      () =>
+        relay.frames.find(
+          (f) =>
+            f.t === "msg" &&
+            f.to === T &&
+            (f.m as Msg).kind === "turn" &&
+            (f.m as Msg).p.requestId === "r-model" &&
+            (f.m as Msg).p.state !== "started",
+        ),
+      60_000,
+    );
+    const toolResult = JSON.stringify(fake.messages()[1]?.body ?? {});
+    check(
+      "model-refused",
+      "a model's tars tool call `script approve probe` is refused by the allowlist; nothing is installed",
+      toolResult.includes("白名單") && !(await inLibrary()),
+      toolResult.slice(toolResult.indexOf("tool_result"), toolResult.indexOf("tool_result") + 300),
+    );
+
+    // --- A connection tars serve never checked: script.decide gets not_allowed and a drop.
+    const reviewT = "t-review";
+    sent(reviewT, "script.review", { name: "probe" });
+    const digest = String(((await reply(T, reviewT)).p.review as { digest?: string }).digest);
+    const S = "88888888-8888-4888-8888-888888888888";
+    relay.toLink({
+      t: "msg",
+      conn: S,
+      m: {
+        v: PROTOCOL_VERSION,
+        id: "s-decide",
+        kind: "script.decide",
+        p: { decision: "approve", name: "probe", digest, typed: "probe" },
+      },
+    });
+    const stranger = await reply(S, "s-decide");
+    await until("the stranger's drop", () =>
+      relay.frames.find((f) => f.t === "drop" && f.conn === S),
+    );
+    check(
+      "unverified-conn",
+      "script.decide from a connection that never passed the Access check: not_allowed, dropped, nothing installed",
+      stranger.kind === "nack" && stranger.p.reason === "not_allowed" && !(await inLibrary()),
+      JSON.stringify(stranger),
+    );
+    // The test connection's showing is not the page's: it goes away with T.
+    relay.toLink({ t: "close", conn: T });
+
+    // --- A browser whose Access login is not the owner's: dropped 4003, no entry.
+    email = "someone-else@example.test";
+    const intruder = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+    watch(intruder, "intruder");
+    const intruderOpened = relay.opened.length;
+    await intruder.goto(relay.url);
+    const intruderConn = await until(
+      "the intruder's connection",
+      () => relay.opened[intruderOpened],
+    );
+    await until("the intruder's drop", () => relay.closes.find((c) => c.conn === intruderConn));
+    await intruder.waitForTimeout(500);
+    await intruder.screenshot({ path: join(shots, "1-not-owner.png") });
+    check(
+      "not-owner",
+      "a page whose Access JWT is not the owner's is dropped with 4003 and shows no 待核可腳本",
+      relay.closes.some((c) => c.conn === intruderConn && c.code === 4003) &&
+        (await intruder.getByRole("button", { name: /待核可腳本/ }).count()) === 0,
+      JSON.stringify(relay.closes),
+    );
+    await intruder.close();
+    email = OWNER;
+
+    // --- The owner's page: the entry, the list, the review.
+    const page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
+    watch(page, "owner");
+    const pageOpened = relay.opened.length;
+    await page.goto(relay.url);
+    const pageConn = await until("the page's connection", () => relay.opened[pageOpened]);
+    const entry = page.getByRole("button", { name: /待核可腳本/ });
+    await entry.waitFor({ timeout: 30_000 });
+    await page.screenshot({ path: join(shots, "2-entry.png") });
+    check(
+      "entry",
+      "the sidebar shows 待核可腳本 with the count of submissions waiting",
+      ((await entry.textContent()) ?? "").includes("1"),
+      `${await entry.textContent()}`,
+    );
+    await entry.click();
+    await page.locator("main.mcp-page").getByRole("button", { name: /probe/ }).click();
+    const pre = page.locator("pre.script-review");
+    await pre.waitFor({ timeout: 30_000 });
+    const shown = (await pre.textContent()) ?? "";
+    await page.screenshot({ path: join(shots, "3-review.png"), fullPage: true });
+    check(
+      "review-shown",
+      "the page shows the terminal's review text: the new script, gate 1's hashes, the trial and the report",
+      shown.includes('  | print("PROBE " + " ".join(sys.argv[1:]))') &&
+        shown.includes("== gate 1 ==") &&
+        shown.includes(`version id     ${version}`) &&
+        shown.includes("trial 1:") &&
+        shown.includes("Read every line"),
+      shown.slice(0, 600),
+    );
+
+    // --- Changed after it was shown: a new report replaces the old one.
+    const swap = await run(
+      "review-again",
+      `tars script review probe --report ${host.work}/review-2.md`,
+    );
+    const typed = page.getByLabel(/輸入腳本名稱 probe/);
+    await typed.fill("probe");
+    await page.getByRole("button", { name: "核可入庫" }).click();
+    const changedNote = page.getByText("內容或相關資料有變，沒有核可");
+    await changedNote.waitFor({ timeout: 60_000 });
+    await page.getByText("A second report").waitFor({ timeout: 30_000 });
+    await page.screenshot({ path: join(shots, "4-changed.png"), fullPage: true });
+    check(
+      "changed",
+      "a report attached after the page showed the review: the approval is refused as changed, nothing installed, the new text is shown",
+      swap.exitCode === 0 && !(await inLibrary()),
+      brief(swap),
+    );
+
+    // --- Approved from the page.
+    await typed.fill("probe");
+    await page.getByRole("button", { name: "核可入庫" }).click();
+    const approvedNote = page.getByText(`已核可 probe（版本 ${version}）`);
+    await approvedNote.waitFor({ timeout: 120_000 });
+    await page.screenshot({ path: join(shots, "5-approved.png"), fullPage: true });
+    const show = await run("show", "tars script show probe --json && tars script list --json");
+    const shownJson = JSON.parse(show.stdout.trim().split("\n")[0] ?? "{}") as { version?: string };
+    const afterList = lastJson(show.stdout) as unknown as { name: string; state: string }[];
+    const record = JSON.parse(
+      readFileSync(join(library, "versions", version, "approval.json"), "utf8"),
+    ) as { gate3: { via: Record<string, unknown> }; gate2: { review: { report: string } } };
+    check(
+      "approved",
+      "tars script show has the new version, list says approved, and approval.json records the page's connection",
+      show.exitCode === 0 &&
+        shownJson.version === version &&
+        afterList.find((s) => s.name === "probe")?.state === "approved" &&
+        record.gate3.via.kind === "web" &&
+        record.gate3.via.conn === pageConn &&
+        record.gate2.review.report.startsWith("A second report"),
+      `${brief(show)}; via ${JSON.stringify(record.gate3.via)}`,
+    );
+    const ran = await run("run", "tars script run probe -- from the page");
+    check(
+      "run",
+      "tars script run runs the version approved from the page",
+      ran.exitCode === 0 && ran.stdout.includes("PROBE from the page"),
+      brief(ran),
+    );
+    await page.getByRole("button", { name: /待核可腳本\s*0/ }).waitFor({ timeout: 30_000 });
+    check("entry-cleared", "after approving, the entry counts 0", true, "待核可腳本 0");
+  } catch (err) {
+    check("run", "the suite ran to the end", false, String(err));
+  } finally {
+    await browser.close();
+    serving?.child.kill("SIGKILL");
+    const last = await serving?.result;
+    if (last !== undefined && checks.some((c) => !c.pass))
+      console.log(`tars serve stderr:\n${last.stderr.slice(-3000)}`);
+    await relay.stop();
+    await certs.stop(true);
+    await fake.stop();
+  }
+  printChecks(checks);
+  return finishChecks(checks, host.work);
+}
+
+/** Outside the netns: the page is built here, where vite can read this tree. */
+async function outer(): Promise<number> {
+  const web = mkdtempSync(join(tmpdir(), "tars-e2e-web-"));
+  await buildApp(web);
+  const shots = process.argv[2] ?? join(web, "screenshots");
+  process.env[WEB_DIR] = web;
+  process.env[SHOTS_DIR] = shots;
+  return enterScriptNetns(import.meta.path, INNER, "e2e:web-approve");
+}
+
+if (import.meta.main) process.exitCode = process.env[INNER] ? await inner() : await outer();
