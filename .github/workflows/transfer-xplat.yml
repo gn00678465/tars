@@ -1,6 +1,5 @@
 name: transfer-xplat
 
-# tars export / import on Linux, macOS and Windows, and from one to another. No secrets.
 on:
   push:
     branches: [feat/12-transfer-xplat, feat/12-transfer-xplat-mutation]

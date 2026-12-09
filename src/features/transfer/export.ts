@@ -170,7 +170,6 @@ async function exportScripts(
   return count;
 }
 
-/** Windows writes a link's target with its own separator. */
 const CURRENT = sep === "\\" ? /^versions[/\\]([^/\\]+)$/ : /^versions\/([^/]+)$/;
 
 async function exportScript(

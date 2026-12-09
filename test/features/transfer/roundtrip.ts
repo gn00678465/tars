@@ -1,10 +1,3 @@
-/**
- * `tars export` on one machine and `tars import` on another, run as the CLI with throwaway HOME and
- * XDG dirs. CI runs it on Linux, macOS and Windows, and across them through an uploaded archive:
- *
- *   bun test/features/transfer/roundtrip.ts export <archive> <expected.json>
- *   bun test/features/transfer/roundtrip.ts import <archive> <expected.json>
- */
 import { Database } from "bun:sqlite";
 import { deepStrictEqual } from "node:assert";
 import {
@@ -29,7 +22,6 @@ import { approveSample, sampleScript } from "../script/sample.ts";
 
 const VERSION = "0123456789abcdef";
 
-/** HOME, XDG and their Windows counterparts, all under one fresh directory. */
 function machine(): { env: Env; paths: TarsPaths } {
   const home = mkdtempSync(join(tmpdir(), "tars-roundtrip-"));
   const env = {
@@ -71,7 +63,6 @@ async function seed(p: TarsPaths): Promise<void> {
   (await openWikiDb(p)).close();
 }
 
-/** What both machines must agree on: every carried file, the current link, and the rows. */
 function summary(p: TarsPaths): unknown {
   const files: Record<string, string> = {};
   for (const [root, prefix] of [

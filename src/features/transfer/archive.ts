@@ -72,7 +72,6 @@ const FOLD: Partial<Record<NodeJS.Platform, (path: string) => string>> = {
   win32: (path) => path.toLowerCase(),
 };
 
-/** Archive paths that `platform` cannot write as they are, each with the reason. */
 export function unusableOn(platform: NodeJS.Platform, paths: Iterable<string>): string[] {
   const problems: string[] = [];
   const fold = FOLD[platform];

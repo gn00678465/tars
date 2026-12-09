@@ -13,7 +13,6 @@ import {
 import { join, sep } from "node:path";
 import { TarsError } from "../../core/exit.ts";
 
-/** A file as the filesystem knows it, whatever name reaches it. */
 type FileId = string;
 
 const fileId = (s: BigIntStats): FileId => `${s.dev}:${s.ino}`;
@@ -21,7 +20,6 @@ const fileId = (s: BigIntStats): FileId => `${s.dev}:${s.ino}`;
 export interface Dir {
   readonly handle: FileHandle;
   readonly shown: string;
-  /** The path its entries are opened under. */
   readonly at: string;
   readonly id: FileId;
 }
@@ -35,12 +33,9 @@ export type Opened =
 export type Warn = (line: string) => void;
 
 interface Platform {
-  /** Added to O_RDONLY for every open below a root. */
   readonly flags: number;
   readonly at: (handle: FileHandle, path: string) => string;
-  /** Where the directory is now, for SQLite, which opens by path. */
   readonly where: (dir: Dir) => Promise<string>;
-  /** Lists this process's descriptors; Windows has no such list. */
   readonly fds: string | undefined;
 }
 
@@ -332,7 +327,6 @@ export async function snapshotDb(root: Dir, rel: string, to: string, warn: Warn)
   }
 }
 
-/** Each file's identity through the gate; undefined when the database is missing or refused. */
 async function gateAll(
   dir: Dir,
   name: string,
@@ -360,7 +354,6 @@ async function gateAll(
   return ids;
 }
 
-/** The regular files this process holds open, by descriptor. */
 function held(fds: string): Map<string, FileId> {
   const files = new Map<string, FileId>();
   for (const fd of readdirSync(fds))

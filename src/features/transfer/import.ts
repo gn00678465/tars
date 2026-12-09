@@ -176,7 +176,6 @@ async function conflicts(paths: TarsPaths, files: ReadonlyMap<string, Uint8Array
   return [...taken].toSorted();
 }
 
-/** Each script's current is a symlink, which Windows lets a user create only in Developer Mode. */
 async function refuseWithoutSymlinks(dir: string): Promise<void> {
   const probe = join(dir, `.tars-import-${randomUUID()}`);
   try {
@@ -231,7 +230,6 @@ async function place(
       data !== undefined && files.has(AGENT_DB)
         ? signOutMcp(join(data, "agent", "agent.db"), now)
         : [];
-    // Windows has no mode bits: chmod there only flips the read-only attribute.
     if (data !== undefined && process.platform !== "win32")
       await chmodIfThere(join(data, "agent", "agent.db"));
     const unapproved =

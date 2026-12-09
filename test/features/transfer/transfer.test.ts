@@ -43,10 +43,8 @@ import { seedTurn } from "../agent/db-fixture.ts";
 import { approveSample, installSample, sampleScript } from "../script/sample.ts";
 
 const WINDOWS = process.platform === "win32";
-/** Names only a Linux filesystem holds: bytes that are not UTF-8 (APFS refuses them too). */
 const LINUX = process.platform === "linux";
 
-/** A directory link as each platform makes one without privileges: a junction on Windows. */
 const linkDir = (target: string, path: string) =>
   symlinkSync(target, path, WINDOWS ? "junction" : "dir");
 
@@ -249,7 +247,6 @@ describe("tars export → tars import", () => {
     expect(readFileSync(p.modelsFile, "utf8")).toBe('{"models":[]}\n');
     expect([...(await readApproved(p.scripts))].map(String).toSorted()).toEqual(["anyio", "httpx"]);
 
-    // Windows has no mode bits to set.
     if (!WINDOWS) {
       for (const f of [p.configFile, p.modelsFile, p.agentDb, p.wikiDb, p.soul])
         expect([f, statSync(f).mode & 0o777]).toEqual([f, 0o600]);
@@ -462,7 +459,6 @@ describe("export reads only regular files below the data and config dirs", () =>
     write(join(o.dir, "f.md"), OUTSIDE);
     const seen: string[] = [];
     const text = await readIn(a as Dir, "f.md", (l) => void seen.push(l));
-    // Linux reads the held directory where it went; elsewhere only its path is left to open by.
     if (LINUX) {
       expect(new TextDecoder().decode(text)).toBe("inside");
       expect(seen).toEqual([]);
@@ -552,7 +548,6 @@ describe("export leaves hidden files and backups behind, each named", () => {
     );
   });
 
-  // A backslash is a separator on Windows, so no name there holds one.
   test.skipIf(WINDOWS)("a name import would refuse, so the rest still imports", async () => {
     const src = await sourceMachine();
     const { playbooks } = src.paths;
@@ -994,7 +989,6 @@ describe("import never overwrites", () => {
     ]);
   });
 
-  // chmod cannot take write permission away on Windows.
   test.skipIf(WINDOWS)(
     "a failure while staging leaves the data and config dirs as they were",
     async () => {
