@@ -49,25 +49,28 @@ const COMPONENTS = [
   { id: "detail", component: "VegaChart", spec: path("detail"), height: 220 },
 ].map((c) => ({ ...c, "@catalogId": DASHBOARD_CATALOG_ID }));
 
+const shownOf = (view: DashboardView) => ({
+  title: view.title,
+  asOf: view.asOf,
+  asOfFrom: view.asOfFrom,
+  upcoming: view.upcoming,
+  cards: view.stocks,
+});
+
 export function dataModelOf(view: DashboardView) {
   return {
     view: { market: "all", kind: "all", sort: "default", palette: "tw", metric: "1m" },
-    title: view.title,
-    asOf: view.asOf,
-    asOfFrom: view.asOfFrom,
-    upcoming: view.upcoming,
-    cards: view.stocks,
+    ...shownOf(view),
     stocks: view.stocks.map((s) => ({ card: s, spark: sparkSpec(s), detail: detailSpec(s) })),
   };
 }
 
 /**
- * A new day changes only which events are past. Rebuilding the surface would reset the owner's
- * filters, sort, palette and open cards and redraw every chart, so write only the paths it changes.
+ * Leaves out /view, which holds the owner's filters, sort and palette, and the chart specs,
+ * which only closing prices change, so a new day keeps the owner's choices and redraws no chart.
  */
-function showDay(surface: SurfaceModel<ReactCatalogComponent>, view: DashboardView) {
-  surface.dataModel.set("/upcoming", view.upcoming);
-  surface.dataModel.set("/cards", view.stocks);
+function showView(surface: SurfaceModel<ReactCatalogComponent>, view: DashboardView) {
+  for (const [key, value] of Object.entries(shownOf(view))) surface.dataModel.set(`/${key}`, value);
   view.stocks.forEach((s, i) => surface.dataModel.set(`/stocks/${i}/card`, s));
 }
 
@@ -111,7 +114,7 @@ export default function DashboardSurface({
   useEffect(() => {
     if (!built.ok || written.current === view) return;
     written.current = view;
-    showDay(built.surface, view);
+    showView(built.surface, view);
   }, [built, view]);
   if (!built.ok) return invalid;
   return <A2uiSurface surface={built.surface} />;
