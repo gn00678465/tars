@@ -13,6 +13,13 @@ import {
   type PluginEvent,
   type PluginState,
 } from "./plugin/state.ts";
+import {
+  scriptsInitial,
+  scriptsMessage,
+  scriptsReduce,
+  type ScriptsEvent,
+  type ScriptsState,
+} from "./scripts/state.ts";
 import type { VoiceReply } from "./voice/useVoice.ts";
 import type {
   NackReason,
@@ -199,6 +206,7 @@ export interface State {
   readonly error?: string;
   readonly wiki: WikiState;
   readonly plugin: PluginState;
+  readonly scripts: ScriptsState;
   /**
    * The open conversation's context, from conv.context. Only a local end that takes
    * conv.compact sends it: the page offers compaction only once it came.
@@ -293,7 +301,8 @@ export type Event =
   /** The owner acted on what these notices asked for. */
   | { readonly type: "notices_done"; readonly code: string }
   | { readonly type: "wiki"; readonly e: WikiEvent }
-  | { readonly type: "plugin"; readonly e: PluginEvent };
+  | { readonly type: "plugin"; readonly e: PluginEvent }
+  | { readonly type: "scripts"; readonly e: ScriptsEvent };
 
 export const initial: State = {
   connection: "connecting",
@@ -310,6 +319,7 @@ export const initial: State = {
   notices: [],
   wiki: wikiInitial,
   plugin: pluginInitial,
+  scripts: scriptsInitial,
 };
 
 const NOTICES = 5;
@@ -373,6 +383,7 @@ const fresh = (s: State, epoch: string): State => ({
   // The knowledge base is not the store that was replaced, and is asked for once per connection.
   wiki: s.wiki,
   plugin: s.plugin,
+  scripts: s.scripts,
   epoch,
 });
 
@@ -424,6 +435,15 @@ function message(s: State, m: ServerMessage, at: number): State {
         ? { connection: "auth_expired" as const }
         : {}),
     };
+  const scripts = scriptsMessage(s.scripts, m);
+  if (scripts !== undefined)
+    return {
+      ...s,
+      scripts,
+      ...(m.kind === "nack" && m.p.reason === "auth_expired"
+        ? { connection: "auth_expired" as const }
+        : {}),
+    };
   const wiki = wikiMessage(s.wiki, m);
   if (wiki !== undefined)
     return {
@@ -465,6 +485,9 @@ function message(s: State, m: ServerMessage, at: number): State {
     case "mcp.list.result":
     case "mcp.result":
     case "mcp.tools.result":
+    case "script.pending.result":
+    case "script.review.result":
+    case "script.decide.result":
       return s;
     case "voice.result":
       return m.re === undefined ? s : { ...s, voice: { re: m.re, result: m.p } };
@@ -941,6 +964,8 @@ export function reduce(s: State, e: Event): State {
       return { ...s, wiki: wikiReduce(s.wiki, e.e) };
     case "plugin":
       return { ...s, plugin: pluginReduce(s.plugin, e.e) };
+    case "scripts":
+      return { ...s, scripts: scriptsReduce(s.scripts, e.e) };
     case "pinged":
       return { ...s, ping: { id: e.id, at: e.at } };
     case "open_conv": {

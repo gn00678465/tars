@@ -64,12 +64,15 @@ import { entryNow, useWikiHistory } from "./wiki/history.ts";
 import { useWikiRequests } from "./wiki/requests.ts";
 import { categoryOf, wikiReduce, type WikiEvent } from "./wiki/state.ts";
 import { usePluginRequests } from "./plugin/requests.ts";
+import { useScriptsRequests } from "./scripts/requests.ts";
+import type { ScriptsEvent } from "./scripts/state.ts";
 import { PLUGIN_KIT } from "./plugin/kit.ts";
 import { pluginReduce, type McpCallback, type PluginEvent } from "./plugin/state.ts";
 
 /** The Plugin page and everything on it come only when it is opened (M4 D10). */
 const PluginPage = lazy(() => import("./components/plugin/PluginPage.tsx"));
 const PluginsPage = lazy(() => import("./components/plugin/PluginsPage.tsx"));
+const ScriptsPage = lazy(() => import("./components/scripts/ScriptsPage.tsx"));
 const assignLocation = (url: string) => window.location.assign(url);
 
 /** Within this much of the end counts as at the bottom (rounding, a last line half shown). */
@@ -262,6 +265,8 @@ export function App({
   useWikiRequests(socket, state.wiki, toWiki, reachable);
   const toPlugin = useCallback((e: PluginEvent) => dispatch({ type: "plugin", e }), []);
   const askPlugin = usePluginRequests(socket, state.plugin, toPlugin, reachable, assign);
+  const toScripts = useCallback((e: ScriptsEvent) => dispatch({ type: "scripts", e }), []);
+  const askScripts = useScriptsRequests(socket, state.scripts, toScripts, reachable);
   const { wiki } = state;
   const wikiNow = useRef(wiki);
   wikiNow.current = wiki;
@@ -627,16 +632,27 @@ export function App({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [reached]);
   const pluginPage = state.plugin.available ? state.plugin.page : undefined;
-  const view = pluginPage ?? (wikiOn ? "wiki" : "chat");
-  /** Back to the conversations: the knowledge base and the MCP and Plugin pages give way. */
+  /** The local end takes script.* when its status counts what waits for 入庫核可. */
+  const awaiting = state.status?.scriptsAwaiting;
+  const scriptsOn = awaiting !== undefined && state.scripts.open;
+  const view = scriptsOn ? "scripts" : (pluginPage ?? (wikiOn ? "wiki" : "chat"));
+  /** Back to the conversations: the knowledge base and the MCP, Plugin and scripts pages give way. */
   const toChat = () => {
     if (wikiOn) toWiki({ type: "view", view: "chat" });
     if (pluginPage !== undefined) toPlugin({ type: "open", page: undefined });
+    if (state.scripts.open) toScripts({ type: "open", open: false });
   };
   const toPluginPage = (page: "mcp" | "plugins") => {
     setDrawer(false);
     if (wikiOn) toWiki({ type: "view", view: "chat" });
+    if (state.scripts.open) toScripts({ type: "open", open: false });
     toPlugin({ type: "open", page });
+  };
+  const toScriptsPage = () => {
+    setDrawer(false);
+    if (wikiOn) toWiki({ type: "view", view: "chat" });
+    if (pluginPage !== undefined) toPlugin({ type: "open", page: undefined });
+    toScripts({ type: "open", open: true });
   };
   const sub =
     targetRef === undefined
@@ -679,6 +695,7 @@ export function App({
             ? {
                 onWiki: () => {
                   if (pluginPage !== undefined) toPlugin({ type: "open", page: undefined });
+                  if (state.scripts.open) toScripts({ type: "open", open: false });
                   toWiki({ type: "view", view: "wiki" });
                 },
               }
@@ -692,6 +709,9 @@ export function App({
                 },
               }
             : {})}
+          {...(awaiting === undefined
+            ? {}
+            : { scripts: { count: awaiting, onOpen: toScriptsPage } })}
           onCollapse={() => (compact ? setDrawer(false) : setCollapsed(true))}
           reach={reached}
           {...(state.rtt === undefined ? {} : { rtt: state.rtt })}
@@ -722,7 +742,17 @@ export function App({
             takes the focus; hidden, iPhone's VoiceOver would not read it. So the workspace stays
             exposed. */}
         <div className="workspace" ref={workspace} aria-live="off">
-          {pluginPage === "mcp" ? (
+          {scriptsOn ? (
+            <Suspense fallback={null}>
+              <ScriptsPage
+                scripts={state.scripts}
+                phone={phone}
+                ask={askScripts}
+                dispatch={toScripts}
+                onBack={() => toScripts({ type: "open", open: false })}
+              />
+            </Suspense>
+          ) : pluginPage === "mcp" ? (
             <Suspense fallback={null}>
               <PluginPage
                 plugin={state.plugin}
@@ -947,7 +977,7 @@ export function App({
                   dock.current = l;
                 }}
               />
-              {pluginPage !== undefined ? null : (
+              {pluginPage !== undefined || scriptsOn ? null : (
                 <>
                   {fork === undefined ? null : (
                     <ForkBanner title={fork.title} onCancel={() => open(fork.conv)} />
