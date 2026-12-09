@@ -254,70 +254,102 @@ describe.skipIf(!sandboxed)("--out read-only in the real sandbox", async () => {
     expect([read.exit, read.stdout.trim(), read.stderr]).toEqual([0, "immutable=1 [(612.5,)]", ""]);
     expect(readdirSync(own)).toEqual(["market.db"]);
     expect(
-      (await readEvidence(trialed)).trials.map((t) => [t.outReadOnly, t.outPath, t.outEmpty]),
+      (await readEvidence(trialed)).trials.map((t) => [
+        t.outReadOnly,
+        t.outPath,
+        t.outEmpty,
+        t.writerExit,
+      ]),
     ).toEqual([
-      [false, undefined, undefined],
-      [true, ".evidence/market-new", false],
+      [false, undefined, undefined, undefined],
+      [true, ".evidence/market-new", false, 0],
     ]);
     const shown = renderDossier(await gatherDossier(scriptsDir, trialed, NO_INDEX), new Date());
     expect(shown).toContain(
-      "  out: read-only workspace/.evidence/market-new, mounted as tars chat mounts a listed subcommand's --out",
+      "  out: read-only workspace/.evidence/market-new, written by a trial that exited 0, mounted as tars chat mounts a listed subcommand's --out",
     );
     expect(shown).not.toContain("!! no read-only trial");
+    expect(shown).not.toContain("!! read-only trials read no data");
   });
 
-  test("when the writable trial made no data, a reader that exits 0 on the empty directory leaves the warning", async () => {
-    const trialed = await submitted(
-      scriptsDir,
-      sampleScript({
-        dependencies: [],
-        tarsLines: [
-          'name = "market-quiet"',
-          'summary = "fetch needs a key it never gets in a trial; query reads what fetch wrote"',
-          'effects = "local-write"',
-          'args = "fetch | query, with tars\'s --out"',
-          'outputs = "one line"',
-          'exit = { 0 = "ok", 3 = "no key" }',
-        ],
-        body: `
-import os, sys
-db = os.path.join(os.environ["TARS_OUT"], "market.db")
-if sys.argv[1] == "fetch":
+  test.each([
+    ["nothing", "market-quiet", "none", "query", true, "no data yet"],
+    ["a dotfile", "market-lock", "dotfile", "query", false, "no data yet"],
+    ["a dangling link", "market-link", "symlink", "query", false, "no data yet"],
+    ["an empty schema", "market-schema", "schema", "query", false, "rows []"],
+    ["a dotfile, read with --help", "market-help", "dotfile", "--help", false, "usage"],
+  ] as const)(
+    "when the writable trial left %s and failed for want of a key, a reader that exits 0 on that .evidence leaves the warning",
+    async (_, name, leave, read, empty, stdout) => {
+      const trialed = await submitted(
+        scriptsDir,
+        sampleScript({
+          dependencies: [],
+          tarsLines: [
+            `name = "${name}"`,
+            'summary = "fetch needs a key it never gets in a trial; query reads what fetch wrote"',
+            'effects = "local-write"',
+            'args = "fetch <leave> | query, with tars\'s --out"',
+            'outputs = "one line"',
+            'exit = { 0 = "ok", 3 = "no key" }',
+          ],
+          body: `
+import os, sqlite3, sys
+out = os.environ["TARS_OUT"]
+db = os.path.join(out, "market.db")
+if sys.argv[1] == "--help":
+    print("usage: fetch <leave> | query")
+elif sys.argv[1] == "fetch":
+    if sys.argv[2] == "dotfile":
+        open(os.path.join(out, ".lock"), "w").close()
+    elif sys.argv[2] == "symlink":
+        os.symlink("/nonexistent", os.path.join(out, ".cache"))
+    elif sys.argv[2] == "schema":
+        con = sqlite3.connect(db)
+        con.execute("CREATE TABLE IF NOT EXISTS price (close)")
+        con.commit()
+        con.close()
     sys.exit(3)
-print("rows" if os.path.exists(db) else "no data yet")
+elif os.path.exists(db):
+    con = sqlite3.connect(f"file:{db}?mode=ro&immutable=1", uri=True)
+    print("rows", con.execute("SELECT close FROM price").fetchall())
+else:
+    print("no data yet")
 `,
-      }),
-    );
-    const rules = {
-      cwd: home,
-      launchDir: home,
-      realHome: toolchain.realHome,
-      data,
-      config: join(data, "config"),
-      bins: [],
-    };
-    const at = (second: number) => ({
-      host: ctx.host,
-      toolchain,
-      now: new Date(Date.UTC(2026, 11, 10, 0, 0, second)),
-    });
-    const own = await prepareOutDir(evidenceDir(data, "market-quiet"), rules);
-    const made = await runTrial(
-      trialed,
-      { args: ["fetch"], timeoutMs: 60_000, outDir: own },
-      at(0),
-    );
-    expect(made.exit).toBe(3);
-    const mounted = await prepareReadOnlyOut(".evidence/market-quiet", rules, "market-quiet");
-    expect(mounted.outEmpty).toBe(true);
-    const read = await runTrial(trialed, { args: ["query"], timeoutMs: 60_000, ...mounted }, at(1));
-    expect([read.exit, read.stdout.trim()]).toEqual([0, "no data yet"]);
-    const shown = renderDossier(await gatherDossier(scriptsDir, trialed, NO_INDEX), new Date());
-    expect(shown).toContain("!! read-only trials read no data");
-    expect(shown).toContain(
-      "  out: read-only workspace/.evidence/market-quiet, empty when the trial started,",
-    );
-  });
+        }),
+      );
+      const rules = {
+        cwd: home,
+        launchDir: home,
+        realHome: toolchain.realHome,
+        data,
+        config: join(data, "config"),
+        bins: [],
+      };
+      const at = (second: number) => ({
+        host: ctx.host,
+        toolchain,
+        now: new Date(Date.UTC(2026, 11, 10, 0, 0, second)),
+      });
+      const own = await prepareOutDir(evidenceDir(data, name), rules);
+      const made = await runTrial(
+        trialed,
+        { args: ["fetch", leave], timeoutMs: 60_000, outDir: own },
+        at(0),
+      );
+      expect(made.exit).toBe(3);
+      const mounted = await prepareReadOnlyOut(`.evidence/${name}`, rules, name);
+      expect(mounted.outEmpty).toBe(empty);
+      const got = await runTrial(trialed, { args: [read], timeoutMs: 60_000, ...mounted }, at(1));
+      expect([got.exit, got.stdout.trim()]).toEqual([0, expect.stringContaining(stdout)]);
+      expect((await readEvidence(trialed)).trials.at(-1)?.writerExit).toBe(3);
+      const shown = renderDossier(await gatherDossier(scriptsDir, trialed, NO_INDEX), new Date());
+      expect(shown).toContain("!! read-only trials read no data");
+      expect(shown).toContain(
+        `  out: read-only workspace/.evidence/${name}${empty ? ", empty when the trial started" : ""}, written by a trial that exited 3,`,
+      );
+    },
+  );
 });
 
 describe("--read-only-out notes whether the directory held anything when the trial started", () => {

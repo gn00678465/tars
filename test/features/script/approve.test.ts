@@ -205,6 +205,18 @@ describe("approve", () => {
       RESULT,
       new Date("2026-11-16T03:01:00Z"),
     );
+    await recordTrial(
+      submission,
+      {
+        args: ["query"],
+        outReadOnly: true,
+        outPath: ".evidence/probe",
+        outEmpty: false,
+        writerExit: 3,
+      },
+      RESULT,
+      new Date("2026-11-16T03:02:00Z"),
+    );
     await attachReview(submission, "tried an empty title\n", new Date());
     const outcome = await go(["n", "probe"]);
     expect(outcome).toEqual({
@@ -231,6 +243,15 @@ describe("approve", () => {
         outReadOnly: true,
         outPath: "out/market",
         outEmpty: false,
+      },
+      {
+        time: "2026-11-16T03:02:00.000Z",
+        argsSha256: sha256(JSON.stringify(["query"])),
+        exit: 0,
+        outReadOnly: true,
+        outPath: ".evidence/probe",
+        outEmpty: false,
+        writerExit: 3,
       },
     ]);
     expect(record.gate2.review?.report).toBe("tried an empty title\n");

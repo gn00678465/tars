@@ -247,6 +247,9 @@ describe("renderDossier", () => {
       RESULT,
       at(4),
     );
+    const own = { outReadOnly: true, outPath: ".evidence/probe", outEmpty: false } as const;
+    await recordTrial(submission, { args: ["read"], ...own, writerExit: 3 }, RESULT, at(5));
+    await recordTrial(submission, { args: ["read"], ...own, writerExit: null }, RESULT, at(6));
     const text = render(await gatherDossier(scripts, submission, NO_INDEX));
     expect(tarsLines(text).filter((l) => l.startsWith("  out: "))).toEqual([
       "  out: writable evidence directory",
@@ -254,6 +257,8 @@ describe("renderDossier", () => {
       "  out: read-only workspace/.evidence/probe, mounted as tars chat mounts a listed subcommand's --out",
       "  out: read-only, directory not recorded",
       "  out: read-only workspace/.evidence/probe, empty when the trial started, mounted as tars chat mounts a listed subcommand's --out",
+      "  out: read-only workspace/.evidence/probe, written by a trial that exited 3, mounted as tars chat mounts a listed subcommand's --out",
+      "  out: read-only workspace/.evidence/probe, no writable trial before it, mounted as tars chat mounts a listed subcommand's --out",
     ]);
   });
 
@@ -301,7 +306,7 @@ describe("renderDossier", () => {
   });
 
   const NO_READ_ONLY_DATA =
-    "!! read-only trials read no data: none exited 0 with a non-empty --out mounted read-only as tars chat mounts it; a subcommand that only writes is expected to fail there, one that reads needs data made before";
+    "!! read-only trials read no data: none exited 0 on a non-empty workspace/out directory, or on this script's .evidence after a writable trial that exited 0, mounted read-only as tars chat mounts it; a subcommand that only writes is expected to fail there, one that reads needs data made before";
 
   test("when the writable trial made no data, read-only trials that failed or exited 0 on an empty directory are flagged; one that exits 0 on a non-empty directory clears it", async () => {
     const scripts = tempHome();
@@ -336,6 +341,44 @@ describe("renderDossier", () => {
     expect(await warnings()).toEqual([]);
   });
 
+  test.each([
+    ["left a file and then failed", 3],
+    ["never ran", null],
+  ] as const)(
+    "a read-only trial of its own non-empty .evidence does not clear it when the writable trial before it %s",
+    async (_, writerExit) => {
+      const scripts = tempHome();
+      const submission = await submitted(scripts, writer("local-write", "fetch | query"), NOW);
+      await recordTrial(
+        submission,
+        {
+          args: ["query"],
+          outReadOnly: true,
+          outPath: ".evidence/probe",
+          outEmpty: false,
+          writerExit,
+        },
+        { ...RESULT, stdout: "rows=0 []\n" },
+        NOW,
+      );
+      const text = render(await gatherDossier(scripts, submission, NO_INDEX));
+      expect(tarsLines(text)).toContain(NO_READ_ONLY_DATA);
+    },
+  );
+
+  test("a read-only trial of its own .evidence recorded before tars noted the writable trial does not clear it", async () => {
+    const scripts = tempHome();
+    const submission = await submitted(scripts, writer("local-write", "fetch | query"), NOW);
+    await recordTrial(
+      submission,
+      { args: ["query"], outReadOnly: true, outPath: ".evidence/probe", outEmpty: false },
+      RESULT,
+      NOW,
+    );
+    const text = render(await gatherDossier(scripts, submission, NO_INDEX));
+    expect(tarsLines(text)).toContain(NO_READ_ONLY_DATA);
+  });
+
   test("a read-only trial recorded before tars noted whether its directory was empty does not clear it", async () => {
     const scripts = tempHome();
     const submission = await submitted(scripts, writer("local-write", "fetch | query"), NOW);
@@ -361,7 +404,13 @@ describe("renderDossier", () => {
       if (readOnly)
         await recordTrial(
           submission,
-          { args: ["query"], outReadOnly: true, outPath: ".evidence/probe", outEmpty: false },
+          {
+            args: ["query"],
+            outReadOnly: true,
+            outPath: ".evidence/probe",
+            outEmpty: false,
+            writerExit: 0,
+          },
           RESULT,
           NOW,
         );
