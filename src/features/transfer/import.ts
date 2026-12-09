@@ -65,6 +65,7 @@ export async function importFrom(paths: TarsPaths, file: string, now: Date): Pro
   try {
     locks.push(await refusing(acquireLock(paths, now, "import")));
     locks.push(await refusing(acquireLockAt({ ...wikiLockSpec(paths), command: "import" }, now)));
+    await refuseTaken(paths, files);
     const placed = await place(paths, files, versions, now);
     return {
       manifest,
@@ -78,7 +79,6 @@ export async function importFrom(paths: TarsPaths, file: string, now: Date): Pro
   }
 }
 
-/** The locks create files too, so every refusal comes before them. */
 async function refuseBeforeAnyWrite(
   paths: TarsPaths,
   files: ReadonlyMap<string, Uint8Array>,
@@ -91,11 +91,7 @@ async function refuseBeforeAnyWrite(
     );
   const versions = scriptVersions(files);
   refuseNewerSchemas(files, manifest);
-  const taken = await conflicts(paths, files);
-  if (taken.length > 0)
-    throw new TarsError(
-      `這台電腦已經有下列資料，沒有匯入，也沒有覆蓋：\n${taken.map((p) => `  ${p}`).join("\n")}`,
-    );
+  await refuseTaken(paths, files);
   if (versions.size > 0) await refuseWithoutSymlinks();
   return versions;
 }
@@ -163,6 +159,14 @@ function refuseNewerSchemas(files: ReadonlyMap<string, Uint8Array>, manifest: Ma
     `匯出檔的對話資料庫由較新的 tars 建立（這個 tars 是版本 ${MIGRATIONS.length}），請先更新 tars`,
   );
   check(WIKI_DB, manifest.wikiSchemaVersion, WIKI_MIGRATIONS.length, NEWER_WIKI_DB);
+}
+
+async function refuseTaken(paths: TarsPaths, files: ReadonlyMap<string, Uint8Array>) {
+  const taken = await conflicts(paths, files);
+  if (taken.length > 0)
+    throw new TarsError(
+      `這台電腦已經有下列資料，沒有匯入，也沒有覆蓋：\n${taken.map((p) => `  ${p}`).join("\n")}`,
+    );
 }
 
 async function conflicts(paths: TarsPaths, files: ReadonlyMap<string, Uint8Array>) {

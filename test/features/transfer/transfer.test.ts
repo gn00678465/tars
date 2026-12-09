@@ -561,6 +561,30 @@ describe("export reads only regular files below the data and config dirs", () =>
     expectNothingOutside(out);
   });
 
+  test("an error other than a swap, while checking a directory is still the one held, is not called a swap", async () => {
+    const root = tempHome();
+    write(join(root, "inside", "kept.md"), "inside");
+    const data = (await openRoot(root)) as Dir;
+    const dir = (await openIn(data, "inside")) as Dir;
+    const stat = fsp.stat;
+    const spy = spyOn(fsp, "stat").mockImplementation(((path: string, options: never) =>
+      path === dir.entryBase
+        ? Promise.reject(Object.assign(new Error("i/o error"), { code: "EIO" }))
+        : stat(path, options)) as unknown as typeof fsp.stat);
+    const seen: string[] = [];
+    try {
+      await expect(exportableNames(dir, (l) => void seen.push(l))).rejects.toMatchObject({
+        code: "EIO",
+      });
+      await expect(openIn(dir, "kept.md")).rejects.toMatchObject({ code: "EIO" });
+    } finally {
+      spy.mockRestore();
+      await dir.handle.close();
+      await data.handle.close();
+    }
+    expect(seen).toEqual([]);
+  });
+
   test.skipIf(WINDOWS)("a FIFO is named and skipped, not waited on", async () => {
     const src = await sourceMachine();
     const fifo = join(src.paths.playbooks, "pipe.md");
@@ -1083,6 +1107,36 @@ describe("import never overwrites", () => {
       `  ${dst.paths.playbooks}`,
       `  ${dst.paths.wiki}`,
     ]);
+  });
+
+  test("a script directory made after the first check is refused under the locks, not merged into", async () => {
+    const { out } = await exportOf(await sourceMachine());
+    const dst = machine();
+    const script = join(dst.paths.scripts, "library", "bark-push");
+    const symlink = fsp.symlink;
+    let made = false;
+    const spy = spyOn(fsp, "symlink").mockImplementation(((...args: Parameters<typeof symlink>) => {
+      if (!made) {
+        made = true;
+        write(join(script, "owner.txt"), "existing");
+      }
+      return symlink(...args);
+    }) as typeof fsp.symlink);
+    let result: Awaited<ReturnType<typeof tars>>;
+    try {
+      result = await tars(dst, "import", out);
+    } finally {
+      spy.mockRestore();
+    }
+    expect(made).toBe(true);
+    expect(result.code).toBe(1);
+    expect(result.d.io.stderr.join("\n").split("\n")).toEqual([
+      "error: 這台電腦已經有下列資料，沒有匯入，也沒有覆蓋：",
+      `  ${script}`,
+    ]);
+    expect(unfollowedTree(script)).toEqual({ "owner.txt": sha256("existing") });
+    (await acquireLock(dst.paths, new Date(), "serve")).release();
+    (await acquireLockAt(wikiLockSpec(dst.paths), new Date())).release();
   });
 
   test.skipIf(WINDOWS)(

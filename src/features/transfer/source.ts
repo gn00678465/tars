@@ -108,8 +108,16 @@ export async function openRoot(path: string): Promise<Dir | undefined> {
 
 const refused = (warning: string): Opened => ({ kind: "refused", warning });
 
-const reaches = async (dir: Dir) =>
-  (await stat(dir.entryBase, { bigint: true }).then(fileId, () => undefined)) === dir.id;
+const LEADS_ELSEWHERE = new Set(["ENOENT", "ENOTDIR", "ELOOP"]);
+
+const reaches = async (dir: Dir) => {
+  try {
+    return fileId(await stat(dir.entryBase, { bigint: true })) === dir.id;
+  } catch (err) {
+    if (LEADS_ELSEWHERE.has(errno(err) ?? "")) return false;
+    throw err;
+  }
+};
 
 /**
  * What `read` finds under dir.entryBase, or undefined unless that path reached the directory held
@@ -141,9 +149,13 @@ export async function openIn(parent: Dir, name: string): Promise<Opened> {
   if (name === "" || name === "." || name === ".." || /[/\\]/.test(name))
     return refused(`${shown} 不是單一個名稱，沒有匯出`);
   const o = await openUnchecked(join(parent.entryBase, name), shown);
-  if (await reaches(parent)) return o;
-  if (o.kind === "file" || o.kind === "dir") await o.handle.close();
-  return refused(`${shown} 在開啟時被換掉，沒有匯出`);
+  let held = false;
+  try {
+    held = await reaches(parent);
+  } finally {
+    if (!held && (o.kind === "file" || o.kind === "dir")) await o.handle.close();
+  }
+  return held ? o : refused(`${shown} 在開啟時被換掉，沒有匯出`);
 }
 
 async function openUnchecked(path: string, shown: string): Promise<Opened> {
