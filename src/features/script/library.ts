@@ -228,13 +228,19 @@ export interface RunSummary {
   readonly exit: number;
 }
 
+/** outPath is the read-only directory under workspace/out, when the trial recorded it. */
+export interface TrialSummary extends RunSummary {
+  readonly outReadOnly: boolean;
+  readonly outPath?: string;
+}
+
 /** approval.json as approve writes it. Code reads only the two hashes; the rest is the record of what the user was shown. */
 export interface ApprovalRecord extends ApprovalHashes {
   /** When the user confirmed. */
   readonly time: string;
   readonly gate1: { readonly time: string; readonly packages: number };
   readonly gate2: {
-    readonly trials: readonly RunSummary[];
+    readonly trials: readonly TrialSummary[];
     readonly ignoredTrials: number;
     readonly review: { readonly time: string; readonly report: string } | null;
   };

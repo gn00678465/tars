@@ -185,9 +185,9 @@ describe("tars script trial --read-only-out takes only what tars chat mounts rea
   test("refuses a directory that does not exist, and does not make it", async () => {
     const { data, deps } = launched();
     await submitted(join(data, "scripts"), plainScript("bark-push"));
-    expect(await run(["script", "trial", "bark-push", "--read-only-out", "out/missing"], deps)).toBe(
-      1,
-    );
+    expect(
+      await run(["script", "trial", "bark-push", "--read-only-out", "out/missing"], deps),
+    ).toBe(1);
     expect(deps.io.stderr.join("\n")).toContain("does not exist");
     expect(existsSync(join(data, "workspace", "out", "missing"))).toBe(false);
   });

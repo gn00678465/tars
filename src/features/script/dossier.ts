@@ -267,12 +267,17 @@ function trialLines(trial: TrialRecord, index: number): string[] {
   return [
     `trial ${index + 1}: ${visible(trial.time)}  exit ${trial.exit}  ${trial.ms} ms${trial.truncated ? "  (output truncated)" : ""}`,
     `  args: ${visible(JSON.stringify(trial.args))}`,
-    trial.outReadOnly
-      ? "  out: read-only, as tars chat mounts it for a listed subcommand"
-      : "  out: writable evidence directory",
+    outLine(trial),
     ...stream("stdout", trial.stdout),
     ...stream("stderr", trial.stderr),
   ];
+}
+
+function outLine(trial: TrialRecord): string {
+  if (!trial.outReadOnly) return "  out: writable evidence directory";
+  return trial.outPath === undefined
+    ? "  out: read-only, directory not recorded"
+    : `  out: read-only workspace/out/${inline(trial.outPath)}, as tars chat mounts it for a listed subcommand`;
 }
 
 function reviewLines(review: Review): string[] {

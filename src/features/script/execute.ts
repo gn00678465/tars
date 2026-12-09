@@ -213,7 +213,7 @@ export interface Given {
  */
 export async function runTrial(
   submission: Submission,
-  opts: ExecuteOptions,
+  opts: ExecuteOptions & { readonly outPath?: string },
   ctx: { host: SandboxHost; toolchain: Toolchain; now: Date },
 ): Promise<SandboxResult> {
   const outcome = await execute(

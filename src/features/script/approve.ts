@@ -207,7 +207,11 @@ async function enter(
     time: ctx.now().toISOString(),
     gate1: { time: submission.gate1Time, packages: dossier.pins.length },
     gate2: {
-      trials: evidence.trials.map((t) => summary(t.time, t.args, t.exit)),
+      trials: evidence.trials.map((t) => ({
+        ...summary(t.time, t.args, t.exit),
+        outReadOnly: t.outReadOnly,
+        ...(t.outPath === undefined ? {} : { outPath: t.outPath }),
+      })),
       ignoredTrials: evidence.ignoredTrials,
       review:
         evidence.review.kind === "attached"

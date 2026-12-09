@@ -48,6 +48,8 @@ export interface TrialRecord extends SandboxResult {
   readonly args: readonly string[];
   /** Records written before the read-only trial existed lack it; they all wrote to .evidence. */
   readonly outReadOnly: boolean;
+  /** The read-only directory under workspace/out; read-only records made before it was kept lack it. */
+  readonly outPath?: string;
 }
 
 export type Review =
@@ -209,7 +211,11 @@ export async function removeSubmission(
 
 export async function recordTrial(
   submission: Submission,
-  run: { readonly args: readonly string[]; readonly outReadOnly?: boolean },
+  run: {
+    readonly args: readonly string[];
+    readonly outReadOnly?: boolean;
+    readonly outPath?: string;
+  },
   outcome: SandboxResult,
   now: Date,
 ): Promise<void> {
@@ -218,6 +224,7 @@ export async function recordTrial(
     script: submission.scriptSha,
     args: run.args,
     outReadOnly: run.outReadOnly === true,
+    ...(run.outPath === undefined ? {} : { outPath: run.outPath }),
     ...outcome,
   };
   const trials = join(submission.dir, "trials");
@@ -364,13 +371,25 @@ function parseTrial(text: string): TrialRecord | undefined {
     return undefined;
   }
   if (!isRecord(value)) return undefined;
-  const { time, script, args, outReadOnly = false, exit, stdout, stderr, truncated, ms } = value;
+  const {
+    time,
+    script,
+    args,
+    outReadOnly = false,
+    outPath,
+    exit,
+    stdout,
+    stderr,
+    truncated,
+    ms,
+  } = value;
   if (
     typeof time !== "string" ||
     typeof script !== "string" ||
     !Array.isArray(args) ||
     !args.every((a): a is string => typeof a === "string") ||
     typeof outReadOnly !== "boolean" ||
+    (outPath !== undefined && typeof outPath !== "string") ||
     typeof exit !== "number" ||
     typeof stdout !== "string" ||
     typeof stderr !== "string" ||
@@ -378,7 +397,18 @@ function parseTrial(text: string): TrialRecord | undefined {
     typeof ms !== "number"
   )
     return undefined;
-  return { time, script, args, outReadOnly, exit, stdout, stderr, truncated, ms };
+  return {
+    time,
+    script,
+    args,
+    outReadOnly,
+    ...(outPath === undefined ? {} : { outPath }),
+    exit,
+    stdout,
+    stderr,
+    truncated,
+    ms,
+  };
 }
 
 function parseReview(text: string | undefined, scriptSha: string): Review {

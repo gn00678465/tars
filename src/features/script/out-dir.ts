@@ -1,4 +1,4 @@
-import { lstat, mkdir, realpath, rm } from "node:fs/promises";
+import { lstat, mkdir, realpath, rm, stat } from "node:fs/promises";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { TarsError } from "../../core/exit.ts";
 
@@ -109,6 +109,29 @@ export async function prepareOutDir(requested: string, rules: OutDirRules): Prom
   check(final);
   approved(final);
   return final;
+}
+
+/**
+ * trial's --read-only-out, read the way tars chat reads a listed subcommand's --out: relative to
+ * the workspace, and held to the child's rule, so a trial of code nobody approved yet reads only
+ * what the owner keeps under workspace/out. A trial reads data made before, so the directory must
+ * exist; outPath is where it is under workspace/out, for the record the approver reads.
+ */
+export async function prepareReadOnlyOut(
+  requested: string,
+  rules: OutDirRules,
+): Promise<{ outDir: string; outReadOnly: true; outPath: string }> {
+  const workspace = join(rules.data, "workspace");
+  const target = resolve(workspace, requested);
+  const real = await realpath(target).catch(() => undefined);
+  if (real === undefined || !(await stat(real)).isDirectory())
+    throw new TarsError(`--read-only-out ${requested}: ${target} does not exist as a directory`);
+  const outDir = await prepareOutDir(real, { ...rules, outRootOnly: true });
+  return {
+    outDir,
+    outReadOnly: true,
+    outPath: relative(await realpath(join(workspace, "out")), outDir),
+  };
 }
 
 export async function realpathOfExistingAncestorPlusRest(path: string): Promise<string> {

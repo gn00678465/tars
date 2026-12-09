@@ -23,7 +23,13 @@ import type { GoogleEndpoints } from "./google.ts";
 import { domainText, OUTPUT_LIMIT, parseSlug, type ScriptMeta } from "./metadata.ts";
 import type { OsvEndpoint } from "./osv.ts";
 import { listPlaybooks } from "./playbooks.ts";
-import { evidenceDir, prepareOutDir, removeEvidence, type OutDirRules } from "./out-dir.ts";
+import {
+  evidenceDir,
+  prepareOutDir,
+  prepareReadOnlyOut,
+  removeEvidence,
+  type OutDirRules,
+} from "./out-dir.ts";
 import {
   attachReview,
   listSubmissions,
@@ -270,9 +276,10 @@ No secret, no "secret:url" or "host:" host, and no network at all for an externa
 trial never writes to the outside world. The output is also saved under the submission's
 trials/ for the approver to read, with whether --out was read-only. What it writes goes to
 TARS_OUT, which is <data>/workspace/.evidence/<name> (printed first, on stderr); approve and
-abandon remove it. With --read-only-out, TARS_OUT is that directory instead, under the same
-rules as run's --out, and the script can read it but write nowhere: use it for a subcommand
-tars chat runs without asking, against the data the script made before.
+abandon remove it. With --read-only-out, TARS_OUT is that directory instead, and the script
+can read it but write nowhere: use it for a subcommand tars chat runs without asking, against
+the data the script made before. As tars chat reads --out, the directory is relative to
+<data>/workspace and must be an existing subdirectory of <data>/workspace/out.
 Exit codes: as tars script run.
 
 Examples:
@@ -285,8 +292,11 @@ Examples:
       const rules = ctx.outDirRules();
       const out =
         opts.readOnlyOut === undefined
-          ? { outDir: await prepareOutDir(evidenceDir(rules.data, name), rules) }
-          : { outDir: await prepareOutDir(opts.readOnlyOut, rules), outReadOnly: true };
+          ? {
+              outDir: await prepareOutDir(evidenceDir(rules.data, name), rules),
+              outReadOnly: false,
+            }
+          : await prepareReadOnlyOut(opts.readOnlyOut, rules);
       ctx.io.err(out.outReadOnly ? `read-only out: ${out.outDir}` : `evidence: ${out.outDir}`);
       const { runTrial } = await import("./execute.ts");
       const outcome = await runTrial(
