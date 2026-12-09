@@ -141,7 +141,7 @@ export const CLIENT: Record<string, object> = {
     digest: HASH,
     typed: "bark-push",
   }),
-  "script.state": msg("script.state", { name: "bark-push" }),
+  "script.state": msg("script.state", { name: "bark-push", version: "0123456789abcdef" }),
 };
 
 export const question = {
@@ -351,7 +351,10 @@ export const SERVER: Record<string, object> = {
   ),
   "script.state.result": msg(
     "script.state.result",
-    { name: "bark-push", state: { kind: "idle", current: "0123456789abcdef", pending: null } },
+    {
+      name: "bark-push",
+      state: { kind: "idle", current: "0123456789abcdef", pending: null, installed: true },
+    },
     { re: ID },
   ),
 };

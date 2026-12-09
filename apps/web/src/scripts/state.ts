@@ -15,7 +15,8 @@ export type ScriptsResult =
   | {
       readonly name: string;
       readonly found:
-        | { readonly kind: "approved"; readonly version: string }
+        /** current: the library's version now, another when a later approval replaced it. */
+        | { readonly kind: "approved"; readonly version: string; readonly current: string | null }
         /** waiting: the version sent is still the one submitted. */
         | { readonly kind: "not-approved"; readonly waiting: boolean };
     };
@@ -135,13 +136,15 @@ export function scriptsMessage(s: ScriptsState, m: ServerMessage): ScriptsState 
       if (u === undefined || m.p.name !== u.name) return base;
       const st = m.p.state;
       if (st.kind === "approving") return { ...base, unsettled: { ...u, later: "approving" } };
-      const approved = st.current === u.version;
+      // A version in the library that is still submitted was there before this decision (going
+      // back to it): finishing an approval removes the submission, so this one did not finish.
+      const approved = st.current === u.version || (st.installed && st.pending !== u.version);
       return {
         ...base,
         result: {
           name: u.name,
           found: approved
-            ? { kind: "approved", version: u.version }
+            ? { kind: "approved", version: u.version, current: st.current }
             : { kind: "not-approved", waiting: st.pending === u.version },
         },
         unsettled: undefined,

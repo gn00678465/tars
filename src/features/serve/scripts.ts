@@ -15,7 +15,7 @@ import { TarsError } from "../../core/exit.ts";
 import type { Log } from "../agent/log.ts";
 import { shortId } from "../agent/store.ts";
 import { approveShown, openReview, type GateContext } from "../script/approve.ts";
-import { libraryBase, scriptsLayout } from "../script/library.ts";
+import { hasApprovedVersion, libraryBase, scriptsLayout } from "../script/library.ts";
 import { listSubmissions } from "../script/pending.ts";
 import type { Registration } from "./access.ts";
 
@@ -83,15 +83,17 @@ export class ScriptGate {
   }
 
   /** Read only, for a page whose decision's answer was lost: it tells approved from not by these. */
-  async state(name: string): Promise<ScriptState> {
+  async state(name: string, version: string): Promise<ScriptState> {
     if (this.approving === name) return { kind: "approving" };
-    const base = await libraryBase(scriptsLayout(this.d.scriptsDir), name);
+    const layout = scriptsLayout(this.d.scriptsDir);
+    const base = await libraryBase(layout, name);
     const { submissions } = await listSubmissions(this.d.scriptsDir);
     const waiting = submissions.find((s) => s.submission.name === name);
     return {
       kind: "idle",
       current: base.kind === "current" ? base.script.version : null,
       pending: waiting === undefined ? null : waiting.submission.version,
+      installed: await hasApprovedVersion(layout, name, version),
     };
   }
 

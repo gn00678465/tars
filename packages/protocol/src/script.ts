@@ -21,8 +21,11 @@ const message = z.string().max(SCRIPT_MESSAGE);
 
 export const scriptReviewRequest = z.strictObject({ name });
 
-/** Read only: what the local end holds of one script now, for a page that lost a decision's answer. */
-export const scriptStateRequest = z.strictObject({ name });
+/**
+ * Read only: what the local end holds of one script now, for a page that lost a decision's
+ * answer. version: the one the page decided on.
+ */
+export const scriptStateRequest = z.strictObject({ name, version });
 
 export const scriptDecideRequest = z.discriminatedUnion("decision", [
   z.strictObject({
@@ -97,11 +100,15 @@ export const scriptStateResult = z.strictObject({
   state: z.discriminatedUnion("kind", [
     /** An approval of it runs on the local end; ask again later. */
     z.strictObject({ kind: z.literal("approving") }),
-    /** The library's current version and the submission waiting; null: none. */
+    /**
+     * The library's current version and the submission waiting; null: none. installed: the
+     * library holds the version asked about as an approval left it, though another may be current.
+     */
     z.strictObject({
       kind: z.literal("idle"),
       current: version.nullable(),
       pending: version.nullable(),
+      installed: z.boolean(),
     }),
   ]),
 });

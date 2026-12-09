@@ -395,3 +395,20 @@ async function holds(versionDir: string, hashes: ApprovalHashes): Promise<boolea
     approved.lock === hashes.lock
   );
 }
+
+/**
+ * Whether versions/<version>/ of `name` holds an approval of its own files, current or not: an
+ * approval installs it there and only retiring the script moves it away. `name` and `version`
+ * are already checked.
+ */
+export async function hasApprovedVersion(
+  layout: ScriptsLayout,
+  name: string,
+  version: string,
+): Promise<boolean> {
+  const dir = join(layout.library, name, "versions", version);
+  const source = await readFile(join(dir, "script.py"), "utf8").catch(() => undefined);
+  if (source === undefined) return false;
+  const approved = await checkApproval(dir, source);
+  return typeof approved !== "string" && versionId(approved.script, approved.lock) === version;
+}

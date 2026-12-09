@@ -464,7 +464,7 @@ export class Dispatch {
           message(
             this.d.hub,
             "script.state.result",
-            { name: m.p.name, state: await scripts.state(m.p.name) },
+            { name: m.p.name, state: await scripts.state(m.p.name, m.p.version) },
             { re: m.id },
           ),
         );

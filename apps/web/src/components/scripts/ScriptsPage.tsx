@@ -40,7 +40,13 @@ const resultText = (r: ScriptsResult) =>
     ? outcomeText(r.name, r.outcome)
     : "found" in r
       ? r.found.kind === "approved"
-        ? `已核可入庫：${r.name}（版本 ${r.found.version}）。`
+        ? `已核可入庫：${r.name}（版本 ${r.found.version}）${
+            r.found.current === r.found.version
+              ? ""
+              : r.found.current === null
+                ? "，但現在讀不到腳本庫的目前版本"
+                : `，目前版本已是 ${r.found.current}`
+          }。`
         : r.found.waiting
           ? `未核可：${r.name} 仍在待核可清單。請重新閱讀後再決定。`
           : `未核可：${r.name} 這次送出的版本已不在待審，也不在腳本庫。`

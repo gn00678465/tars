@@ -54,7 +54,11 @@ export function useScriptsRequests(
   const asking = Object.values(scripts.pending).some((w) => w === "decide" || w === "state");
   useEffect(() => {
     if (!live || unsettled === undefined || asking) return;
-    const check = () => ask("state", "script.state", { name: unsettled.name });
+    const check = () =>
+      ask("state", "script.state", {
+        name: unsettled.name,
+        version: unsettled.version,
+      });
     if (unsettled.later === undefined) return check();
     const t = setTimeout(check, SCRIPTS_RECHECK_MS);
     return () => clearTimeout(t);

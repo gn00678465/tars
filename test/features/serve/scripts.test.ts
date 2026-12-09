@@ -117,6 +117,11 @@ async function setup() {
     const m = answer(conn, id) as ServerMessage;
     return m.kind === "script.decide.result" ? m.p.outcome : m;
   };
+  const state = async (conn: string, version: string) => {
+    const id = await msg(conn, "script.state", { name: "probe", version });
+    const m = answer(conn, id);
+    return m?.kind === "script.state.result" ? m.p.state : m;
+  };
   const approveWith = (conn: string, digest: string, typed = "probe") =>
     decide(conn, { decision: "approve", name: "probe", digest, typed });
   const library = () => existsSync(join(scriptsDir, "library", "probe"));
@@ -137,6 +142,7 @@ async function setup() {
     ready,
     review,
     decide,
+    state,
     approveWith,
     library,
     allValid,
@@ -194,12 +200,13 @@ describe("入庫核可 from the page", () => {
     const s = await setup();
     const submission = await submitted(s.scriptsDir, V1);
     await s.ready(CONN_A);
-    const state = async () => {
-      const id = await s.msg(CONN_A, "script.state", { name: "probe" });
-      const m = s.hub.to(CONN_A).find((x) => x.re === id);
-      return m?.kind === "script.state.result" ? m.p.state : m;
-    };
-    expect(await state()).toEqual({ kind: "idle", current: null, pending: submission.version });
+    const state = () => s.state(CONN_A, submission.version);
+    expect(await state()).toEqual({
+      kind: "idle",
+      current: null,
+      pending: submission.version,
+      installed: false,
+    });
     const shown = ready(await s.review(CONN_A));
     const id = await s.msg(CONN_A, "script.decide", {
       decision: "approve",
@@ -209,7 +216,34 @@ describe("入庫核可 from the page", () => {
     });
     expect(await state()).toEqual({ kind: "approving" });
     await until(() => s.hub.to(CONN_A).some((m) => m.re === id));
-    expect(await state()).toEqual({ kind: "idle", current: submission.version, pending: null });
+    expect(await state()).toEqual({
+      kind: "idle",
+      current: submission.version,
+      pending: null,
+      installed: true,
+    });
+    s.allValid();
+  });
+
+  test("a version approved before another became current still reads as installed", async () => {
+    const s = await setup();
+    const first = await submitted(s.scriptsDir, V1);
+    await s.ready(CONN_A);
+    await s.approveWith(CONN_A, ready(await s.review(CONN_A)).digest);
+    const second = await submitted(s.scriptsDir, V2);
+    expect(await s.state(CONN_A, second.version)).toEqual({
+      kind: "idle",
+      current: first.version,
+      pending: second.version,
+      installed: false,
+    });
+    await s.approveWith(CONN_A, ready(await s.review(CONN_A)).digest);
+    expect(await s.state(CONN_A, first.version)).toEqual({
+      kind: "idle",
+      current: second.version,
+      pending: null,
+      installed: true,
+    });
     s.allValid();
   });
 
