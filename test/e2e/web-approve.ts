@@ -9,7 +9,7 @@ import { extname, join, normalize } from "node:path";
 import type { ServerWebSocket } from "bun";
 import { exportJWK, generateKeyPair, SignJWT, type JWK } from "jose";
 import { MESSAGE_BYTES, PROTOCOL_VERSION } from "@tars/protocol";
-import { bigDashboard } from "../../apps/web/src/components/stock-dashboard.big.ts";
+import { bigDashboardRefs } from "../../apps/web/src/components/stock-dashboard.big.ts";
 import { buildApp, launch, watch } from "../../apps/web/tools/approve/browser.ts";
 import { E2E_BASE_URL_VAR } from "../../src/features/agent/provider.ts";
 import { E2E_ACCESS_CERTS_URL_VAR, E2E_LINK_URL_VAR } from "../../src/features/serve/command.ts";
@@ -76,6 +76,50 @@ LINES = [
 ${Array.from({ length: 7_000 }, (_, i) => `    "第 ${i} 行：審查資料 \\"引號\\" 與反斜線 \\\\ 都要原樣顯示",`).join("\n")}
 ]
 print("${name.toUpperCase()}", len(LINES))
+`;
+/**
+ * finmind-market's `query --dataset price` output for `<stocks> <points>`: weekday closes up to
+ * 2026-12-08, the ids and names bigDashboardRefs uses.
+ */
+const PRICES = `# /// script
+# requires-python = ">=3.12"
+# dependencies = []
+#
+# [tool.tars]
+# name = "prices"
+# summary = "e2e: closes in finmind-market's price format"
+# domains = ["api.finmindtrade.com"]
+# effects = "read-only"
+# args = "<stocks> <points>"
+# outputs = "one line of JSON: stocks with id, name, dates, closes"
+# exit = { 0 = "ok" }
+# ///
+import json, math, sys
+from datetime import date, timedelta
+
+def arg(i, default):
+    return int(sys.argv[i]) if len(sys.argv) > i and sys.argv[i].isdigit() else default
+
+n, p = arg(1, 3), arg(2, 5)
+days, d = [], date(2026, 12, 8)
+while len(days) < p:
+    if d.weekday() < 5:
+        days.append(d.isoformat())
+    d -= timedelta(days=1)
+days.reverse()
+stocks = [
+    {
+        "id": str(2300 + i),
+        "name": f"股票{i}",
+        "market": "tw",
+        "currency": "TWD",
+        "last_date": days[-1],
+        "dates": days,
+        "closes": [round(100 + i + 20 * math.sin(j / 9 + i), 2) for j in range(p)],
+    }
+    for i in range(n)
+]
+print(json.dumps({"dataset": "price", "stocks": stocks, "missing": []}, ensure_ascii=False))
 `;
 const utf8 = (s: string) => new TextEncoder().encode(s).length;
 
@@ -772,10 +816,10 @@ async function inner(): Promise<number> {
     );
 
     // --- Reviews far over one message come in parts: the page shows all of it and approves it.
-    const submitBig = async (name: string) => {
+    const submitBig = async (name: string, script = bigScript(name)) => {
       const dir = join(host.fakeHome, ".local/share/tars/workspace/drafts", name);
       mkdirSync(dir, { recursive: true });
-      writeFileSync(join(dir, "script.py"), bigScript(name));
+      writeFileSync(join(dir, "script.py"), script);
       const r = await run(
         `submit-${name}`,
         [
@@ -906,14 +950,27 @@ async function inner(): Promise<number> {
       `connection ${cutConn} cut at its second part, then ${afterCut}; parts ${cutSent.parts}; shown ${cutShown.length} chars; ${brief(cutApproved.r)}`,
     );
 
-    // --- A dashboard of fifty stocks with a year of closes each: drawn whole, and again after a
-    // reload, though the conversation's item carries only the head of the input.
-    const big = bigDashboard({ stocks: 50, points: 260, news: 2 });
+    // --- A dashboard of fifty stocks with a year of closes each. The closes come from a script
+    // run the model sees cut at tool_result_bytes; dashboard_show names that run in place of
+    // copying them, inside max_output_tokens, and the page draws them whole, again after a reload.
+    const PRICED = await submitBig("prices", PRICES);
+    await openScript("prices");
+    await pre.waitFor({ timeout: 60_000 });
+    const pricesApproved = await approveFromPage("prices", PRICED);
+    const terminalRun = await run("prices-run", "tars script run prices -- 50 260");
+    const printed = JSON.parse(terminalRun.stdout.trim()) as {
+      stocks: { id: string; dates: string[]; closes: number[] }[];
+    };
+    const size = { stocks: 50, points: 260, news: 2 };
+    const big = bigDashboardRefs(size, "dash-p");
     writeFileSync(
       join(host.fakeHome, ".local/share/tars/skills/news.txt"),
       `${big.stocks.flatMap((st) => st.news.map((n) => n.url)).join("\n")}\n`,
     );
+    fake.keepMaxTokens = true;
+    const asksBeforeDash = fake.messages().length;
     fake.reply(
+      tarsCall("dash-p", ["script", "run", "prices", "--", "50", "260"]),
       toolUse("dash-0", "file_read", { path: "news.txt" }),
       toolUse("dash-1", "dashboard_show", big),
       text("畫好了"),
@@ -932,29 +989,43 @@ async function inner(): Promise<number> {
     const tall = await dash.evaluate((e) => e.getBoundingClientRect().height);
     await chat.setViewportSize({ width: 1280, height: Math.ceil(tall) + 400 });
     await dash.scrollIntoViewIfNeeded();
-    await chat.screenshot({ path: join(shots, "r6-1-dashboard-50.png") });
+    await chat.screenshot({ path: join(shots, "r2-1-dashboard-50-refs.png") });
     await chat.setViewportSize({ width: 1280, height: 900 });
     await chat.reload();
     await cards.nth(49).waitFor({ timeout: 120_000 });
     const redrawn = await cards.count();
-    await chat.screenshot({ path: join(shots, "r6-2-dashboard-50-reloaded.png") });
-    const inputParts = relay.frames
-      .filter((f) => f.t === "msg" && (f.m as Msg).kind === "text.part")
-      .map((f) => f.m as Msg);
-    const input = relay.frames
-      .filter((f) => f.t === "msg" && (f.m as Msg).kind === "tool.input.result")
-      .map((f) => (f.m as Msg).p.input as { kind?: string; parts?: number });
+    await chat.screenshot({ path: join(shots, "r2-2-dashboard-50-refs-reloaded.png") });
+    const toPages = relay.frames.filter((f) => f.t === "msg").map((f) => f.m as Msg);
+    const lastAsk = relay.fromBrowsers.findLast((m) => m.kind === "tool.input");
+    const whole = toPages
+      .filter((m) => m.kind === "text.part" && m.re === lastAsk?.id)
+      .map((m) => String(m.p.text))
+      .join("");
+    const sentStocks = (JSON.parse(whole === "" ? "{}" : whole) as typeof printed).stocks ?? [];
+    const requests = fake.messages().slice(asksBeforeDash);
+    const sawCut = requests.some((r) =>
+      JSON.stringify(r.body.messages ?? []).includes("（已截斷，完整輸出共"),
+    );
+    const callTokens = Math.ceil(utf8(JSON.stringify(big)) / 2);
     check(
-      "dashboard-50",
-      "fifty stocks with 260 closes and two news each: the page reads the whole input in parts and draws 50 cards, and 50 again after a reload",
-      utf8(JSON.stringify(big)) > 262_144 &&
+      "dashboard-50-refs",
+      "a script prints 50 stocks × 260 closes; the model sees it cut and names the run in dashboard_show within max_output_tokens; the page draws 50 cards with every printed close, and 50 again after a reload",
+      pricesApproved.version === PRICED &&
+        terminalRun.exitCode === 0 &&
+        utf8(terminalRun.stdout) > 16_384 &&
+        sawCut &&
+        requests.every((r) => r.body.max_tokens === 16_000) &&
+        callTokens < 16_000 &&
         drawn === 50 &&
         redrawn === 50 &&
         asksBefore >= 1 &&
         inputAsks() > asksBefore &&
-        input.every((i) => i.kind === "parts" && (i.parts ?? 0) > 1) &&
-        inputParts.every((m) => utf8(JSON.stringify(m)) <= MESSAGE_BYTES),
-      `input ${utf8(JSON.stringify(big))} bytes; cards ${drawn}, after reload ${redrawn}; tool.input asked ${asksBefore} then ${inputAsks()}; answers ${JSON.stringify(input)}`,
+        JSON.stringify(sentStocks.map((x) => [x.dates, x.closes])) ===
+          JSON.stringify(printed.stocks.map((x) => [x.dates, x.closes])) &&
+        toPages
+          .filter((m) => m.kind === "text.part")
+          .every((m) => utf8(JSON.stringify(m)) <= MESSAGE_BYTES),
+      `script stdout ${utf8(terminalRun.stdout)} bytes; dashboard_show input ${utf8(JSON.stringify(big))} bytes ≈ ${callTokens} tokens, max_tokens ${JSON.stringify(requests.map((r) => r.body.max_tokens))}; cards ${drawn}, after reload ${redrawn}; tool.input asked ${asksBefore} then ${inputAsks()}; drawn ${sentStocks.length} stocks, ${sentStocks.reduce((n, x) => n + x.closes.length, 0)} closes`,
     );
     await chat.close();
   } catch (err) {
