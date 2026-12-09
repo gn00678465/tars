@@ -17,6 +17,7 @@ import type {
   WireStatus,
 } from "@tars/protocol";
 import form from "../../src/components/ledger-form.sample.json" with { type: "json" };
+import stocks from "../../src/components/stock-dashboard.sample.json" with { type: "json" };
 import { LIST, PAGE, SEARCH, STATUS as WIKI } from "../../src/wiki/fixtures.ts";
 
 /** The page's clock in every scene: 2026-11-23 12:00 in Taipei. */
@@ -861,6 +862,30 @@ const HOME_FORM: Talk = {
   ],
 };
 
+export const DASHBOARD_CONV = "我的股票儀表板";
+const DASH0 = NOW - 2 * HOUR;
+const STOCK_DASHBOARD: Talk = {
+  turns: [done("k-1", DASH0, 41)],
+  items: [
+    user(901, "k-1", DASH0, "幫我做一份持股與關注股票的儀表板"),
+    call(902, "k-1", DASH0 + 30 * SEC, "call-dash", "dashboard_show", stocks),
+    result(
+      903,
+      "k-1",
+      DASH0 + 31 * SEC,
+      "call-dash",
+      "done",
+      "已在網頁顯示儀表板「我的股票儀表板」，共 11 檔。",
+    ),
+    reply(
+      904,
+      "k-1",
+      DASH0 + 41 * SEC,
+      "儀表板放了 11 檔：帳本持有 2330、0050、00878、2886、NVDA、QQQ，帳本有價格紀錄的 2317、2454、6669、AAPL、LLY。收盤價截至 2026-12-08，新聞與事件來自搜尋。要新增或移除哪幾檔嗎？",
+    ),
+  ],
+};
+
 // ---- MCP servers and built-in plugins ----
 
 const server = (
@@ -1685,6 +1710,15 @@ const TOOL_SCENES: Scene[] = [
       ...both(title),
     };
   }),
+  {
+    name: "儀表板：持有與關注的股票",
+    relay: online,
+    answers: answers({
+      talks: { "c-dash": STOCK_DASHBOARD },
+      convs: [conv("c-dash", DASHBOARD_CONV, 2 * HOUR), ...CONVS],
+    }),
+    ...both(DASHBOARD_CONV),
+  },
 ];
 
 /** Every scene, by number from 1: the 20 screens first. */
