@@ -11,6 +11,8 @@
   border-radius: var(--r-sm);
   background: var(--side);
   font: 12.5px/1.5 var(--mono);
+  /* The mono font joins >= and == into one glyph; the owner approves the characters the terminal prints. */
+  font-variant-ligatures: none;
   white-space: pre;
   tab-size: 4;
 }
