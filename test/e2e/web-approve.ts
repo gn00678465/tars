@@ -77,7 +77,9 @@ const TYPES: Record<string, string> = {
 /**
  * The Worker and the DO on one port: the built page, the browsers' /ws, and the local end's
  * link. Each browser gets a connection id and an open frame with the JWT `jwt()` signs; frames
- * between the two sides pass as the DO passes them. `frames` keeps what the local end sent.
+ * between the two sides pass as the DO passes them. `frames` keeps what the local end sent,
+ * `fromBrowsers` what the pages sent. `cut` drops a page's connection as a network would;
+ * `loseDecided` keeps the next script.decide.result from its page and cuts that page instead.
  */
 function startRelay(web: string, jwt: () => Promise<string>) {
   let link: ServerWebSocket<Side> | undefined;
@@ -85,6 +87,9 @@ function startRelay(web: string, jwt: () => Promise<string>) {
   const frames: Frame[] = [];
   const opened: string[] = [];
   const closes: { conn: string; code: number }[] = [];
+  const fromBrowsers: Msg[] = [];
+  let loseDecided = false;
+  const cut = (conn: string) => browsers.get(conn)?.close(1012, "");
   const toLink = (f: Frame) => link?.send(JSON.stringify(f));
   const server = Bun.serve<Side>({
     hostname: "127.0.0.1",
@@ -140,7 +145,9 @@ function startRelay(web: string, jwt: () => Promise<string>) {
         if (d.side === "browser") {
           if (data === "ping") return void ws.send("pong");
           try {
-            toLink({ t: "msg", conn: d.conn, m: JSON.parse(data) });
+            const m = JSON.parse(data) as Msg;
+            fromBrowsers.push(m);
+            toLink({ t: "msg", conn: d.conn, m });
           } catch {
             // A page sends JSON only.
           }
@@ -149,6 +156,10 @@ function startRelay(web: string, jwt: () => Promise<string>) {
         if (data === "ping") return void ws.send("pong");
         const f = JSON.parse(data) as Frame;
         frames.push(f);
+        if (f.t === "msg" && loseDecided && (f.m as Msg).kind === "script.decide.result") {
+          loseDecided = false;
+          return cut(f.to as string);
+        }
         if (f.t === "msg") browsers.get(f.to as string)?.send(JSON.stringify(f.m));
         if (f.t === "drop") {
           closes.push({ conn: f.conn as string, code: f.code as number });
@@ -169,6 +180,9 @@ function startRelay(web: string, jwt: () => Promise<string>) {
     frames,
     opened,
     closes,
+    fromBrowsers,
+    cut,
+    loseDecided: () => void (loseDecided = true),
     toLink,
     linked: () => link !== undefined,
     stop: () => server.stop(true),
@@ -505,12 +519,53 @@ async function inner(): Promise<number> {
       brief(swap),
     );
 
-    // --- Approved from the page.
+    // --- The connection drops while the review is shown: the local end forgot that showing, so
+    // the page reads the review again on its new connection instead of offering the old one.
+    const reviews = () => relay.fromBrowsers.filter((m) => m.kind === "script.review").length;
+    const reviewsBefore = reviews();
+    const cutOpened = relay.opened.length;
+    relay.cut(pageConn);
+    const secondConn = await until("the page's reconnect", () => relay.opened[cutOpened], 60_000);
+    await until("the review read again", () => reviews() > reviewsBefore, 60_000);
+    await pre.waitFor({ timeout: 30_000 });
+    await page.screenshot({ path: join(shots, "r2-1-review-after-reconnect.png"), fullPage: true });
+    check(
+      "reconnect-review",
+      "after a reconnect the page reads the review again on the new connection",
+      secondConn !== pageConn && reviews() === reviewsBefore + 1,
+      `review requests ${reviewsBefore} -> ${reviews()}; connections ${pageConn} -> ${secondConn}`,
+    );
+
+    // --- Approved from the page, and the answer lost: the connection drops before it arrives.
+    // On the next connection the page asks what became of probe and says it is in the library.
+    relay.loseDecided();
+    const decidedOpened = relay.opened.length;
     await typed.fill("probe");
     await page.getByRole("button", { name: "核可入庫" }).click();
-    const approvedNote = page.getByText(`已核可 probe（版本 ${version}）`);
+    await until("the cut after the approval", () => relay.opened[decidedOpened], 120_000);
+    const approvedNote = page.getByText(`已核可入庫：probe（版本 ${version}）`);
     await approvedNote.waitFor({ timeout: 120_000 });
+    await page.screenshot({
+      path: join(shots, "r2-2-approved-after-reconnect.png"),
+      fullPage: true,
+    });
     await page.screenshot({ path: join(shots, "5-approved.png"), fullPage: true });
+    const decides = relay.fromBrowsers.filter((m) => m.kind === "script.decide");
+    const asked = relay.fromBrowsers.filter((m) => m.kind === "script.state");
+    const lost = relay.frames
+      .filter((f) => f.t === "msg" && f.to === secondConn)
+      .map((f) => f.m as Msg)
+      .filter((m) => m.kind === "script.decide.result");
+    check(
+      "lost-answer",
+      "the approval's answer lost to a dropped connection: the page asks the script's state, says it is in the library, offers no form, and sent the approval once",
+      lost.length === 1 &&
+        (lost[0]?.p.outcome as { kind?: string } | undefined)?.kind === "approved" &&
+        asked.length >= 1 &&
+        decides.length === 2 &&
+        (await page.locator("form.script-confirm").count()) === 0,
+      `decide sent ${decides.length}; state asked ${asked.length}; lost ${JSON.stringify(lost[0])}`,
+    );
     const show = await run("show", "tars script show probe --json && tars script list --json");
     const shownJson = JSON.parse(show.stdout.trim().split("\n")[0] ?? "{}") as { version?: string };
     const afterList = lastJson(show.stdout) as unknown as { name: string; state: string }[];
@@ -524,7 +579,7 @@ async function inner(): Promise<number> {
         shownJson.version === version &&
         afterList.find((s) => s.name === "probe")?.state === "approved" &&
         record.gate3.via.kind === "web" &&
-        record.gate3.via.conn === pageConn &&
+        record.gate3.via.conn === secondConn &&
         record.gate2.review.report.startsWith("A second report"),
       `${brief(show)}; via ${JSON.stringify(record.gate3.via)}`,
     );
