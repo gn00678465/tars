@@ -1,6 +1,6 @@
 import { A2uiSurface, type ReactCatalogComponent } from "@a2ui/react";
 import { MessageProcessor, STRICT_VALIDATION, type SurfaceModel } from "@a2ui/web_core/v1_0";
-import { type ReactNode, useMemo } from "react";
+import { type ReactNode, useEffect, useRef, useState } from "react";
 import { DASHBOARD_CATALOG_ID, dashboardCatalog } from "./catalog.tsx";
 import "./dashboard.css";
 import { detailSpec, sparkSpec } from "./specs.ts";
@@ -61,6 +61,16 @@ export function dataModelOf(view: DashboardView) {
   };
 }
 
+/**
+ * A new day changes only which events are past. Rebuilding the surface would reset the owner's
+ * filters, sort, palette and open cards and redraw every chart, so write only the paths it changes.
+ */
+function showDay(surface: SurfaceModel<ReactCatalogComponent>, view: DashboardView) {
+  surface.dataModel.set("/upcoming", view.upcoming);
+  surface.dataModel.set("/cards", view.stocks);
+  view.stocks.forEach((s, i) => surface.dataModel.set(`/stocks/${i}/card`, s));
+}
+
 export type Built =
   | { readonly ok: true; readonly surface: SurfaceModel<ReactCatalogComponent> }
   | { readonly ok: false; readonly problem: string };
@@ -96,7 +106,13 @@ export default function DashboardSurface({
   view: DashboardView;
   invalid: ReactNode;
 }) {
-  const built = useMemo(() => buildDashboard(callId, view), [callId, view]);
+  const [built] = useState(() => buildDashboard(callId, view));
+  const written = useRef(view);
+  useEffect(() => {
+    if (!built.ok || written.current === view) return;
+    written.current = view;
+    showDay(built.surface, view);
+  }, [built, view]);
   if (!built.ok) return invalid;
   return <A2uiSurface surface={built.surface} />;
 }

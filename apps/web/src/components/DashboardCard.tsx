@@ -9,7 +9,7 @@ import {
   signedPercent,
   stockFigures,
 } from "@tars/protocol/dashboard";
-import { lazy, type ReactNode, Suspense, useMemo } from "react";
+import { lazy, type ReactNode, Suspense, useMemo, useSyncExternalStore } from "react";
 import type { DashboardView } from "./dashboard/view.ts";
 
 type ToolCall = Extract<WireItem, { kind: "tool_call" }>;
@@ -76,11 +76,29 @@ export function viewOf(d: Dashboard, today: string): DashboardView {
   };
 }
 
+const ownerToday = () => dayAt(new Date(), OWNER_ZONE);
+
+// A timer set for midnight can fire hours late after the computer sleeps, so check each minute;
+// a background tab's timers are throttled, so check again when it is shown.
+function watchDay(changed: () => void) {
+  const timer = setInterval(changed, 60_000);
+  document.addEventListener("visibilitychange", changed);
+  return () => {
+    clearInterval(timer);
+    document.removeEventListener("visibilitychange", changed);
+  };
+}
+
 export default function DashboardCard({ call, step }: { call: ToolCall; step: ReactNode }) {
-  const view = useMemo(() => {
-    const d = readCall(call.input, call.truncated);
-    return d === undefined ? undefined : viewOf(d, dayAt(new Date(), OWNER_ZONE));
-  }, [call.input, call.truncated]);
+  const dashboard = useMemo(
+    () => readCall(call.input, call.truncated),
+    [call.input, call.truncated],
+  );
+  const today = useSyncExternalStore(watchDay, ownerToday);
+  const view = useMemo(
+    () => (dashboard === undefined ? undefined : viewOf(dashboard, today)),
+    [dashboard, today],
+  );
   const fallback = (
     <>
       <p className="ui-form-fallback">儀表板內容不完整或格式不對，無法顯示。</p>
@@ -90,7 +108,7 @@ export default function DashboardCard({ call, step }: { call: ToolCall; step: Re
   if (view === undefined) return fallback;
   return (
     <Suspense fallback={null}>
-      <DashboardSurface callId={call.callId} view={view} invalid={fallback} />
+      <DashboardSurface key={call.callId} callId={call.callId} view={view} invalid={fallback} />
     </Suspense>
   );
 }

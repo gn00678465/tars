@@ -15,6 +15,18 @@ import { Thread as Rows } from "./Thread.tsx";
 
 const Thread = (props: Parameters<typeof Rows>[0]) => inScroller(<Rows {...props} />);
 
+const vega = vi.hoisted(() => ({ draws: 0 }));
+vi.mock("./dashboard/vega.ts", async (load) => {
+  const real = await load<typeof import("./dashboard/vega.ts")>();
+  return {
+    ...real,
+    draw: (...args: Parameters<typeof real.draw>) => {
+      vega.draws++;
+      return real.draw(...args);
+    },
+  };
+});
+
 const NOW = new Date("2026-12-09T12:00:00+08:00");
 const TODAY = "2026-12-09";
 
@@ -237,6 +249,60 @@ test("a card's next event is the first one from today, not the first one given",
   expect(meta("2317").some((t) => t?.startsWith("近期"))).toBe(false);
   expect(meta("2330")).toContain("近期：2026-12-10 財報 公布 11 月營收");
 });
+
+async function aNewDayKeepsTheOwnersView(start: string, nextDay: () => Promise<void>) {
+  vi.setSystemTime(new Date(start));
+  vega.draws = 0;
+  const root = await draw();
+  const summary = () =>
+    [...root.querySelectorAll(".dash-summary .dash-events li time")].map((t) => t.textContent);
+  const card = () =>
+    [...root.querySelectorAll(".dash-card")].find(
+      (c) => c.querySelector(".dash-sym")?.textContent === "2330",
+    ) as HTMLElement;
+  const head = () => card().querySelector(".dash-card-head") as HTMLButtonElement;
+  const taiwan = sample.stocks.filter((s) => s.market === "TW").map((s) => s.symbol);
+  await press(radio(root, "台股") as HTMLInputElement);
+  await press(root.querySelector(".dash-palette") as HTMLButtonElement);
+  await press(head());
+  expect(summary()[0]).toBe("2026-12-10");
+  await until(() => vega.draws >= root.querySelectorAll(".dash-vega").length || null, 50_000);
+  const drawn = vega.draws;
+
+  await nextDay();
+  await act(async () => new Promise((r) => setTimeout(r, 100)));
+  expect(vega.draws).toBe(drawn);
+  expect(summary()[0]).toBe("2026-12-11");
+  expect(
+    [...card().querySelectorAll(".dash-detail .dash-events li")].map((li) => li.textContent),
+  ).toEqual(["2026-12-10財報公布 11 月營收已過", "2026-12-11除息除息 7.0 元"]);
+  expect(cards(root)).toEqual(taiwan);
+  expect(radio(root, "台股")?.checked).toBe(true);
+  expect(root.querySelector(".dash")?.classList.contains("palette-intl")).toBe(true);
+  expect(head().getAttribute("aria-expanded")).toBe("true");
+}
+
+test(
+  "past Taipei midnight on an open page, yesterday's events leave the upcoming list",
+  { timeout: 60_000 },
+  async () => {
+    vi.useFakeTimers({ toFake: ["Date", "setInterval", "clearInterval"] });
+    await aNewDayKeepsTheOwnersView("2026-12-10T23:59:30+08:00", async () => {
+      await act(async () => void vi.advanceTimersByTime(60_000));
+    });
+  },
+);
+
+test(
+  "a tab shown again on a later day lists events from that day on",
+  { timeout: 60_000 },
+  async () => {
+    await aNewDayKeepsTheOwnersView("2026-12-10T12:00:00+08:00", async () => {
+      vi.setSystemTime(new Date("2026-12-11T08:00:00+08:00"));
+      await act(async () => void document.dispatchEvent(new Event("visibilitychange")));
+    });
+  },
+);
 
 test("held without a share count says so; a flat change is in neither rank", async () => {
   const input = structuredClone(sample);
