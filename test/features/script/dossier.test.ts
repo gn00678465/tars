@@ -293,6 +293,28 @@ describe("renderDossier", () => {
     ]);
   });
 
+  const NO_READ_ONLY_SUCCESS =
+    "!! every read-only trial failed: none shows a subcommand reading --out mounted read-only as tars chat mounts it; a subcommand that only writes is expected to fail there, one that reads is not";
+
+  test("read-only trials that all failed, as when the writable trial made no data, are flagged; one that exits 0 clears it", async () => {
+    const scripts = tempHome();
+    const submission = await submitted(scripts, writer("local-write", "fetch | query"), NOW);
+    const at = (minutes: number) => new Date(NOW.getTime() + minutes * 60_000);
+    const readOnly = { outReadOnly: true, outPath: ".evidence/probe" } as const;
+    await recordTrial(submission, { args: ["fetch"] }, { ...RESULT, exit: 1 }, at(0));
+    await recordTrial(submission, { args: ["query"], ...readOnly }, { ...RESULT, exit: 1 }, at(1));
+    await recordTrial(submission, { args: ["fetch"], ...readOnly }, { ...RESULT, exit: 2 }, at(2));
+    await attachReview(submission, "query failed: no database\n", NOW);
+    const warnings = async () =>
+      tarsLines(render(await gatherDossier(scripts, submission, NO_INDEX))).filter((l) =>
+        l.startsWith("!!"),
+      );
+    expect(await warnings()).toEqual([NO_READ_ONLY_SUCCESS]);
+
+    await recordTrial(submission, { args: ["query"], ...readOnly }, RESULT, at(3));
+    expect(await warnings()).toEqual([]);
+  });
+
   test("one read-only trial clears it, and a script that never takes --out is not flagged", async () => {
     for (const [effects, args, readOnly] of [
       ["local-write", "fetch | query", true],
