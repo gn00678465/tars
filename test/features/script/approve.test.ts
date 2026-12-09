@@ -197,7 +197,13 @@ describe("approve", () => {
       submission,
       { args: ["--title", "private text"] },
       { ...RESULT, exit: 3 },
-      new Date(),
+      new Date("2026-11-16T03:00:00Z"),
+    );
+    await recordTrial(
+      submission,
+      { args: ["query"], outReadOnly: true, outPath: "market" },
+      RESULT,
+      new Date("2026-11-16T03:01:00Z"),
     );
     await attachReview(submission, "tried an empty title\n", new Date());
     const outcome = await go(["n", "probe"]);
@@ -211,8 +217,20 @@ describe("approve", () => {
     expect(script.version).toBe(submission.version);
     const record = approvalOf(script);
     expect(record.gate1).toEqual({ time: submission.gate1Time, packages: 0 });
-    expect(record.gate2.trials.map((t) => [t.argsSha256, t.exit])).toEqual([
-      [sha256(JSON.stringify(["--title", "private text"])), 3],
+    expect(record.gate2.trials).toEqual([
+      {
+        time: "2026-11-16T03:00:00.000Z",
+        argsSha256: sha256(JSON.stringify(["--title", "private text"])),
+        exit: 3,
+        outReadOnly: false,
+      },
+      {
+        time: "2026-11-16T03:01:00.000Z",
+        argsSha256: sha256(JSON.stringify(["query"])),
+        exit: 0,
+        outReadOnly: true,
+        outPath: "market",
+      },
     ]);
     expect(record.gate2.review?.report).toBe("tried an empty title\n");
     expect(record.gate3).toEqual({

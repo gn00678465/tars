@@ -155,7 +155,7 @@ describe.skipIf(!sandboxed)("--out read-only in the real sandbox", async () => {
     const trialed = await submitted(scriptsDir, plainScript("market-open", OPEN_BODY));
     const run = await runTrial(
       trialed,
-      { args: [], timeoutMs: 60_000, outDir: out, outReadOnly: true },
+      { args: [], timeoutMs: 60_000, outDir: out, outReadOnly: true, outPath: "closed" },
       { host: ctx.host, toolchain, now: new Date() },
     );
     expect(run.stderr).toBe("");
@@ -164,6 +164,8 @@ describe.skipIf(!sandboxed)("--out read-only in the real sandbox", async () => {
       "mode=ro&immutable=1 [(612.5,)]",
     ]);
     expect(readdirSync(out)).toEqual(["market.db"]);
-    expect((await readEvidence(trialed)).trials.map((t) => t.outReadOnly)).toEqual([true]);
+    expect((await readEvidence(trialed)).trials.map((t) => [t.outReadOnly, t.outPath])).toEqual([
+      [true, "closed"],
+    ]);
   });
 });

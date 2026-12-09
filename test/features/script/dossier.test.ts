@@ -223,16 +223,23 @@ describe("renderDossier", () => {
     expect(tarsLines(text).filter((l) => l.startsWith("!!"))).toEqual([]);
   });
 
-  test("each trial says whether --out was mounted read-only", async () => {
+  test("each trial says whether --out was mounted read-only, and which directory under workspace/out", async () => {
     const scripts = tempHome();
     const submission = await submitted(scripts, plainScript("probe"), NOW);
-    await recordTrial(submission, { args: ["write"] }, RESULT, NOW);
-    const later = new Date(NOW.getTime() + 60_000);
-    await recordTrial(submission, { args: ["read"], outReadOnly: true }, RESULT, later);
+    const at = (minutes: number) => new Date(NOW.getTime() + minutes * 60_000);
+    await recordTrial(submission, { args: ["write"] }, RESULT, at(0));
+    await recordTrial(
+      submission,
+      { args: ["read"], outReadOnly: true, outPath: "market\u001b\nx" },
+      RESULT,
+      at(1),
+    );
+    await recordTrial(submission, { args: ["read"], outReadOnly: true }, RESULT, at(2));
     const text = render(await gatherDossier(scripts, submission, NO_INDEX));
     expect(tarsLines(text).filter((l) => l.startsWith("  out: "))).toEqual([
       "  out: writable evidence directory",
-      "  out: read-only, as tars chat mounts it for a listed subcommand",
+      "  out: read-only workspace/out/market\\x1b\\nx, as tars chat mounts it for a listed subcommand",
+      "  out: read-only, directory not recorded",
     ]);
   });
 
