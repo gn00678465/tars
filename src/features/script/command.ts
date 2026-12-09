@@ -64,6 +64,7 @@ export interface ScriptCommandContext {
 interface RunOptions {
   timeout: number;
   out?: string;
+  outReadOnly?: boolean;
   expectVersion?: string;
 }
 
@@ -213,6 +214,10 @@ Examples:
       "--expect-version <id>",
       "refuse to run unless the approved version is this one (tars chat pins what was approved)",
     )
+    .option(
+      "--out-read-only",
+      "mount --out read-only: the script reads it and cannot write there (tars chat's listed runs)",
+    )
     .description("Run an approved script in the sandbox, with only the secret it declares.")
     .addHelpText(
       "after",
@@ -291,6 +296,7 @@ Examples:
     timeoutMs: opts.timeout * 1000,
     ...(ctx.idempotencyKey() === undefined ? {} : { key: ctx.idempotencyKey() as string }),
     ...(opts.out === undefined ? {} : { outDir: await prepareOutDir(opts.out, ctx.outDirRules()) }),
+    ...(opts.outReadOnly === true ? { outReadOnly: true } : {}),
   });
 
   script

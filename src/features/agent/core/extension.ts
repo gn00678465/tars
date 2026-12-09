@@ -191,15 +191,17 @@ export function createTarsExtension(host: ExtensionHost, opts: ExtensionOptions)
       return result(`${REFUSAL_TEXT}\n原因：${TEXT.changed}`, "refused", { refusal: "changed" });
     }
     const listed =
-      again.kind === "approve" &&
-      approvals.listedBasis(again.fields, t.setup.autoSubcommands) !== undefined;
+      again.kind === "approve" && approvals.listedNoOut(again.fields, t.setup.autoSubcommands);
+    const argv = approvals.listedRun(db, id)
+      ? approvals.outReadOnly(again.canonicalArgv)
+      : again.canonicalArgv;
     const key = store.toolCallKey(db, id)?.key;
     const signal = ctx.abortSignal ?? new AbortController().signal;
     await host.faults?.("execute");
     store.setToolCallState(db, id, "running", { now: now() });
     let ran;
     try {
-      ran = await deps.runTars(again.canonicalArgv, again.timeoutMs, {
+      ran = await deps.runTars(argv, again.timeoutMs, {
         signal,
         ...(key === undefined ? {} : { key }),
         onSpawn: (pid, start) =>

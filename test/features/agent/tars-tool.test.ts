@@ -242,7 +242,6 @@ describe("classify: script run", () => {
     });
   });
 
-  // The model saw only "--timeout <秒>" and asked for 3600 twice: the range is on the line it reads.
   test("the tars tool's description gives the --timeout range classify holds", async () => {
     const line = TOOL_SPECS.find((t) => t.name === "tars")
       ?.description.split("\n")

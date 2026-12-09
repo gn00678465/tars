@@ -178,7 +178,7 @@ effort = "medium"        # low | medium | high | xhigh | max
 provider = "anthropic"   # 不帶 --model 時用哪一家
 # delete_archived_after_days = 90   # 封存超過這麼多天的對話，tars chat --delete-archived 會刪掉內容（保留花費）；不設是關閉
 
-# 網頁的 Auto 不出卡就執行的唯讀子指令：腳本名 = [-- 後第一個詞]。先確認那些子指令沒有寫檔或上傳的旗標。
+# 網頁的 Auto 不出卡就執行的唯讀子指令：腳本名 = [-- 後第一個詞]。帶 --out 時，--out 唯讀。先確認那些子指令沒有上傳的旗標。
 # [chat.auto_subcommands]
 # 腳本名稱 = ["query"]
 

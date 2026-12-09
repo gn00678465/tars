@@ -414,7 +414,7 @@ export function approvalGate(host: GateHost) {
       return undefined;
     }
 
-    const listed = approvals.listedBasis(first.fields, t.setup.autoSubcommands) !== undefined;
+    const listed = approvals.listedNoOut(first.fields, t.setup.autoSubcommands);
     const run = keyOnce(deps, { id, convId: conv }, first, listed);
     const reused = run?.reused === true;
     const fields = reused ? reusedFields(first.fields) : first.fields;

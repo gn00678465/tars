@@ -60,7 +60,7 @@ async function harness(list = LISTED): Promise<EngineHarness> {
 }
 
 let calls = 0;
-async function call(h: EngineHarness, argv: string[], convId?: string) {
+async function call(h: EngineHarness, argv: string[], convId?: string, fullAccess?: true) {
   h.fake.reply(tarsCall(`tu${++calls}`, argv), text("好"));
   const out: TurnOutcome = await h.engine.runTurn(
     {
@@ -69,6 +69,7 @@ async function call(h: EngineHarness, argv: string[], convId?: string) {
       effort: "medium",
       text: "查",
       ...(convId === undefined ? {} : { convId }),
+      ...(fullAccess === undefined ? {} : { fullAccess }),
     },
     h.frontend,
     new AbortController().signal,
@@ -139,13 +140,40 @@ describe("Auto runs the owner's listed read-only subcommands (config.toml)", () 
     ["the right word in another case", ledger("--", "Query")],
     ["a listed word that is not the first after --", ledger("--", "add", "query")],
     ["nothing after --", ledger("--")],
-    ["--out before -- (it writes here)", ledger("--out", "out/report", "--", "query")],
+    ["add with --out, not listed", ledger("--out", "out/report", "--", "add")],
     ["another script, not listed", ["script", "run", "other-ledger", "--", "query"]],
   ])("Auto asks: %s", async (_, argv) => {
     const h = await harness();
     auto(h);
     await call(h, argv);
     asked(h);
+  });
+
+  test("a listed query with --out in Auto: no card, recorded on the list, --out read-only", async () => {
+    const h = await harness();
+    auto(h);
+    const { result } = await call(h, ledger("--out", "out/report", "--", "query"));
+    expect(h.frontend.approvals).toHaveLength(0);
+    expect(rows(h.db)).toEqual([
+      { state: "approved", decided_via: "auto", auto_basis: "allowlist:fava-ledger query" },
+    ]);
+    expect(result?.text).toMatch(/ran .* --out \S+\/out\/report --out-read-only -- query\n/);
+  });
+
+  test("Manual: a listed query with --out asks, and the person's approval leaves --out writable", async () => {
+    const h = await harness();
+    const { result } = await call(h, ledger("--out", "out/report", "--", "query"));
+    asked(h);
+    expect(result?.text).toMatch(/ran .* --out \S+\/out\/report -- query\n/);
+  });
+
+  test("full access lets a listed query with --out through before the list: --out writable", async () => {
+    const h = await harness();
+    auto(h);
+    const { convId } = await call(h, [], undefined, true);
+    const { result } = await call(h, ledger("--out", "out/report", "--", "query"), convId);
+    expect(rows(h.db).map((r) => r.auto_basis)).toEqual(["full_access"]);
+    expect(result?.text).toMatch(/ran .* --out \S+\/out\/report -- query\n/);
   });
 
   test.each([

@@ -37,6 +37,7 @@ export interface ExecuteOptions {
   readonly args: readonly string[];
   readonly timeoutMs: number;
   readonly outDir?: string;
+  readonly outReadOnly?: boolean;
   /** The run's TARS_IDEMPOTENCY_KEY; without one the run gets a fresh key of its own. */
   readonly key?: string;
 }
@@ -262,6 +263,7 @@ export function sandboxJob(
     ...(given.secret === undefined ? {} : { secret: given.secret }),
     urls: given.urls,
     ...(opts.outDir === undefined ? {} : { outDir: opts.outDir }),
+    ...(opts.outReadOnly === true ? { outReadOnly: true } : {}),
     timeoutMs: opts.timeoutMs,
     key: opts.key ?? randomBytes(16).toString("hex"),
   };

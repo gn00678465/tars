@@ -315,26 +315,52 @@ export function conversationEligible(db: Database, approvalId: string): boolean 
   return f.dangerous !== true && toolCallKey(db, r.toolCallId)?.reused !== true;
 }
 
+// script run <name> --expect-version <v> --timeout <s> [--out <dir>] -- <sub> …
+const OUT_AT = 7;
+
+const hasOut = (argv: readonly string[]) => argv[OUT_AT] === "--out";
+
 /**
  * M5: a subcommand the owner listed in config.toml as read-only, run by Auto with no approval
- * before it; the basis says which. Only the canonical shape with nothing between the name and --
- * but what tars-tool adds (--expect-version, --timeout): --out writes here. A dangerous
- * subcommand is never read-only, whatever the list says: its run keeps the unknown-end mark and
- * the reused key (M5-D2).
+ * before it; the basis says which. Its --out, if any, is mounted read-only (listedRun). A
+ * dangerous subcommand is never read-only, whatever the list says (M5-D2).
  */
 export function listedBasis(
   fields: ScriptFields,
   listed: Readonly<Record<string, readonly string[]>>,
 ): string | undefined {
   if (fields.dangerous === true) return undefined;
-  // script run <name> --expect-version <v> --timeout <s> -- <sub> …: -- at 7; --out moves it on.
   const end = fields.argv.indexOf("--");
   const sub = fields.argv[end + 1];
-  if (end !== 7 || sub === undefined || !Object.hasOwn(listed, fields.script)) return undefined;
+  if (end !== OUT_AT + (hasOut(fields.argv) ? 2 : 0) || sub === undefined) return undefined;
+  if (!Object.hasOwn(listed, fields.script)) return undefined;
   return listed[fields.script]?.includes(sub) === true
     ? `${ALLOWLIST}${fields.script} ${sub}`
     : undefined;
 }
+
+/**
+ * Listed with no --out: read-only whoever approves it, so its run has no unknown-end mark and
+ * never reuses a key (M5-D2). With --out it is read-only only when Auto lets it through on the
+ * list, which the gate decides after the key.
+ */
+export const listedNoOut = (
+  fields: ScriptFields,
+  listed: Readonly<Record<string, readonly string[]>>,
+): boolean => !hasOut(fields.argv) && listedBasis(fields, listed) !== undefined;
+
+/** The row the gate wrote, not the list read again: the mount follows the recorded auto_basis. */
+export function listedRun(db: Database, toolCallId: string): boolean {
+  const r = db
+    .query("SELECT auto_basis FROM approvals WHERE tool_call_id = ? AND decided_via = 'auto'")
+    .get(toolCallId) as { auto_basis: string | null } | null;
+  return r?.auto_basis?.startsWith(ALLOWLIST) === true;
+}
+
+export const outReadOnly = (argv: readonly string[]): readonly string[] =>
+  hasOut(argv)
+    ? [...argv.slice(0, OUT_AT + 2), "--out-read-only", ...argv.slice(OUT_AT + 2)]
+    : argv;
 
 // --- The Pi engine's approvals (contract 7): one row per tool call, decided once.
 

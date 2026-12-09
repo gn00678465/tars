@@ -24,6 +24,7 @@ export interface SandboxJob {
   /** TARS_URL_<name> for each host: name the script declares. */
   readonly urls?: Readonly<Record<string, string>>;
   readonly outDir?: string;
+  readonly outReadOnly?: boolean;
   readonly timeoutMs: number;
   /** TARS_IDEMPOTENCY_KEY: not a secret, the same for a run tars chat repeats after an unknown end. */
   readonly key: string;
@@ -86,15 +87,17 @@ export function sandboxFilesystem(job: SandboxJob, host: SandboxHost, extra: rea
     "/run/user",
   ];
   const baseRead = [job.script, job.venv, host.seccomp];
+  const out = job.outDir ? [job.outDir] : [];
+  const writable = job.outReadOnly === true ? [] : out;
   return {
     denyRead,
-    allowRead: [...baseRead, ...extra],
-    allowWrite: job.outDir ? [job.outDir] : [],
+    allowRead: [...baseRead, ...(job.outReadOnly === true ? out : []), ...extra],
+    allowWrite: writable,
     // sandbox-runtime denies <cwd>/.git/hooks and .git/config only once <cwd>/.git exists, so a
     // script could plant a repository whose hooks and core.fsmonitor run when the user's shell runs
     // git in --out. Denying .git itself makes bwrap abort when .git exists, because the library
     // still stubs .git/config inside the read-only .git.
-    denyWrite: job.outDir ? [join(job.outDir, ".git/hooks"), join(job.outDir, ".git/config")] : [],
+    denyWrite: writable.flatMap((d) => [join(d, ".git/hooks"), join(d, ".git/config")]),
   };
 }
 
