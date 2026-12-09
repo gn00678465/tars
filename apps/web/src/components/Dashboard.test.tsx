@@ -1,0 +1,331 @@
+// @vitest-environment jsdom
+import type { ServerMessage, WireItem } from "@tars/protocol";
+import { DASHBOARD_TOOL } from "@tars/protocol/dashboard";
+import { act } from "react";
+import { afterEach, expect, test } from "vite-plus/test";
+import { App } from "../App.tsx";
+import { render } from "../render.ts";
+import { initial, type State } from "../state.ts";
+import { inScroller, press, server, socketHarness } from "../testing.ts";
+import { DASHBOARD_SHOW } from "./Dashboard.tsx";
+import { readCall, viewOf } from "./DashboardCard.tsx";
+import { buildDashboard, dataModelOf } from "./dashboard/DashboardSurface.tsx";
+import sample from "./stock-dashboard.sample.json";
+import { Thread as Rows } from "./Thread.tsx";
+
+const Thread = (props: Parameters<typeof Rows>[0]) => inScroller(<Rows {...props} />);
+
+afterEach(() => {
+  document.body.innerHTML = "";
+});
+
+const T = "turn-00000001";
+const CALL = "call-dash-0001";
+
+function items(over: { input?: string; truncated?: boolean; status?: string | null }): WireItem[] {
+  const list: WireItem[] = [
+    {
+      seq: 1,
+      turn: T,
+      kind: "tool_call",
+      callId: CALL,
+      name: DASHBOARD_SHOW,
+      input: over.input ?? JSON.stringify(sample),
+      truncated: over.truncated ?? false,
+    },
+  ];
+  if (over.status !== null)
+    list.push({
+      seq: 2,
+      turn: T,
+      kind: "tool_result",
+      callId: CALL,
+      status: over.status ?? "done",
+      text: "已在網頁顯示儀表板。",
+      truncated: false,
+    });
+  return list;
+}
+
+const state = (list: WireItem[]) =>
+  ({ ...initial, connection: "open", conv: "conv-1", items: list }) satisfies State;
+
+async function until<T>(get: () => T | null | undefined, ms = 5_000): Promise<T> {
+  const end = Date.now() + ms;
+  for (;;) {
+    const v = get();
+    if (v !== null && v !== undefined) return v;
+    if (Date.now() > end) throw new Error("timed out");
+    await act(async () => new Promise((r) => setTimeout(r, 10)));
+  }
+}
+
+async function draw(list: WireItem[] = items({})) {
+  const { root } = await render(<Thread state={state(list)} />);
+  await until(() => root.querySelector(".dash-grid"));
+  return root;
+}
+
+const cards = (root: HTMLElement) =>
+  [...root.querySelectorAll(".dash-card .dash-sym")].map((e) => e.textContent);
+const radio = (root: HTMLElement, text: string) =>
+  [...root.querySelectorAll<HTMLLabelElement>(".dash-controls label")]
+    .find((l) => l.textContent?.startsWith(text))
+    ?.querySelector("input") ?? null;
+
+test("the page names the tool as the protocol does", () => {
+  expect(DASHBOARD_SHOW).toBe(DASHBOARD_TOOL);
+});
+
+test("eleven cards in the input's order, under a frame the model cannot draw", async () => {
+  const root = await draw();
+  expect(root.querySelector(".dash-by")?.textContent).toBe("儀表板（由 TARS 產生）");
+  expect(root.querySelector(".dash-title")?.textContent).toBe(sample.title);
+  expect(cards(root)).toEqual(sample.stocks.map((s) => s.symbol));
+  expect(root.querySelector(".dash-asof")?.textContent).toBe("資料截至 2026-12-08");
+});
+
+test("the summary: biggest movers of the month with signs, then events from the last close on", async () => {
+  const root = await draw();
+  const view = viewOf(readCall(JSON.stringify(sample), false) ?? (undefined as never));
+  const month = view.stocks.filter((s) => s.change1m !== null);
+  const best = month.toSorted((a, b) => (b.change1m ?? 0) - (a.change1m ?? 0))[0];
+  const movers = root.querySelectorAll(".dash-movers ol")[0]?.querySelectorAll("li") ?? [];
+  expect(movers[0]?.textContent).toContain(best?.symbol);
+  expect(movers[0]?.querySelector(".dash-change")?.textContent).toMatch(/^\+\d+\.\d\d%$/);
+  expect(movers[0]?.querySelector(".dash-change")?.className).toContain("up");
+  const events = [...root.querySelectorAll(".dash-summary .dash-events li")].map(
+    (li) => li.querySelector("time")?.textContent,
+  );
+  expect(events).toEqual([
+    "2026-12-10",
+    "2026-12-11",
+    "2026-12-17",
+    "2026-12-22",
+    "2026-12-22",
+    "2027-01-29",
+  ]);
+  const day = [...root.querySelectorAll<HTMLButtonElement>(".dash-summary button")].find(
+    (b) => b.textContent === "單日",
+  );
+  await press(day as HTMLButtonElement);
+  expect(day?.getAttribute("aria-pressed")).toBe("true");
+});
+
+test("filters by market and kind with counts, keyboard radios; sorts by change or symbol", async () => {
+  const root = await draw();
+  expect(radio(root, "美股")?.parentElement?.textContent).toBe("美股（4）");
+  expect(radio(root, "台股")?.parentElement?.textContent).toBe("台股（7）");
+  await press(radio(root, "美股") as HTMLInputElement);
+  expect(cards(root)).toEqual(["NVDA", "AAPL", "QQQ", "LLY"]);
+  expect(root.querySelector("[aria-live]")?.textContent).toBe("顯示 4 檔，共 11 檔");
+  await press(radio(root, "ETF") as HTMLInputElement);
+  expect(cards(root)).toEqual(["QQQ"]);
+  await press(radio(root, "全部") as HTMLInputElement);
+  await press(
+    [...root.querySelectorAll<HTMLInputElement>(".dash-controls input")].find(
+      (i) => i.value === "all" && i.checked === false,
+    ) as HTMLInputElement,
+  );
+  expect(cards(root).length).toBe(11);
+  const select = root.querySelector<HTMLSelectElement>(".dash-sort select") as HTMLSelectElement;
+  await act(async () => {
+    select.value = "symbol";
+    select.dispatchEvent(new Event("change", { bubbles: true }));
+  });
+  expect(cards(root)).toEqual(sample.stocks.map((s) => s.symbol).toSorted());
+  await act(async () => {
+    select.value = "1m-desc";
+    select.dispatchEvent(new Event("change", { bubbles: true }));
+  });
+  const order = cards(root);
+  expect(order.slice(-2).toSorted()).toEqual(["6669", "LLY"]);
+  const view = viewOf(readCall(JSON.stringify(sample), false) ?? (undefined as never));
+  const m = (sym: string | null) => view.stocks.find((s) => s.symbol === sym)?.change1m ?? 0;
+  for (let i = 1; i < 9; i++)
+    expect(m(order[i - 1] ?? null)).toBeGreaterThanOrEqual(m(order[i] ?? null));
+});
+
+test("changes carry + or −; a short history says so instead of a number", async () => {
+  const root = await draw();
+  const card = (sym: string) =>
+    [...root.querySelectorAll(".dash-card")].find(
+      (c) => c.querySelector(".dash-sym")?.textContent === sym,
+    );
+  for (const sym of ["6669", "LLY"])
+    expect(card(sym)?.querySelectorAll(".dash-change")[1]?.textContent).toBe("近 1 月 資料不足");
+  for (const c of root.querySelectorAll(".dash-card .dash-change:not(.flat)"))
+    expect(c.textContent).toMatch(/ [+−]\d+\.\d\d%$/);
+  expect(card("6669")?.querySelector(".dash-meta")?.textContent).toBe(
+    "收盤 2026-12-08，4 個交易日",
+  );
+});
+
+test("the palette switch swaps rise and fall colours, Taiwan's first", async () => {
+  const root = await draw();
+  const dash = root.querySelector(".dash") as HTMLElement;
+  const button = root.querySelector<HTMLButtonElement>(".dash-palette") as HTMLButtonElement;
+  expect(dash.classList.contains("palette-tw")).toBe(true);
+  expect(button.textContent).toBe("配色：台股（紅漲綠跌）");
+  await press(button);
+  expect(dash.classList.contains("palette-intl")).toBe(true);
+  expect(button.getAttribute("aria-pressed")).toBe("true");
+  expect(button.textContent).toBe("配色：國際（綠漲紅跌）");
+});
+
+test("a card opens to its detail: 52 weeks, the holding, every close as a table", async () => {
+  const root = await draw();
+  const head = root.querySelector<HTMLButtonElement>(".dash-card-head") as HTMLButtonElement;
+  expect(head.getAttribute("aria-expanded")).toBe("false");
+  await press(head);
+  expect(head.getAttribute("aria-expanded")).toBe("true");
+  const detail = root.querySelector(".dash-detail") as HTMLElement;
+  expect(detail.textContent).toContain("52 週區間1415 – 2705");
+  expect(detail.textContent).toContain("40 股，平均成本 NT$ 663.75（帳本 Assets:Broker:TW）");
+  const rows = detail.querySelectorAll("table tbody tr");
+  expect(rows.length).toBe(sample.stocks[0]?.closes.length);
+  expect(detail.querySelector("meter")?.getAttribute("aria-label")).toMatch(
+    /^現價 \d+ 位於 52 週區間的 \d+%$/,
+  );
+  await press(head);
+  expect(root.querySelector(".dash-detail")).toBeNull();
+});
+
+test("news opens its https source in a new tab without the opener, its host beside it", async () => {
+  const root = await draw();
+  const links = [...root.querySelectorAll<HTMLAnchorElement>("a")];
+  expect(links.length).toBeGreaterThan(0);
+  for (const a of links) {
+    expect(a.closest(".dash-news")).not.toBeNull();
+    expect(a.protocol).toBe("https:");
+    expect(a.target).toBe("_blank");
+    expect(a.rel).toBe("noopener noreferrer");
+    expect(a.parentElement?.querySelector(".dash-source")?.textContent).toContain(a.hostname);
+  }
+});
+
+test(
+  "charts are Vega SVG from the page's templates, labelled for a screen reader",
+  { timeout: 60_000 },
+  async () => {
+    const root = await draw();
+    const svg = await until(
+      () =>
+        root.querySelector(".dash-spark svg") ??
+        (root.querySelector(".dash-spark .dash-none")
+          ? (() => {
+              throw new Error("vega failed");
+            })()
+          : null),
+      50_000,
+    );
+    const img = svg.closest('[role="img"]');
+    expect(img?.getAttribute("aria-label") ?? "").toContain(
+      "2330 台積電 收盤價，2026-11-05 至 2026-12-08",
+    );
+    expect(svg.querySelector("[aria-label]")).toBeNull();
+    const model = dataModelOf(
+      viewOf(readCall(JSON.stringify(sample), false) ?? (undefined as never)),
+    );
+    for (const s of model.stocks) {
+      const text = JSON.stringify([s.spark, s.detail]);
+      for (const key of ['"url"', '"usermeta"', '"transform"', '"signals"', '"expr"', '"href"'])
+        expect(text).not.toContain(key);
+    }
+    expect(root.querySelector("style")).toBeNull();
+  },
+);
+
+test("drawn only once the local end reports it shown", async () => {
+  for (const status of [null, "failed"]) {
+    const { root } = await render(<Thread state={state(items({ status }))} />);
+    await act(async () => new Promise((r) => setTimeout(r, 50)));
+    expect(root.querySelector(".dash")).toBeNull();
+    expect(root.querySelector(".ui-form-fallback")).toBeNull();
+    document.body.innerHTML = "";
+  }
+});
+
+test(
+  "a shown dashboard cut short or not allowed is a line instead",
+  { timeout: 30_000 },
+  async () => {
+    for (const over of [
+      { truncated: true },
+      { input: "{not json" },
+      { input: JSON.stringify({ ...sample, spec: { mark: "line" } }) },
+      {
+        input: JSON.stringify({
+          ...sample,
+          stocks: [
+            {
+              ...sample.stocks[0],
+              news: [{ ...sample.stocks[0]?.news[0], url: "javascript:alert(1)" }],
+            },
+          ],
+        }),
+      },
+    ]) {
+      const { root } = await render(<Thread state={state(items(over))} />);
+      const line = await until(() => root.querySelector(".ui-form-fallback"));
+      expect(line.textContent).toBe("儀表板內容不完整或格式不對，無法顯示。");
+      expect(root.querySelector(".dash")).toBeNull();
+      document.body.innerHTML = "";
+    }
+  },
+);
+
+test("the A2UI surface validates strictly", () => {
+  const view = viewOf(readCall(JSON.stringify(sample), false) ?? (undefined as never));
+  const built = buildDashboard(CALL, view);
+  expect(built.ok ? "ok" : built.problem).toBe("ok");
+});
+
+async function reopen(status: string | null) {
+  const h = socketHarness();
+  const r = await render(<App socket={h.socket} now={h.now} />);
+  await act(async () => h.last().ready());
+  const receive = (m: ServerMessage) => act(async () => h.last().receive(m));
+  const conv = "0a1b2c3d-0000-4000-8000-00000000000b";
+  await receive(server("relay.status", { online: true, localSince: 1 }));
+  await receive(
+    server("conv.list.result", {
+      convs: [{ id: conv, title: "股票", provider: "anthropic", model: "m", updatedAt: 1 }],
+    }),
+  );
+  await act(async () => r.root.querySelector<HTMLButtonElement>(".side-bar .conv")?.click());
+  await receive(
+    server(
+      "conv.snapshot",
+      {
+        epoch: "epoch-1",
+        more: true,
+        items: [
+          ...items({ status }),
+          {
+            seq: 3,
+            turn: T,
+            kind: "assistant",
+            text: "畫好了。",
+            truncated: false,
+            state: "complete",
+          },
+        ],
+      },
+      { conv },
+    ),
+  );
+  return r;
+}
+
+test("a reloaded page draws it from the snapshot; a call there without its result is not drawn", async () => {
+  const shown = await reopen("done");
+  await until(() => shown.root.querySelector(".dash-grid"));
+  expect(shown.root.querySelector(".dash-title")?.textContent).toBe(sample.title);
+  shown.unmount();
+  document.body.innerHTML = "";
+  const pending = await reopen(null);
+  await act(async () => new Promise((r) => setTimeout(r, 50)));
+  expect(pending.root.querySelector(".dash")).toBeNull();
+  pending.unmount();
+});

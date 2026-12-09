@@ -59,6 +59,10 @@
   --warn-soft: #3a2019;
   --warn-ink: #1c0f0b;
   --ok: #7fb894;
+  /* The one exception to "colour is a state only", by the owner's decision: a dashboard's rise
+     and fall, always shown with a + or − sign too. */
+  --up: #f07474;
+  --down: #4fbf85;
   --r-xs: 4px;
   --r-sm: 6px;
   --r: 10px;

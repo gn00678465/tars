@@ -39,6 +39,7 @@ import {
 import { effortName } from "./RunSetup.tsx";
 import { clock, duration, hhmm } from "./time.ts";
 import { Chart, CHART_SHOW } from "./Chart.tsx";
+import { Dashboard, DASHBOARD_SHOW } from "./Dashboard.tsx";
 import { type FormHooks, UI_SHOW, UiForm } from "./UiForm.tsx";
 import { Marker } from "./ui/marker.tsx";
 import { MessageScrollerItem } from "./ui/message-scroller.tsx";
@@ -445,7 +446,7 @@ function replyUsages(rest: readonly WireItem[]): Usages {
 }
 
 const drawNow = (tool: string, result: ToolResult | undefined) =>
-  tool === CHART_SHOW
+  tool === CHART_SHOW || tool === DASHBOARD_SHOW
     ? result?.status === "done"
     : result === undefined || result.status === "done";
 
@@ -479,6 +480,8 @@ function One({
       if (!drawNow(item.name, result)) return null;
       if (item.name === CHART_SHOW)
         return <Chart call={item} step={<ToolStep call={item} result={result} />} />;
+      if (item.name === DASHBOARD_SHOW)
+        return <Dashboard call={item} step={<ToolStep call={item} result={result} />} />;
       if (item.name !== UI_SHOW) return null;
       return (
         <UiForm
