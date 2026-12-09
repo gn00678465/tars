@@ -45,6 +45,7 @@ import {
 } from "./remote-frontend.ts";
 import { answerMcp, type McpRequest } from "./mcp.ts";
 import { answerWiki, type WikiRequest } from "./wiki.ts";
+import type { ScriptGate } from "./scripts.ts";
 import type { ReasonData, UserItem } from "../agent/types.ts";
 import { convContext } from "./context.ts";
 import { catalogTable, priceWarnings } from "./prices.ts";
@@ -97,6 +98,7 @@ export interface DispatchDeps {
   readonly secrets: Pick<SecretStore, "get">;
   /** The owner's MCP servers, for the Plugin page. */
   readonly mcp: McpService;
+  readonly scripts: ScriptGate;
   /** For the OpenRouter endpoint a transcription goes to: e2e points it at a fake. */
   readonly env: Env;
   warn(line: string): void;
@@ -110,6 +112,7 @@ interface Current {
 }
 
 type Of<K extends ClientMessage["kind"]> = Extract<ClientMessage, { kind: K }>;
+type ScriptRequest = Of<"script.pending" | "script.review" | "script.decide">;
 
 /** How a turn starts besides its text; uiCall only with a conversation (a sent form). */
 interface Start {
@@ -238,6 +241,7 @@ export class Dispatch {
     for (const q of this.queues.values()) q.cancelled = true;
     this.queues.clear();
     this.registry.clear();
+    this.d.scripts.clear();
   }
 
   /** A malformed frame or a failing handler is logged, never the end of the process. */
@@ -247,6 +251,7 @@ export class Dispatch {
       else if (frame.t === "close") {
         this.registry.remove(frame.conn);
         this.voices.get(frame.conn)?.abort();
+        this.d.scripts.forget(frame.conn);
         this.d.log.log("conn", { state: "closed", connId: store.shortId(frame.conn) });
         this.d.changed();
       } else await this.message(frame.conn, frame.m);
@@ -420,6 +425,60 @@ export class Dispatch {
       case "mcp.tools":
       case "mcp.tool.policy":
         return this.plugin(conn, m);
+      case "script.pending":
+      case "script.review":
+      case "script.decide":
+        return this.script(conn, m);
+    }
+  }
+
+  /**
+   * 入庫核可 from the page (serve/scripts.ts). An approval runs beside the connection's queue, as
+   * a transcription does: building the venv may take longer than the page waits for a pong.
+   */
+  private async script(conn: string, m: ScriptRequest): Promise<void> {
+    const reg = this.registry.get(conn);
+    if (reg === undefined || !this.registry.valid(conn))
+      return this.reply(conn, "nack", "auth_expired", m.id);
+    const { scripts } = this.d;
+    switch (m.kind) {
+      case "script.pending":
+        return this.d.hub.send(
+          conn,
+          message(this.d.hub, "script.pending.result", await scripts.pending(), { re: m.id }),
+        );
+      case "script.review":
+        return this.d.hub.send(
+          conn,
+          message(
+            this.d.hub,
+            "script.review.result",
+            { name: m.p.name, review: await scripts.review(conn, m.p.name) },
+            { re: m.id },
+          ),
+        );
+      case "script.decide": {
+        if (m.p.decision === "approve" && scripts.busy)
+          return this.reply(conn, "nack", "busy", m.id);
+        const { name } = m.p;
+        void scripts
+          .decide(reg, m.p)
+          .catch((err: unknown) => {
+            this.d.log.log("warning", { kind: m.kind, ...errorName(err) });
+            return { kind: "refused" as const, message: "the local end failed; see agent.log" };
+          })
+          .then(async (outcome) => {
+            this.d.hub.send(
+              conn,
+              message(this.d.hub, "script.decide.result", { name, outcome }, { re: m.id }),
+            );
+            if (outcome.kind !== "approved" && outcome.kind !== "already-approved") return;
+            const status = await this.status().catch(() => undefined);
+            if (status !== undefined)
+              broadcast(this.d.hub, () => ({ ...status, id: this.d.hub.newId() }) as ServerMessage);
+          });
+        return;
+      }
     }
   }
 
@@ -1121,6 +1180,7 @@ export class Dispatch {
       access: true,
       timeZone: this.d.engine.timeZone.slice(0, 64),
       voice: await this.voiceReady(config),
+      scriptsAwaiting: await this.d.scripts.awaiting().catch(() => 0),
       ...(this.d.certExpiresAt?.() === undefined
         ? {}
         : { certExpiresAt: this.d.certExpiresAt() as number }),

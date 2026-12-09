@@ -28,6 +28,7 @@ import { adjust } from "../../../src/features/agent/ledger.ts";
 import * as approvals from "../../../src/features/agent/approvals.ts";
 import * as questions from "../../../src/features/agent/questions.ts";
 import * as store from "../../../src/features/agent/store.ts";
+import { ScriptGate } from "../../../src/features/serve/scripts.ts";
 import { Dispatch, DROP } from "../../../src/features/serve/dispatch.ts";
 import { wireLookup } from "../../../src/features/serve/wire.ts";
 import type { Verdict } from "../../../src/features/serve/access.ts";
@@ -165,6 +166,14 @@ async function setup(
     certExpiresAt: () => CERT_EXPIRES,
     secrets: h.secrets,
     mcp: h.mcp,
+    scripts: new ScriptGate({
+      scriptsDir: h.paths.scripts,
+      gate: () => {
+        throw new Error("no approval in this test");
+      },
+      now: timers.now,
+      log: log,
+    }),
     env,
     warn: () => undefined,
   });

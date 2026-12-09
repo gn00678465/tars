@@ -14,12 +14,14 @@ import { loopbackUrl } from "../agent/provider.ts";
 import * as approvals from "../agent/approvals.ts";
 import { runSelf } from "../agent/tars-tool.ts";
 import { loadScript, scriptsLayout } from "../script/library.ts";
+import { scriptRuntime } from "../script/runtime.ts";
 import { secretName } from "../script/secret.ts";
 import { AccessVerifier, realTimers, Registry, type Timers } from "./access.ts";
 import { Dispatch, DROP } from "./dispatch.ts";
 import { bunSocket, Link, type LinkInit, type LinkSocket } from "./link.ts";
 import { NOTIFY_TIMEOUT_MS, Notifier } from "./notify.ts";
 import { broadcast, linkSend, message, type Hub } from "./remote-frontend.ts";
+import { ScriptGate } from "./scripts.ts";
 import {
   readStatus,
   STATUS_EVERY_MS,
@@ -228,6 +230,20 @@ export async function serve(ctx: ServeContext): Promise<number> {
       warn,
       log,
     };
+    const runtime = scriptRuntime(ctx.env, process.cwd());
+    const scripts = new ScriptGate({
+      scriptsDir: paths.scripts,
+      gate: () => ({
+        scriptsDir: paths.scripts,
+        toolchain: runtime.toolchain(),
+        osv: runtime.osv(),
+        outDirRules: runtime.outDirRules,
+        now: () => ctx.now(),
+        hosts: runtime.hosts,
+      }),
+      now,
+      log,
+    });
     // Read with the keys the link uses; the page shows it on the status bar.
     let certExpiresAt: number | undefined;
     dispatch = new Dispatch({
@@ -247,6 +263,7 @@ export async function serve(ctx: ServeContext): Promise<number> {
       certExpiresAt: () => certExpiresAt,
       secrets: ctx.secrets,
       mcp,
+      scripts,
       env: ctx.env,
       warn,
     });
