@@ -108,14 +108,11 @@ describe("dashboard_show: prices read from a tool result", () => {
     ]);
   });
 
-  test("a file_read page and an MCP result are read too", () => {
+  test("an MCP result is read too", () => {
     const one = bigPriceResult({ stocks: 1, points: 30 });
-    const d = bigDashboardRefs({ stocks: 1, points: 30, news: 0 }, "f1");
-    const items = (name: string) => [call(name, "f1"), result("f1", "（截斷）")];
-    const fileText = `prices.json 第 1–1 行，共 1 行\n${JSON.stringify(one)}`;
-    const viaFile = dashboardSources(items("file_read"), () => fileText);
-    expect(dashboardShow(d, "remote", viaFile).status).toBe("done");
-    const viaMcp = dashboardSources(items("mcp_call"), () => JSON.stringify(one));
+    const d = bigDashboardRefs({ stocks: 1, points: 30, news: 0 }, "m1");
+    const items = [call("mcp_call", "m1"), result("m1", "（截斷）")];
+    const viaMcp = dashboardSources(items, () => JSON.stringify(one));
     expect(dashboardShow(d, "remote", viaMcp).status).toBe("done");
   });
 
@@ -161,7 +158,7 @@ describe("dashboard_show: prices read from a tool result", () => {
     expect(refused(sources, one("c1"))).toContain("c1 是 chart_show，不是取資料的工具");
     expect(refused(sources, one("x1"))).toContain("x1 沒有成功的結果");
     expect(refused(sources, one("old"))).toContain(
-      `old 的完整結果沒有存下（超過 ${WHOLE_RESULT_BYTES} 位元組，或是更新 tars 以前的結果），重新執行一次再引用`,
+      `old 的完整結果沒有存下（超過 ${WHOLE_RESULT_BYTES} 位元組，或是更新 tars 以前的結果）。太大就改用腳本查詢縮小範圍`,
     );
     expect(refused(sources, one("p1", "9999"))).toContain(
       "stocks.0.prices.id：p1 的結果裡沒有代號 9999（有 2300、2301、",
@@ -294,6 +291,37 @@ describe("dashboard_show on the engine: a script's output, referenced, drawn who
     expect(drawn.stocks.map((s) => [s.symbol, s.closes])).toEqual(
       bigDashboard(plain).stocks.map((s) => [s.symbol, s.closes]),
     );
+  });
+
+  test("a file past 1 MiB or a run cut at the capture limit is not kept; both say to narrow the query", async () => {
+    const h = await piHarness();
+    harnesses.push(h);
+    addScript(h, "finmind-market", "read-only");
+    h.runTars = async () => ({ ...ran(priceText.slice(0, 5000)), truncated: true });
+    mkdirSync(h.paths.outRoot, { recursive: true });
+    const file = join(h.paths.outRoot, "big.json");
+    writeFileSync(file, " ".repeat(WHOLE_RESULT_BYTES + 1));
+    const one = bigDashboardRefs({ stocks: 1, points: 30, news: 0 }, "tu-run");
+    h.fake.reply(
+      tarsCall("tu-run", ["script", "run", "finmind-market", "--", "query"]),
+      toolUse("tu-file", "file_read", { path: file }),
+      toolUse("tu-d1", "dashboard_show", one),
+      toolUse(
+        "tu-d2",
+        "dashboard_show",
+        bigDashboardRefs({ stocks: 1, points: 30, news: 0 }, "tu-file"),
+      ),
+      text("好"),
+    );
+    const { convId } = ended(await h.turn("畫儀表板"));
+    const [run, read, d1, d2] = toolResults(h.db, convId);
+    expect(run?.status).toBe("done");
+    expect(store.readToolText(h.db, run?.callId ?? "", "result")).toBeUndefined();
+    expect(read?.status).toBe("failed");
+    expect(read?.text).toContain("改用腳本查詢縮小範圍");
+    expect(d1?.text).toContain("tu-run 的完整結果沒有存下");
+    expect(d1?.text).toContain("改用腳本查詢縮小範圍");
+    expect(d2?.text).toContain("tu-file 沒有成功的結果");
   });
 
   test("deleting the conversation's content takes the whole texts too, and counts their bytes", async () => {

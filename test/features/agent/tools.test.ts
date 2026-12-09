@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { existsSync, mkdirSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { utf8Bytes } from "../../../src/features/agent/bytes.ts";
 import type { SkillEntry } from "../../../src/features/agent/prompt.ts";
@@ -46,6 +46,7 @@ describe("file_read roots", () => {
         status: "done",
         text: `${file} 第 1–2 行，共 2 行\none\ntwo`,
         truncated: false,
+        whole: "one\ntwo\n",
       });
     }
   });
@@ -182,6 +183,7 @@ describe("skill_load", () => {
       status: "done",
       text: `${join(paths.skills, "demo", "SKILL.md")} 第 1–4 行，共 4 行\n---\nname: demo\n---\nhello`,
       truncated: false,
+      whole: readFileSync(join(paths.skills, "demo", "SKILL.md"), "utf8"),
     });
   });
 
@@ -222,6 +224,7 @@ describe("skill_load", () => {
       status: "done",
       text: `${variant} 第 1–1 行，共 1 行\nfava`,
       truncated: false,
+      whole: "fava\n",
     });
   });
 

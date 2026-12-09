@@ -97,9 +97,8 @@ export interface DashboardSources {
 
 const SOURCE_TOOLS = "tars script run、file_read 或 mcp_call";
 
-/** Where the data is in a data tool's text: a run's stdout, a page after file_read's header. */
+/** Where the data is in a data tool's whole text: a run's stdout, or all of it for the others. */
 function payloadOf(name: string, text: string): string {
-  if (name === "file_read") return text.slice(text.indexOf("\n") + 1);
   if (name !== "tars") return text;
   const head = "\n--- stdout ---\n";
   const start = text.indexOf(head);
@@ -131,7 +130,7 @@ export function dashboardSources(
     const text = whole(call.body.callId);
     if (text === undefined)
       return failed(
-        `${from} 的完整結果沒有存下（超過 ${WHOLE_RESULT_BYTES} 位元組，或是更新 tars 以前的結果），重新執行一次再引用`,
+        `${from} 的完整結果沒有存下（超過 ${WHOLE_RESULT_BYTES} 位元組，或是更新 tars 以前的結果）。太大就改用腳本查詢縮小範圍，例如少查幾檔或縮短期間；舊結果重新執行一次再引用`,
       );
     let json: unknown;
     try {

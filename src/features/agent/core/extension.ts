@@ -162,6 +162,14 @@ export function createTarsExtension(host: ExtensionHost, opts: ExtensionOptions)
       skills: t.skills,
       toolResultBytes: t.setup.limits.tool_result_bytes,
     });
+    // The model gets a page; a dashboard's prices reference reads the file the page came from.
+    if (name === "file_read" && o.whole !== undefined && keepsWhole(o.whole))
+      store.keepToolText(db, {
+        callId: place.key,
+        convId: t.convId,
+        kind: "result",
+        text: o.whole,
+      });
     settle(place.key, o);
     return fromOutcome(o);
   }
@@ -415,17 +423,20 @@ export function createTarsExtension(host: ExtensionHost, opts: ExtensionOptions)
     const sent = escapeTarsTags(raw);
     const live = liveOf(api);
     const limit = live?.setup.limits.tool_result_bytes;
-    // A dashboard's prices reference reads the result as it ran, not as the model's copy is cut.
+    const captured = details.captured === true;
+    // A dashboard's prices reference reads the result as it ran, not as the model's copy is cut;
+    // one cut at the capture limit is not whole. file_read's whole file is kept by local().
     const place = await api.memo<{ key: string; step: number }>(CALL_MEMO, ctx);
     if (
       live !== undefined &&
       place !== undefined &&
+      call.name !== "file_read" &&
+      !captured &&
       fetchesData({ name: call.name, input: call.arguments }) &&
       store.toolCallRow(db, place.key)?.state === "done" &&
       keepsWhole(raw)
     )
       store.keepToolText(db, { callId: place.key, convId: live.convId, kind: "result", text: raw });
-    const captured = details.captured === true;
     const clip =
       limit === undefined ? { text: sent, truncated: false } : clipForModel(sent, limit, captured);
     // The owner sees the original: clipped the same way, never unescaped from the model's copy.
