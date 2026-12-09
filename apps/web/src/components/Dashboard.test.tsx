@@ -2,7 +2,7 @@
 import type { ServerMessage, WireItem } from "@tars/protocol";
 import { DASHBOARD_TOOL } from "@tars/protocol/dashboard";
 import { act } from "react";
-import { afterEach, expect, test } from "vite-plus/test";
+import { afterEach, beforeEach, expect, test, vi } from "vite-plus/test";
 import { App } from "../App.tsx";
 import { render } from "../render.ts";
 import { initial, type State } from "../state.ts";
@@ -15,7 +15,12 @@ import { Thread as Rows } from "./Thread.tsx";
 
 const Thread = (props: Parameters<typeof Rows>[0]) => inScroller(<Rows {...props} />);
 
+const NOW = new Date("2026-12-09T12:00:00+08:00");
+const TODAY = "2026-12-09";
+
+beforeEach(() => void vi.useFakeTimers({ toFake: ["Date"], now: NOW }));
 afterEach(() => {
+  vi.useRealTimers();
   document.body.innerHTML = "";
 });
 
@@ -85,9 +90,9 @@ test("eleven cards in the input's order, under a frame the model cannot draw", a
   expect(root.querySelector(".dash-asof")?.textContent).toBe("資料截至 2026-12-08");
 });
 
-test("the summary: biggest movers of the month with signs, then events from the last close on", async () => {
+test("the summary: biggest movers of the month with signs, then events from today on", async () => {
   const root = await draw();
-  const view = viewOf(readCall(JSON.stringify(sample), false) ?? (undefined as never));
+  const view = viewOf(readCall(JSON.stringify(sample), false) ?? (undefined as never), TODAY);
   const month = view.stocks.filter((s) => s.change1m !== null);
   const best = month.toSorted((a, b) => (b.change1m ?? 0) - (a.change1m ?? 0))[0];
   const movers = root.querySelectorAll(".dash-movers ol")[0]?.querySelectorAll("li") ?? [];
@@ -140,7 +145,7 @@ test("filters by market and kind with counts, keyboard radios; sorts by change o
   });
   const order = cards(root);
   expect(order.slice(-2).toSorted()).toEqual(["6669", "LLY"]);
-  const view = viewOf(readCall(JSON.stringify(sample), false) ?? (undefined as never));
+  const view = viewOf(readCall(JSON.stringify(sample), false) ?? (undefined as never), TODAY);
   const m = (sym: string | null) => view.stocks.find((s) => s.symbol === sym)?.change1m ?? 0;
   for (let i = 1; i < 9; i++)
     expect(m(order[i - 1] ?? null)).toBeGreaterThanOrEqual(m(order[i] ?? null));
@@ -154,7 +159,7 @@ test("changes carry + or −; a short history says so instead of a number", asyn
     );
   for (const sym of ["6669", "LLY"])
     expect(card(sym)?.querySelectorAll(".dash-change")[1]?.textContent).toBe("近 1 月 資料不足");
-  for (const c of root.querySelectorAll(".dash-card .dash-change:not(.flat)"))
+  for (const c of root.querySelectorAll(".dash-card .dash-change:not(.flat, .none)"))
     expect(c.textContent).toMatch(/ [+−]\d+\.\d\d%$/);
   expect(card("6669")?.querySelector(".dash-meta")?.textContent).toBe(
     "收盤 2026-12-08，4 個交易日",
@@ -184,11 +189,85 @@ test("a card opens to its detail: 52 weeks, the holding, every close as a table"
   expect(detail.textContent).toContain("40 股，平均成本 NT$ 663.75（帳本 Assets:Broker:TW）");
   const rows = detail.querySelectorAll("table tbody tr");
   expect(rows.length).toBe(sample.stocks[0]?.closes.length);
-  expect(detail.querySelector("meter")?.getAttribute("aria-label")).toMatch(
-    /^現價 \d+ 位於 52 週區間的 \d+%$/,
-  );
+  const range = detail.querySelector(".dash-range") as SVGElement;
+  expect(range.getAttribute("role")).toBe("img");
+  expect(range.getAttribute("aria-label")).toMatch(/^現價 \d+ 位於 52 週區間的 \d+%$/);
+  expect(detail.querySelector("meter")).toBeNull();
   await press(head);
   expect(root.querySelector(".dash-detail")).toBeNull();
+});
+
+test("a dashboard opened on a later day lists only events from that day on", async () => {
+  vi.setSystemTime(new Date("2026-12-15T04:00:00Z"));
+  const root = await draw();
+  const times = (el: Element | null | undefined) =>
+    [...(el?.querySelectorAll(".dash-events li time") ?? [])].map((t) => t.textContent);
+  expect(times(root.querySelector(".dash-summary"))).toEqual([
+    "2026-12-17",
+    "2026-12-22",
+    "2026-12-22",
+    "2027-01-29",
+    "2027-02-25",
+  ]);
+  const card = [...root.querySelectorAll(".dash-card")].find(
+    (c) => c.querySelector(".dash-sym")?.textContent === "2330",
+  ) as HTMLElement;
+  expect(card.textContent).not.toContain("近期");
+  await press(card.querySelector(".dash-card-head") as HTMLButtonElement);
+  expect(
+    [...card.querySelectorAll(".dash-detail .dash-events li")].map((li) => li.textContent),
+  ).toEqual(["2026-12-10財報公布 11 月營收已過", "2026-12-11除息除息 7.0 元已過"]);
+});
+
+test("today is Taipei's date, not the browser zone's", async () => {
+  vi.setSystemTime(new Date("2026-12-11T01:00:00+08:00"));
+  const root = await draw();
+  const first = root.querySelector(".dash-summary .dash-events li time");
+  expect(first?.textContent).toBe("2026-12-11");
+});
+
+test("a card's next event is the first one from today, not the first one given", async () => {
+  const root = await draw();
+  const meta = (sym: string) =>
+    [
+      ...([...root.querySelectorAll(".dash-card")]
+        .find((c) => c.querySelector(".dash-sym")?.textContent === sym)
+        ?.querySelectorAll(".dash-meta") ?? []),
+    ].map((p) => p.textContent);
+  expect(meta("2317").some((t) => t?.startsWith("近期"))).toBe(false);
+  expect(meta("2330")).toContain("近期：2026-12-10 財報 公布 11 月營收");
+});
+
+test("held without a share count says so; a flat change is in neither rank", async () => {
+  const input = structuredClone(sample);
+  const [first, second] = input.stocks as unknown as [
+    Record<string, unknown>,
+    Record<string, unknown>,
+  ];
+  delete first.holding;
+  const closes = second.closes as number[];
+  closes[closes.length - 1] = (closes.at(-2) as number) * 1.00004;
+  const root = await draw(items({ input: JSON.stringify(input) }));
+  await press(root.querySelector<HTMLButtonElement>(".dash-card-head") as HTMLButtonElement);
+  expect(root.querySelector(".dash-detail")?.textContent).toContain("持股紀錄持有，股數資料不足");
+  const day = [...root.querySelectorAll<HTMLButtonElement>(".dash-summary button")].find(
+    (b) => b.textContent === "單日",
+  );
+  await press(day as HTMLButtonElement);
+  const ranked = [...root.querySelectorAll(".dash-movers li .dash-sym")].map((e) => e.textContent);
+  expect(ranked).not.toContain(second.symbol);
+  const flat = [...root.querySelectorAll(".dash-card")]
+    .find((c) => c.querySelector(".dash-sym")?.textContent === second.symbol)
+    ?.querySelector(".dash-change") as HTMLElement;
+  expect(flat.className).toBe("dash-change flat");
+  expect(flat.textContent).toBe("單日 0.00%");
+});
+
+test("a long name in the ranks is cut by the page, its whole name kept for hover and readers", async () => {
+  const root = await draw();
+  const name = root.querySelector(".dash-movers .dash-mover-name") as HTMLElement;
+  expect(name.title).toBe(name.textContent);
+  expect(name.nextElementSibling?.className).toMatch(/^dash-change /);
 });
 
 test("news opens its https source in a new tab without the opener, its host beside it", async () => {
@@ -225,7 +304,7 @@ test(
     );
     expect(svg.querySelector("[aria-label]")).toBeNull();
     const model = dataModelOf(
-      viewOf(readCall(JSON.stringify(sample), false) ?? (undefined as never)),
+      viewOf(readCall(JSON.stringify(sample), false) ?? (undefined as never), TODAY),
     );
     for (const s of model.stocks) {
       const text = JSON.stringify([s.spark, s.detail]);
@@ -276,7 +355,7 @@ test(
 );
 
 test("the A2UI surface validates strictly", () => {
-  const view = viewOf(readCall(JSON.stringify(sample), false) ?? (undefined as never));
+  const view = viewOf(readCall(JSON.stringify(sample), false) ?? (undefined as never), TODAY);
   const built = buildDashboard(CALL, view);
   expect(built.ok ? "ok" : built.problem).toBe("ok");
 });

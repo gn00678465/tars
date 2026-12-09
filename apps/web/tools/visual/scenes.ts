@@ -869,14 +869,7 @@ const STOCK_DASHBOARD: Talk = {
   items: [
     user(901, "k-1", DASH0, "幫我做一份持股與關注股票的儀表板"),
     call(902, "k-1", DASH0 + 30 * SEC, "call-dash", "dashboard_show", stocks),
-    result(
-      903,
-      "k-1",
-      DASH0 + 31 * SEC,
-      "call-dash",
-      "done",
-      "已在網頁顯示儀表板「我的股票儀表板」，共 11 檔。",
-    ),
+    result(903, "k-1", DASH0 + 31 * SEC, "call-dash", "done", "已在網頁顯示儀表板，共 11 檔。"),
     reply(
       904,
       "k-1",

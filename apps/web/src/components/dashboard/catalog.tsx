@@ -6,7 +6,7 @@ import { createComponentImplementation, type ReactCatalogComponent } from "@a2ui
 import { Catalog, type ComponentApi } from "@a2ui/web_core/v1_0";
 import { type ReactNode, useEffect, useId, useRef, useState } from "react";
 import type { VegaLiteSpec } from "./specs.ts";
-import type { EventView, StockView } from "./view.ts";
+import type { EventView, StockView, Trend } from "./view.ts";
 
 export const DASHBOARD_CATALOG_ID = "urn:tars:a2ui:dashboard:v1";
 
@@ -113,9 +113,6 @@ function pick<T extends string>(choices: readonly T[], value: unknown): T {
 const stocksOf = (v: unknown): readonly StockView[] => (Array.isArray(v) ? v : []);
 const eventsOf = (v: unknown): readonly EventView[] => (Array.isArray(v) ? v : []);
 
-export const trend = (v: number | null) =>
-  v === null || Math.abs(v) < 0.005 ? "flat" : v > 0 ? "up" : "down";
-
 const by = (key: (s: StockView) => number | null, dir: 1 | -1) => (a: StockView, b: StockView) => {
   const x = key(a);
   const y = key(b);
@@ -149,9 +146,9 @@ export function visible(
 const priceText = (n: number, currency: string) =>
   `${currency === "USD" ? "US$" : "NT$"} ${n.toLocaleString("zh-TW", { maximumFractionDigits: 4 })}`;
 
-const Change = ({ value, text, label }: { value: number | null; text: string; label: string }) => (
-  <span className={`dash-change ${trend(value)}`}>
-    <span className="dash-change-label">{label}</span> {value === null ? "資料不足" : text}
+const Change = ({ trend, text, label }: { trend: Trend; text: string; label: string }) => (
+  <span className={`dash-change ${trend}`}>
+    <span className="dash-change-label">{label}</span> {trend === "none" ? "資料不足" : text}
   </span>
 );
 
@@ -189,20 +186,23 @@ const DashboardSummary = createComponentImplementation(apiOf("DashboardSummary")
   const metric = pick(METRICS, props.metric);
   const key = (s: StockView) => (metric === "1m" ? s.change1m : s.change1d);
   const text = (s: StockView) => (metric === "1m" ? s.change1mText : s.change1dText);
-  const ranked = stocksOf(props.stocks).filter((s) => key(s) !== null);
-  const up = ranked
-    .filter((s) => (key(s) ?? 0) > 0)
+  const trendOf = (s: StockView) => (metric === "1m" ? s.change1mTrend : s.change1dTrend);
+  const stocks = stocksOf(props.stocks);
+  const up = stocks
+    .filter((s) => trendOf(s) === "up")
     .toSorted(by(key, -1))
     .slice(0, 3);
-  const down = ranked
-    .filter((s) => (key(s) ?? 0) < 0)
+  const down = stocks
+    .filter((s) => trendOf(s) === "down")
     .toSorted(by(key, 1))
     .slice(0, 3);
   const upcoming = eventsOf(props.upcoming).slice(0, 6);
   const row = (s: StockView) => (
     <li key={s.symbol}>
-      <span className="dash-sym">{s.symbol}</span> {s.name}
-      <span className={`dash-change ${trend(key(s))}`}>{text(s)}</span>
+      <span className="dash-mover-name" title={`${s.symbol} ${s.name}`}>
+        <span className="dash-sym">{s.symbol}</span> {s.name}
+      </span>
+      <span className={`dash-change ${trendOf(s)}`}>{text(s)}</span>
     </li>
   );
   return (
@@ -239,7 +239,7 @@ const DashboardSummary = createComponentImplementation(apiOf("DashboardSummary")
           <h3 id={`${id}-events`}>即將發布的財報與日程</h3>
         </div>
         {upcoming.length === 0 ? (
-          <p className="dash-none">工具結果裡沒有之後的日程</p>
+          <p className="dash-none">工具結果裡沒有今天以後的日程</p>
         ) : (
           <ul className="dash-events">
             {upcoming.map((e) => (
@@ -418,13 +418,23 @@ function Detail({ s, chart }: { s: StockView; chart: ReactNode }) {
               <>
                 {range.low} – {range.high}
                 {where === undefined ? null : (
-                  <meter
+                  // Not <meter>: its bar takes the browser's green, which reads as a rise here.
+                  <svg
                     className="dash-range"
-                    min={range.low}
-                    max={range.high}
-                    value={s.price}
+                    viewBox="0 0 100 8"
+                    preserveAspectRatio="none"
+                    role="img"
                     aria-label={`現價 ${s.price} 位於 52 週區間的 ${Math.round(where)}%`}
-                  />
+                  >
+                    <rect className="dash-range-track" x="0" y="3" width="100" height="2" />
+                    <rect
+                      className="dash-range-mark"
+                      x={Math.min(98, where)}
+                      y="0"
+                      width="2"
+                      height="8"
+                    />
+                  </svg>
                 )}
               </>
             )}
@@ -434,7 +444,9 @@ function Detail({ s, chart }: { s: StockView; chart: ReactNode }) {
           <dt>持股紀錄</dt>
           <dd>
             {s.holding === undefined
-              ? "帳本沒有持股（關注）"
+              ? s.relation === "held"
+                ? "持有，股數資料不足"
+                : "帳本沒有持股（關注）"
               : `${s.holding.shares.toLocaleString("zh-TW")} 股${s.holding.avgCost === undefined ? "" : `，平均成本 ${priceText(s.holding.avgCost, s.currency)}`}${s.holding.note === undefined ? "" : `（${s.holding.note}）`}`}
           </dd>
         </div>
@@ -442,10 +454,11 @@ function Detail({ s, chart }: { s: StockView; chart: ReactNode }) {
       {s.events.length === 0 ? null : (
         <ul className="dash-events">
           {s.events.map((e) => (
-            <li key={`${e.date}-${e.label}`}>
+            <li key={`${e.date}-${e.label}`} className={e.past ? "past" : undefined}>
               <time dateTime={e.date}>{e.date}</time>
               <span className="dash-tag">{e.kind}</span>
               {e.label}
+              {e.past ? <span className="dash-tag">已過</span> : null}
             </li>
           ))}
         </ul>
@@ -459,7 +472,8 @@ const StockCard = createComponentImplementation(apiOf("StockCard"), ({ props, bu
   const [open, setOpen] = useState(false);
   const s = props.stock as StockView | undefined;
   if (s === undefined || typeof s !== "object") return null;
-  const lead = s.change1m ?? s.change1d;
+  const lead = s.change1m === null ? s.change1dTrend : s.change1mTrend;
+  const next = s.events.find((e) => !e.past);
   return (
     <article className={`dash-card${open ? " open" : ""}`} aria-labelledby={`${id}-name`}>
       <button
@@ -479,14 +493,14 @@ const StockCard = createComponentImplementation(apiOf("StockCard"), ({ props, bu
         </span>
         <span className="dash-price">{priceText(s.price, s.currency)}</span>
         <span className="dash-changes">
-          <Change value={s.change1d} text={s.change1dText} label="單日" />
-          <Change value={s.change1m} text={s.change1mText} label="近 1 月" />
+          <Change trend={s.change1dTrend} text={s.change1dText} label="單日" />
+          <Change trend={s.change1mTrend} text={s.change1mText} label="近 1 月" />
         </span>
         <span className="dash-expand" aria-hidden="true">
           {open ? "收合" : "詳情"}
         </span>
       </button>
-      <div className={`dash-spark ${trend(lead)}`}>
+      <div className={`dash-spark ${lead}`}>
         {typeof props.spark === "string" ? buildChild(props.spark) : null}
       </div>
       <p className="dash-meta">
@@ -508,9 +522,9 @@ const StockCard = createComponentImplementation(apiOf("StockCard"), ({ props, bu
           ))}
         </ul>
       )}
-      {!open && s.events.length > 0 ? (
+      {!open && next !== undefined ? (
         <p className="dash-meta">
-          近期：{s.events[0]?.date} {s.events[0]?.kind} {s.events[0]?.label}
+          近期：{next.date} {next.kind} {next.label}
         </p>
       ) : null}
       <div id={`${id}-detail`} hidden={!open}>

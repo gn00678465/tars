@@ -1,5 +1,6 @@
 export type Market = "TW" | "US";
 export type Kind = "stock" | "etf";
+export type Trend = "up" | "down" | "flat" | "none";
 
 export interface NewsView {
   readonly title: string;
@@ -14,6 +15,7 @@ export interface EventView {
   readonly kind: string;
   readonly date: string;
   readonly label: string;
+  readonly past: boolean;
 }
 
 export interface StockView {
@@ -23,6 +25,7 @@ export interface StockView {
   readonly marketWord: string;
   readonly kind: Kind;
   readonly kindWord: string;
+  readonly relation: "held" | "watched";
   readonly relationWord: string;
   readonly currency: string;
   readonly price: number;
@@ -31,6 +34,8 @@ export interface StockView {
   readonly change1m: number | null;
   readonly change1dText: string;
   readonly change1mText: string;
+  readonly change1dTrend: Trend;
+  readonly change1mTrend: Trend;
   readonly points: readonly { readonly d: string; readonly c: number }[];
   readonly range52w?: { readonly low: number; readonly high: number };
   readonly holding?: { readonly shares: number; readonly avgCost?: number; readonly note?: string };

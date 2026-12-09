@@ -2,6 +2,9 @@ import type { WireItem } from "@tars/protocol";
 import {
   type Dashboard,
   DASHBOARD_WORDS as W,
+  dayAt,
+  eventsFrom,
+  percentTrend,
   readDashboard,
   signedPercent,
   stockFigures,
@@ -25,9 +28,12 @@ export function readCall(text: string, truncated: boolean): Dashboard | undefine
   }
 }
 
-export function viewOf(d: Dashboard): DashboardView {
+const OWNER_ZONE = "Asia/Taipei";
+
+export function viewOf(d: Dashboard, today: string): DashboardView {
   const stocks = d.stocks.map((s) => {
     const f = stockFigures(s);
+    const events = eventsFrom(s.events, today);
     return {
       symbol: s.symbol,
       name: s.name,
@@ -35,6 +41,7 @@ export function viewOf(d: Dashboard): DashboardView {
       marketWord: W.market[s.market],
       kind: s.kind,
       kindWord: W.kind[s.kind],
+      relation: s.relation,
       relationWord: W.relation[s.relation],
       currency: CURRENCY[s.market],
       price: f.price,
@@ -43,11 +50,16 @@ export function viewOf(d: Dashboard): DashboardView {
       change1m: f.change1m,
       change1dText: signedPercent(f.change1d),
       change1mText: signedPercent(f.change1m),
+      change1dTrend: percentTrend(f.change1d),
+      change1mTrend: percentTrend(f.change1m),
       points: s.dates.map((date, i) => ({ d: date, c: s.closes[i] as number })),
       ...(s.range52w === undefined ? {} : { range52w: s.range52w }),
       ...(s.holding === undefined ? {} : { holding: s.holding }),
       news: s.news.map((n) => ({ ...n, host: new URL(n.url).hostname.replace(/^www\./, "") })),
-      events: s.events.map((e) => ({ ...e, symbol: s.symbol, kind: W.event[e.kind] })),
+      events: [
+        ...events.past.map((e) => ({ ...e, past: true })),
+        ...events.upcoming.map((e) => ({ ...e, past: false })),
+      ].map((e) => ({ ...e, symbol: s.symbol, kind: W.event[e.kind] })),
     };
   });
   const dates = stocks.map((s) => s.asOf).toSorted();
@@ -57,17 +69,17 @@ export function viewOf(d: Dashboard): DashboardView {
     asOf,
     asOfFrom: dates[0] ?? asOf,
     stocks,
-    upcoming: stocks
-      .flatMap((s) => s.events)
-      .filter((e) => e.date >= asOf)
-      .toSorted((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : 0)),
+    upcoming: eventsFrom(
+      stocks.flatMap((s) => s.events),
+      today,
+    ).upcoming,
   };
 }
 
 export default function DashboardCard({ call, step }: { call: ToolCall; step: ReactNode }) {
   const view = useMemo(() => {
     const d = readCall(call.input, call.truncated);
-    return d === undefined ? undefined : viewOf(d);
+    return d === undefined ? undefined : viewOf(d, dayAt(new Date(), OWNER_ZONE));
   }, [call.input, call.truncated]);
   const fallback = (
     <>

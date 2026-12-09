@@ -1,13 +1,15 @@
 // Screenshots the stock dashboard scene under the app's CSP at both widths, in both palettes and
-// with 2330's detail open. It fails on a CSP violation (zod's eval probe aside), a page error or a
-// chart not drawn.
+// with 2330's detail open.
 //   node tools/visual/dashboard.ts
 // Needs Chromium (CHROMIUM, default /usr/bin/chromium). Writes to .visual/dashboard/.
 import { join, resolve } from "node:path";
 import { chromium } from "playwright-core";
 import { sceneOf, WIDTHS } from "./overlays.ts";
 import { buildTree, COLLECT, serve, takeStep, type Violation, zodProbe } from "./page.ts";
-import { NOW, SCENES } from "./scenes.ts";
+import { SCENES } from "./scenes.ts";
+
+const TODAY = "2026-12-09";
+const AT = Date.parse(`${TODAY}T12:00:00+08:00`);
 
 const web = resolve(import.meta.dirname, "../..");
 const dir = join(web, ".visual", "dashboard");
@@ -31,7 +33,7 @@ for (const width of ["desktop", "phone"] as const) {
   const page = await context.newPage();
   page.setDefaultTimeout(20_000);
   page.on("pageerror", (e) => failures.push(`${width}: page error: ${e.message}`));
-  await page.clock.setFixedTime(NOW);
+  await page.clock.setFixedTime(AT);
   await page.goto(`${url}/?scene=${SCENE}`, { waitUntil: "load" });
   await page.waitForTimeout(300);
   const s = SCENES[SCENE - 1];
@@ -53,6 +55,39 @@ for (const width of ["desktop", "phone"] as const) {
   await dash.scrollIntoViewIfNeeded();
   await dash.screenshot({ path: join(dir, `${width}-tw.png`) });
 
+  const coming = await page
+    .locator(".dash-summary .dash-events time")
+    .evaluateAll((ts) => ts.map((t) => t.getAttribute("datetime") ?? ""));
+  check(
+    coming.length > 0 &&
+      coming.every((d, i) => d >= TODAY && (i === 0 || d >= (coming[i - 1] ?? ""))),
+    `${width}: coming events from ${TODAY} on, by date (${coming.join(" ")})`,
+  );
+  const hon = page
+    .locator(".dash-card")
+    .filter({ has: page.locator(".dash-sym", { hasText: /^2317$/ }) });
+  check(
+    !((await hon.textContent()) ?? "").includes("近期"),
+    `${width}: 2317's past event is not called coming`,
+  );
+  const rows = await page.locator(".dash-movers li").evaluateAll((lis) =>
+    lis.map((li) => {
+      const name = li.querySelector(".dash-mover-name");
+      const change = li.querySelector(".dash-change");
+      const a = name?.getBoundingClientRect();
+      const b = change?.getBoundingClientRect();
+      return {
+        oneLine: a !== undefined && b !== undefined && Math.abs(a.top - b.top) < 6,
+        cut: name !== null && name.scrollWidth > name.clientWidth,
+        titled: name?.getAttribute("title") === name?.textContent,
+      };
+    }),
+  );
+  check(
+    rows.length > 0 && rows.every((r) => r.oneLine && r.titled),
+    `${width}: every rank keeps name and change on one line, the whole name in its title (${rows.filter((r) => r.cut).length} cut)`,
+  );
+
   await page.getByRole("button", { name: "配色：台股（紅漲綠跌）" }).click();
   check(
     (await dash.getAttribute("class"))?.includes("palette-intl") === true,
@@ -66,6 +101,15 @@ for (const width of ["desktop", "phone"] as const) {
   await page.keyboard.press("Enter");
   await page.waitForFunction(() => document.querySelector(".dash-detail-chart svg") !== null);
   check((await head.getAttribute("aria-expanded")) === "true", `${width}: 2330 opened by Enter`);
+  const range = page.locator(".dash-card.open .dash-range");
+  check(
+    (await page.locator(".dash-card.open meter").count()) === 0 &&
+      (await range.getAttribute("role")) === "img" &&
+      (await range
+        .locator(".dash-range-mark")
+        .evaluate((m) => getComputedStyle(m).fill === getComputedStyle(document.body).color)),
+    `${width}: the 52-week range is a neutral bar in the text colour`,
+  );
   await page.locator(".dash-card.open").screenshot({ path: join(dir, `${width}-detail.png`) });
 
   const seen = (await page.evaluate(
