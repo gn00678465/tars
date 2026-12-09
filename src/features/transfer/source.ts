@@ -295,8 +295,7 @@ export async function snapshotDb(root: Dir, rel: string, to: string, warn: Warn)
     const gated = await gateAll(dir, name, warn);
     if (gated === undefined) return false;
     const p = platform();
-    const fds = p.fds;
-    const before = fds === undefined ? undefined : held(fds);
+    const before = p.fds === undefined ? undefined : { fds: p.fds, files: held(p.fds) };
     const db = new Database(join(await p.where(dir), name), { readonly: true });
     try {
       db.exec("PRAGMA busy_timeout=5000");
@@ -306,15 +305,18 @@ export async function snapshotDb(root: Dir, rel: string, to: string, warn: Warn)
       db.run("VACUUM INTO ?", [to]);
       // Windows lists no descriptors, so what the gate found before stands in for what SQLite opened.
       const opened =
-        fds === undefined || before === undefined
+        before === undefined
           ? [...gated.values()]
-          : [...held(fds)].filter(([fd]) => !before.has(fd)).map(([, id]) => id);
+          : [...held(before.fds)]
+              .filter(([fd, id]) => before.files.get(fd) !== id)
+              .map(([, id]) => id);
       const now = await gateAll(dir, name, () => undefined);
       const ours = await Promise.all(
-        [to, `${to}-journal`].map((f) => stat(f, { bigint: true }).then(fileId, () => "")),
+        [to, `${to}-journal`].map((f) => stat(f, { bigint: true }).then(fileId, () => undefined)),
       );
       const allowed = new Set([...(now?.values() ?? []), ...ours]);
-      if (!opened.includes(now?.get(name) ?? "") || opened.some((id) => !allowed.has(id))) {
+      const main = now?.get(name);
+      if (main === undefined || !opened.includes(main) || opened.some((id) => !allowed.has(id))) {
         warn(`${join(dir.shown, name)} 在開啟時被換掉，沒有匯出`);
         await rm(to, { force: true });
         return false;

@@ -25,8 +25,9 @@ and the link certificate stay behind, as the keyring holds their only copy. conf
 conversations and MEMORY.md go as they are: text you wrote into them is not filtered, a key
 pasted there included.
 
-Runs beside tars serve and tars chat; refused while tars wiki sync runs. Linux only. The file
-is owner-only (0600) and holds your conversations: keep it like them.
+Runs beside tars serve and tars chat; refused while tars wiki sync runs. Linux, macOS and
+Windows; an archive from one imports on the others. The file is owner-only (0600, except on
+Windows, which has no mode bits) and holds your conversations: keep it like them.
 
 Exit codes: 0 written; 1 failed or the file exists; 2 usage error.
 
@@ -50,11 +51,14 @@ Examples:
       `
 Checks the whole archive first: its manifest, every file's sha256, the end of the archive, and
 that it holds nothing else, no link and no path outside the data and config dirs. Refused while
-tars serve, tars chat or tars wiki sync runs, when a database is newer than this tars, and when
-anything it would write already exists, each one listed; nothing is overwritten, and a failure
-leaves the data and config dirs as they were. Every MCP server comes back signed out, its
-per-tool settings kept. Ends with what to do on this machine: the keys and sign-ins the export
-left behind, and the scripts whose approval no longer matches.
+tars serve, tars chat or tars wiki sync runs, when a database is newer than this tars, when a
+name cannot exist on this machine (a Windows device name such as CON, or two names that differ
+only in case on macOS or Windows), and when anything it would write already exists, each one
+listed; nothing is overwritten, and a failure leaves the data and config dirs as they were.
+Every MCP server comes back signed out, its per-tool settings kept. Ends with what to do on this
+machine: the keys and sign-ins the export left behind, and the scripts whose approval no longer
+matches. Each script's current is a symlink, so on Windows importing scripts needs Developer
+Mode.
 
 Exit codes: 0 imported; 1 refused or failed; 2 usage error.
 
