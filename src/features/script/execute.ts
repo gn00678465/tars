@@ -224,7 +224,7 @@ export async function runTrial(
     trialNetwork(submission.meta),
     { urls: {}, needles: [] },
   );
-  await recordTrial(submission, opts.args, outcome, ctx.now);
+  await recordTrial(submission, opts, outcome, ctx.now);
   return outcome;
 }
 

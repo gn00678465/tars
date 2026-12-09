@@ -46,6 +46,8 @@ export interface TrialRecord extends SandboxResult {
   /** sha256 of the script.py the trial ran. */
   readonly script: string;
   readonly args: readonly string[];
+  /** Records written before the read-only trial existed lack it; they all wrote to .evidence. */
+  readonly outReadOnly: boolean;
 }
 
 export type Review =
@@ -207,14 +209,15 @@ export async function removeSubmission(
 
 export async function recordTrial(
   submission: Submission,
-  args: readonly string[],
+  run: { readonly args: readonly string[]; readonly outReadOnly?: boolean },
   outcome: SandboxResult,
   now: Date,
 ): Promise<void> {
   const record: TrialRecord = {
     time: now.toISOString(),
     script: submission.scriptSha,
-    args,
+    args: run.args,
+    outReadOnly: run.outReadOnly === true,
     ...outcome,
   };
   const trials = join(submission.dir, "trials");
@@ -361,12 +364,13 @@ function parseTrial(text: string): TrialRecord | undefined {
     return undefined;
   }
   if (!isRecord(value)) return undefined;
-  const { time, script, args, exit, stdout, stderr, truncated, ms } = value;
+  const { time, script, args, outReadOnly = false, exit, stdout, stderr, truncated, ms } = value;
   if (
     typeof time !== "string" ||
     typeof script !== "string" ||
     !Array.isArray(args) ||
     !args.every((a): a is string => typeof a === "string") ||
+    typeof outReadOnly !== "boolean" ||
     typeof exit !== "number" ||
     typeof stdout !== "string" ||
     typeof stderr !== "string" ||
@@ -374,7 +378,7 @@ function parseTrial(text: string): TrialRecord | undefined {
     typeof ms !== "number"
   )
     return undefined;
-  return { time, script, args, exit, stdout, stderr, truncated, ms };
+  return { time, script, args, outReadOnly, exit, stdout, stderr, truncated, ms };
 }
 
 function parseReview(text: string | undefined, scriptSha: string): Review {

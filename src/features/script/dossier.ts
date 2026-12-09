@@ -267,6 +267,9 @@ function trialLines(trial: TrialRecord, index: number): string[] {
   return [
     `trial ${index + 1}: ${visible(trial.time)}  exit ${trial.exit}  ${trial.ms} ms${trial.truncated ? "  (output truncated)" : ""}`,
     `  args: ${visible(JSON.stringify(trial.args))}`,
+    trial.outReadOnly
+      ? "  out: read-only, as tars chat mounts it for a listed subcommand"
+      : "  out: writable evidence directory",
     ...stream("stdout", trial.stdout),
     ...stream("stderr", trial.stderr),
   ];
