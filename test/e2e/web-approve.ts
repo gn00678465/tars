@@ -80,7 +80,8 @@ const TYPES: Record<string, string> = {
  * link. Each browser gets a connection id and an open frame with the JWT `jwt()` signs; frames
  * between the two sides pass as the DO passes them. `frames` keeps what the local end sent,
  * `fromBrowsers` what the pages sent. `cut` drops a page's connection as a network would;
- * `loseDecided` keeps the next script.decide.result from its page and cuts that page instead.
+ * `loseDecided` keeps the next script.decide.result from its page and cuts that page instead;
+ * `hold` turns pages away until it is let go, as a network that stays down.
  */
 function startRelay(web: string, jwt: () => Promise<string>) {
   let link: ServerWebSocket<Side> | undefined;
@@ -90,6 +91,7 @@ function startRelay(web: string, jwt: () => Promise<string>) {
   const closes: { conn: string; code: number }[] = [];
   const fromBrowsers: Msg[] = [];
   let loseDecided = false;
+  let held = false;
   const cut = (conn: string) => browsers.get(conn)?.close(1012, "");
   const toLink = (f: Frame) => link?.send(JSON.stringify(f));
   const server = Bun.serve<Side>({
@@ -102,6 +104,7 @@ function startRelay(web: string, jwt: () => Promise<string>) {
         return srv.upgrade(req, { data: { side: "link" } satisfies Side })
           ? undefined
           : new Response("", { status: 400 });
+      if (url.pathname === "/ws" && held) return new Response("", { status: 503 });
       // Signed before the upgrade: the open frame must reach the local end before the page's hello.
       if (url.pathname === "/ws")
         return jwt().then((token) =>
@@ -187,6 +190,7 @@ function startRelay(web: string, jwt: () => Promise<string>) {
     fromBrowsers,
     cut,
     loseDecided: () => void (loseDecided = true),
+    hold: (on: boolean) => void (held = on),
     toLink,
     linked: () => link !== undefined,
     stop: () => server.stop(true),
@@ -596,6 +600,139 @@ async function inner(): Promise<number> {
     );
     await page.getByRole("button", { name: /待核可腳本\s*0/ }).waitFor({ timeout: 30_000 });
     check("entry-cleared", "after approving, the entry counts 0", true, "待核可腳本 0");
+
+    // --- The page's decision is asked about by its action. Each scenario below approves a new
+    // version from the page, keeps the answer from it and keeps it offline while things happen.
+    const submitAs = async (word: string) => {
+      writeFileSync(join(draft, "script.py"), PROBE.replace('"PROBE "', `"${word} "`));
+      const r = await run(
+        `submit-${word}`,
+        [
+          "tars script submit ~/.local/share/tars/workspace/drafts/probe",
+          "tars script trial probe -- e2e",
+          `tars script review probe --report ${host.work}/review.md`,
+          "tars script list --json",
+        ].join(" && "),
+      );
+      const rows = lastJson(r.stdout) as unknown as { name: string; version: string }[];
+      const v = Array.isArray(rows) ? rows.find((x) => x.name === "probe")?.version : undefined;
+      if (r.exitCode !== 0 || v === undefined) throw new Error(`submit ${word}: ${brief(r)}`);
+      return v;
+    };
+    const current = async (name: string) => {
+      const r = await run(name, "tars script show probe --json");
+      return (JSON.parse(r.stdout.trim().split("\n")[0] ?? "{}") as { version?: string }).version;
+    };
+    /** Approves the submission from the page; the answer is lost and the page stays offline. */
+    const approveOffline = async () => {
+      // A fresh load reads the list the new submission is in.
+      await page.reload();
+      await page.getByRole("button", { name: /待核可腳本\s*1/ }).click({ timeout: 30_000 });
+      await page.locator("main.mcp-page").getByRole("button", { name: /probe/ }).click();
+      await pre.waitFor({ timeout: 30_000 });
+      const before = relay.frames.length;
+      relay.hold(true);
+      relay.loseDecided();
+      await typed.fill("probe");
+      await page.getByRole("button", { name: "核可入庫" }).click();
+      const answered = await until(
+        "the approval's lost answer",
+        () =>
+          relay.frames
+            .slice(before)
+            .map((f) => f.m as Msg | undefined)
+            .find((m) => m?.kind === "script.decide.result"),
+        120_000,
+      );
+      const action = relay.fromBrowsers.findLast((m) => m.kind === "script.decide")?.p.action;
+      return { answered, action: String(action) };
+    };
+    const reconnected = async () => {
+      const opened = relay.opened.length;
+      relay.hold(false);
+      return until("the page's reconnect", () => relay.opened[opened], 60_000);
+    };
+
+    // tars serve stops after the approval finished and starts again: the page asks the new one.
+    const A = await submitAs("PROBE-A");
+    const restartLost = await approveOffline();
+    serving.child.kill("SIGTERM");
+    await serving.result;
+    await until("the link to go away", () => !relay.linked(), 30_000);
+    serving = spawnStep(host, {
+      name: "serve-again",
+      argv: ["sh", "-c", "exec tars serve"],
+      cwd: host.home,
+      env,
+      timeoutMs: 600_000,
+    });
+    await until("tars serve's link again", () => relay.linked(), 30_000);
+    const restartConn = await reconnected();
+    await page.getByText(`已核可入庫：probe（版本 ${A}）。`).waitFor({ timeout: 120_000 });
+    await page.screenshot({ path: join(shots, "r4-1-restart-approved.png"), fullPage: true });
+    const restartAsked = relay.fromBrowsers.filter(
+      (m) => m.kind === "script.state" && m.p.action === restartLost.action,
+    );
+    const restartDecision = JSON.parse(
+      readFileSync(
+        join(host.fakeHome, ".local/share/tars/scripts/decisions", `${restartLost.action}.json`),
+        "utf8",
+      ),
+    ) as { kind?: string; version?: string };
+    check(
+      "restart-recorded",
+      "the approval finished, its answer was lost, tars serve started again: the reconnected page asks by the decision's action and says it is installed",
+      (restartLost.answered.p.outcome as { kind?: string }).kind === "approved" &&
+        restartAsked.length >= 1 &&
+        restartDecision.kind === "approved" &&
+        restartDecision.version === A &&
+        (await current("show-a")) === A &&
+        (await page.locator("form.script-confirm").count()) === 0,
+      `action ${restartLost.action}; asked ${restartAsked.length}; decision ${JSON.stringify(restartDecision)}; conn ${restartConn}`,
+    );
+
+    // #385: the approval of C finished and its answer was lost; meanwhile the owner approves D in
+    // the terminal and submits C again. The page asks about its own decision: C was installed.
+    const C = await submitAs("PROBE-C");
+    const lostC = await approveOffline();
+    const D = await submitAs("PROBE-D");
+    const terminal = await runDialog(host, {
+      name: "approve-d-terminal",
+      command: "tars script approve probe",
+      tty: true,
+      env,
+      turns: [
+        { expect: "Run it once for real before deciding? [y/N] ", send: "n\n" },
+        { expect: "Type probe to approve it", send: "probe\n" },
+      ],
+    });
+    const again = await submitAs("PROBE-C");
+    const decidesBefore = relay.fromBrowsers.filter((m) => m.kind === "script.decide").length;
+    await reconnected();
+    const note = page.getByText(`已核可入庫：probe（版本 ${C}），目前版本已是 ${D}。`);
+    await note.waitFor({ timeout: 120_000 });
+    await page.screenshot({ path: join(shots, "r4-2-issue-385.png"), fullPage: true });
+    const status = (await page.locator("main.mcp-page [role=status]").textContent()) ?? "";
+    const listed385 = lastJson(
+      (await run("list-385", "tars script list --json")).stdout,
+    ) as unknown as {
+      name: string;
+      state: string;
+      version: string;
+    }[];
+    check(
+      "issue-385",
+      "C approved from the page with the answer lost, D approved in the terminal, C submitted again: on reconnect the page says C was installed and D is current, not 未核可",
+      (lostC.answered.p.outcome as { kind?: string }).kind === "approved" &&
+        terminal.exitCode === 0 &&
+        again === C &&
+        (await current("show-d")) === D &&
+        listed385.find((x) => x.name === "probe")?.version === C &&
+        !status.includes("未核可") &&
+        relay.fromBrowsers.filter((m) => m.kind === "script.decide").length === decidesBefore &&
+        relay.fromBrowsers.some((m) => m.kind === "script.state" && m.p.action === lostC.action),
+      `C ${C}; D ${D}; terminal exit ${terminal.exitCode} missed ${terminal.missed}; status ${JSON.stringify(status)}`,
+    );
   } catch (err) {
     check("run", "the suite ran to the end", false, String(err));
   } finally {
