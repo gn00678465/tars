@@ -201,7 +201,7 @@ describe("approve", () => {
     );
     await recordTrial(
       submission,
-      { args: ["query"], outReadOnly: true, outPath: "market" },
+      { args: ["query"], outReadOnly: true, outPath: "out/market" },
       RESULT,
       new Date("2026-11-16T03:01:00Z"),
     );
@@ -229,7 +229,7 @@ describe("approve", () => {
         argsSha256: sha256(JSON.stringify(["query"])),
         exit: 0,
         outReadOnly: true,
-        outPath: "market",
+        outPath: "out/market",
       },
     ]);
     expect(record.gate2.review?.report).toBe("tried an empty title\n");

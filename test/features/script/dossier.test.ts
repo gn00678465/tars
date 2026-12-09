@@ -223,24 +223,96 @@ describe("renderDossier", () => {
     expect(tarsLines(text).filter((l) => l.startsWith("!!"))).toEqual([]);
   });
 
-  test("each trial says whether --out was mounted read-only, and which directory under workspace/out", async () => {
+  test("each trial says whether --out was mounted read-only, and which directory under the workspace", async () => {
     const scripts = tempHome();
     const submission = await submitted(scripts, plainScript("probe"), NOW);
     const at = (minutes: number) => new Date(NOW.getTime() + minutes * 60_000);
     await recordTrial(submission, { args: ["write"] }, RESULT, at(0));
     await recordTrial(
       submission,
-      { args: ["read"], outReadOnly: true, outPath: "market\u001b\nx" },
+      { args: ["read"], outReadOnly: true, outPath: "out/market\u001b\nx" },
       RESULT,
       at(1),
     );
-    await recordTrial(submission, { args: ["read"], outReadOnly: true }, RESULT, at(2));
+    await recordTrial(
+      submission,
+      { args: ["read"], outReadOnly: true, outPath: ".evidence/probe" },
+      RESULT,
+      at(2),
+    );
+    await recordTrial(submission, { args: ["read"], outReadOnly: true }, RESULT, at(3));
     const text = render(await gatherDossier(scripts, submission, NO_INDEX));
     expect(tarsLines(text).filter((l) => l.startsWith("  out: "))).toEqual([
       "  out: writable evidence directory",
-      "  out: read-only workspace/out/market\\x1b\\nx, as tars chat mounts it for a listed subcommand",
+      "  out: read-only workspace/out/market\\x1b\\nx, mounted as tars chat mounts a listed subcommand's --out",
+      "  out: read-only workspace/.evidence/probe, mounted as tars chat mounts a listed subcommand's --out",
       "  out: read-only, directory not recorded",
     ]);
+  });
+
+  const NO_READ_ONLY_TRIAL =
+    "!! no read-only trial: this script writes --out, and tars chat runs a listed subcommand with --out mounted read-only; a writable trial cannot show what fails only then";
+
+  const writer = (effects: string, args: string) =>
+    sampleScript({
+      dependencies: [],
+      tarsLines: [
+        'name = "probe"',
+        'summary = "s"',
+        `effects = "${effects}"`,
+        `args = "${args}"`,
+        'outputs = "o"',
+        'exit = { 0 = "ok" }',
+      ],
+    });
+
+  test.each([
+    ["a local-write script", "local-write", "fetch | query"],
+    [
+      "a read-only script whose call takes --out",
+      "read-only",
+      "query, with tars's --out out/market",
+    ],
+  ])("%s with only writable trials is flagged", async (_, effects, args) => {
+    const scripts = tempHome();
+    const submission = await submitted(scripts, writer(effects, args), NOW);
+    await recordTrial(submission, { args: ["fetch"] }, RESULT, NOW);
+    await attachReview(submission, "fetched, then queried\n", NOW);
+    const warnings = tarsLines(render(await gatherDossier(scripts, submission, NO_INDEX))).filter(
+      (l) => l.startsWith("!!"),
+    );
+    expect(warnings).toEqual([NO_READ_ONLY_TRIAL]);
+  });
+
+  test("a script that writes --out and has no trial at all is flagged for both", async () => {
+    const text = render(await dossierOf(writer("local-write", "fetch")));
+    expect(tarsLines(text).filter((l) => l.startsWith("!!"))).toEqual([
+      "!! no trial ran this script.py",
+      NO_READ_ONLY_TRIAL,
+      "!! no gate 2 report is attached",
+    ]);
+  });
+
+  test("one read-only trial clears it, and a script that never takes --out is not flagged", async () => {
+    for (const [effects, args, readOnly] of [
+      ["local-write", "fetch | query", true],
+      ["read-only", "--output <file>", false],
+      ["external-write", "--title <text>", false],
+    ] as const) {
+      const scripts = tempHome();
+      const submission = await submitted(scripts, writer(effects, args), NOW);
+      await recordTrial(submission, { args: ["fetch"] }, RESULT, NOW);
+      if (readOnly)
+        await recordTrial(
+          submission,
+          { args: ["query"], outReadOnly: true, outPath: ".evidence/probe" },
+          RESULT,
+          NOW,
+        );
+      await attachReview(submission, "tried it\n", NOW);
+      const text = render(await gatherDossier(scripts, submission, NO_INDEX));
+      expect(tarsLines(text).filter((l) => l.startsWith("!!"))).toEqual([]);
+    }
   });
 
   test("packages the user has not approved are listed as new", async () => {

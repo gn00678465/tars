@@ -2,11 +2,18 @@ import type { Subprocess } from "bun";
 import { afterAll, describe, expect, test } from "bun:test";
 import { mkdirSync, readdirSync } from "node:fs";
 import { join } from "node:path";
+import { gatherDossier, renderDossier } from "../../../src/features/script/dossier.ts";
 import { runTrial, runWithSecret } from "../../../src/features/script/execute.ts";
+import {
+  evidenceDir,
+  prepareOutDir,
+  prepareReadOnlyOut,
+} from "../../../src/features/script/out-dir.ts";
 import { readEvidence } from "../../../src/features/script/pending.ts";
 import { seccompHelper } from "../../../src/features/script/seccomp.ts";
 import { fakeSecrets, tempHome } from "../../helpers.ts";
-import { plainScript, submitted, testToolchain } from "./gates.ts";
+import { NO_INDEX, plainScript, submitted, testToolchain } from "./gates.ts";
+import { sampleScript } from "./sample.ts";
 
 const sandboxed =
   Bun.which("bwrap") !== null &&
@@ -89,6 +96,47 @@ db.close()`,
   return out;
 }
 
+/**
+ * A new script, before any data of the user's: fetch makes a WAL-mode market.db and closes it,
+ * query opens it read-only the way finmind-market does after stage 20, falling back to
+ * immutable=1 only when there is no -wal to skip.
+ */
+const NEW_SCRIPT = sampleScript({
+  dependencies: [],
+  tarsLines: [
+    'name = "market-new"',
+    'summary = "fetch writes market.db, query reads it"',
+    'effects = "local-write"',
+    'args = "fetch | query, with tars\'s --out"',
+    'outputs = "one line"',
+    'exit = { 0 = "ok" }',
+  ],
+  body: `
+import os, sqlite3, sys
+out = os.environ["TARS_OUT"]
+db = f"{out}/market.db"
+if sys.argv[1] == "fetch":
+    con = sqlite3.connect(db)
+    con.execute("PRAGMA journal_mode=WAL")
+    con.execute("CREATE TABLE price (close)")
+    con.execute("INSERT INTO price VALUES (612.5)")
+    con.commit()
+    con.close()
+    print("made", [os.path.exists(f"{db}{end}") for end in ["", "-wal", "-shm"]])
+else:
+    try:
+        con = sqlite3.connect(f"file:{db}?mode=ro", uri=True)
+        rows, how = con.execute("SELECT close FROM price").fetchall(), "mode=ro"
+    except sqlite3.OperationalError as e:
+        wal = f"{db}-wal"
+        if e.sqlite_errorname != "SQLITE_CANTOPEN" or (os.path.exists(wal) and os.path.getsize(wal) > 0):
+            raise
+        con = sqlite3.connect(f"file:{db}?mode=ro&immutable=1", uri=True)
+        rows, how = con.execute("SELECT close FROM price").fetchall(), "immutable=1"
+    print(how, rows)
+`,
+});
+
 describe.skipIf(!sandboxed)("--out read-only in the real sandbox", async () => {
   const home = tempHome();
   const data = join(home, "data");
@@ -155,7 +203,7 @@ describe.skipIf(!sandboxed)("--out read-only in the real sandbox", async () => {
     const trialed = await submitted(scriptsDir, plainScript("market-open", OPEN_BODY));
     const run = await runTrial(
       trialed,
-      { args: [], timeoutMs: 60_000, outDir: out, outReadOnly: true, outPath: "closed" },
+      { args: [], timeoutMs: 60_000, outDir: out, outReadOnly: true, outPath: "out/closed" },
       { host: ctx.host, toolchain, now: new Date() },
     );
     expect(run.stderr).toBe("");
@@ -165,7 +213,49 @@ describe.skipIf(!sandboxed)("--out read-only in the real sandbox", async () => {
     ]);
     expect(readdirSync(out)).toEqual(["market.db"]);
     expect((await readEvidence(trialed)).trials.map((t) => [t.outReadOnly, t.outPath])).toEqual([
-      [true, "closed"],
+      [true, "out/closed"],
     ]);
+  });
+
+  test("a new script with no data yet: a writable trial makes its WAL database in .evidence/<name>, and a read-only trial of that same directory reads it", async () => {
+    const trialed = await submitted(scriptsDir, NEW_SCRIPT);
+    const rules = {
+      cwd: home,
+      launchDir: home,
+      realHome: toolchain.realHome,
+      data,
+      config: join(data, "config"),
+      bins: [],
+    };
+    const at = (second: number) => ({
+      host: ctx.host,
+      toolchain,
+      now: new Date(Date.UTC(2026, 11, 10, 0, 0, second)),
+    });
+    const own = await prepareOutDir(evidenceDir(data, "market-new"), rules);
+    const made = await runTrial(
+      trialed,
+      { args: ["fetch"], timeoutMs: 60_000, outDir: own },
+      at(0),
+    );
+    expect([made.exit, made.stdout.trim(), made.stderr]).toEqual([
+      0,
+      "made [True, False, False]",
+      "",
+    ]);
+    const mounted = await prepareReadOnlyOut(".evidence/market-new", rules, "market-new");
+    expect(mounted).toEqual({ outDir: own, outReadOnly: true, outPath: ".evidence/market-new" });
+    const read = await runTrial(trialed, { args: ["query"], timeoutMs: 60_000, ...mounted }, at(1));
+    expect([read.exit, read.stdout.trim(), read.stderr]).toEqual([0, "immutable=1 [(612.5,)]", ""]);
+    expect(readdirSync(own)).toEqual(["market.db"]);
+    expect((await readEvidence(trialed)).trials.map((t) => [t.outReadOnly, t.outPath])).toEqual([
+      [false, undefined],
+      [true, ".evidence/market-new"],
+    ]);
+    const shown = renderDossier(await gatherDossier(scriptsDir, trialed, NO_INDEX), new Date());
+    expect(shown).toContain(
+      "  out: read-only workspace/.evidence/market-new, mounted as tars chat mounts a listed subcommand's --out",
+    );
+    expect(shown).not.toContain("!! no read-only trial");
   });
 });
