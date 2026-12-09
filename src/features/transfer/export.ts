@@ -21,6 +21,7 @@ import {
   openPath,
   openRoot,
   readAt,
+  readHeld,
   readIn,
   readTree,
   snapshotDb,
@@ -179,16 +180,20 @@ async function exportScript(
   warn: Warn,
 ): Promise<boolean> {
   const current = join(script.shown, "current");
-  const target = await readlink(join(script.entryBase, "current")).catch(
-    (err: NodeJS.ErrnoException) => {
-      if (err.code === "ENOENT" || err.code === "EINVAL") return undefined;
+  const target = await readHeld(script, (base) =>
+    readlink(join(base, "current")).catch((err: NodeJS.ErrnoException) => {
+      if (err.code === "ENOENT" || err.code === "EINVAL") return null;
       throw err;
-    },
+    }),
   );
+  if (target === undefined) {
+    warn(`${script.shown} 在開啟後被換掉，腳本 ${name} 沒有匯出`);
+    return false;
+  }
   const version = CURRENT.exec(target ?? "")?.[1];
   if (version === undefined || !isImportableSegment(version)) {
     warn(
-      target === undefined
+      target === null
         ? `${current} 不存在或不是連結，腳本 ${name} 沒有匯出`
         : `${current} 指向 ${target}，不是同一支腳本 versions/ 之下可匯出的版本，腳本 ${name} 沒有匯出`,
     );

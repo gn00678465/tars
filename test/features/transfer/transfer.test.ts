@@ -8,6 +8,7 @@ import {
   readdirSync,
   readFileSync,
   readlinkSync,
+  realpathSync,
   renameSync,
   rmSync,
   statSync,
@@ -30,6 +31,7 @@ import {
   unusableOn,
 } from "../../../src/features/transfer/archive.ts";
 import {
+  exportableNames,
   openIn,
   openRoot,
   readIn,
@@ -176,6 +178,32 @@ function tree(root: string): Record<string, string> {
     else if (st.isFile()) out[rel] = sha256(readFileSync(path));
   }
   return out;
+}
+
+function unfollowedTree(root: string): Record<string, string> {
+  const out: Record<string, string> = {};
+  const walk = (dir: string, rel: string) => {
+    for (const name of readdirSync(dir)) {
+      const path = join(dir, name);
+      const st = lstatSync(path);
+      if (st.isSymbolicLink()) out[`${rel}${name}`] = `-> ${readlinkSync(path)}`;
+      else if (st.isDirectory()) {
+        out[`${rel}${name}/`] = "dir";
+        walk(path, `${rel}${name}/`);
+      } else out[`${rel}${name}`] = sha256(readFileSync(path));
+    }
+  };
+  if (existsSync(root)) walk(root, "");
+  return out;
+}
+
+async function expectRefusedLeavingHomeAsItWas(dst: Machine, file: string): Promise<TestDeps> {
+  const home = String(dst.env.HOME);
+  const before = unfollowedTree(home);
+  const { code, d } = await tars(dst, "import", file);
+  expect(code).toBe(1);
+  expect(unfollowedTree(home)).toEqual(before);
+  return d;
 }
 
 async function exportOf(src: Machine): Promise<{ out: string; d: TestDeps }> {
@@ -468,6 +496,69 @@ describe("export reads only regular files below the data and config dirs", () =>
     }
     await (a as Dir).handle.close();
     await data.handle.close();
+  });
+
+  test("a directory reached by a path that now leads elsewhere is listed under no name", async () => {
+    const root = tempHome();
+    write(join(root, "inside", "kept.md"), "inside");
+    write(join(root, "outside", ".private-name"), OUTSIDE);
+    const data = (await openRoot(root)) as Dir;
+    const dir = (await openIn(data, "inside")) as Dir;
+    renameSync(join(root, "inside"), join(root, "moved"));
+    linkDir(join(root, "outside"), join(root, "inside"));
+    const namedByPathAsOnMacAndWindows = { ...dir, entryBase: join(realpathSync(root), "inside") };
+    const seen: string[] = [];
+    try {
+      expect(await exportableNames(namedByPathAsOnMacAndWindows, (l) => void seen.push(l))).toEqual(
+        [],
+      );
+      expect([
+        ...(await readTree(namedByPathAsOnMacAndWindows, (l) => void seen.push(l))).keys(),
+      ]).toEqual([]);
+    } finally {
+      await dir.handle.close();
+      await data.handle.close();
+    }
+    expect(seen).toEqual(
+      Array(2).fill(`${join(root, "inside")} 在開啟後被換掉，裡面的檔案都沒有匯出`),
+    );
+  });
+
+  test("a whole export never lists or reads a directory swapped for a link after it was opened", async () => {
+    const src = await sourceMachine();
+    const p = src.paths;
+    const away = join(tempHome(), "away");
+    write(join(away, ".private-name.md"), OUTSIDE);
+    write(join(away, "secret.md"), OUTSIDE);
+    write(join(away, "deeper", "more.md"), OUTSIDE);
+    const playbooks = statSync(p.playbooks, { bigint: true }).ino;
+    const readdir = fsp.readdir;
+    let swapped = false;
+    const spy = spyOn(fsp, "readdir").mockImplementation(((path: string, options: never) => {
+      if (!swapped && statSync(path, { bigint: true }).ino === playbooks) {
+        swapped = true;
+        renameSync(p.playbooks, join(p.data, "playbooks-moved"));
+        linkDir(away, p.playbooks);
+      }
+      return readdir(path, options);
+    }) as unknown as typeof fsp.readdir);
+    let exported: Awaited<ReturnType<typeof exportOf>>;
+    try {
+      exported = await exportOf(src);
+    } finally {
+      spy.mockRestore();
+    }
+    const { out, d } = exported;
+    expect(swapped).toBe(true);
+    const inPlaybooks = names(out).filter((n) => n.startsWith("data/playbooks/"));
+    if (LINUX) {
+      expect(inPlaybooks).toEqual(["data/playbooks/daily.md", "data/playbooks/notes/extra.md"]);
+      expect(warnings(d)).toEqual([]);
+    } else {
+      expect(inPlaybooks).toEqual([]);
+      expect(warnings(d)).toEqual([`${p.playbooks} 在開啟後被換掉，裡面的檔案都沒有匯出`]);
+    }
+    expectNothingOutside(out);
   });
 
   test.skipIf(WINDOWS)("a FIFO is named and skipped, not waited on", async () => {
@@ -944,9 +1035,7 @@ describe("import never overwrites", () => {
     const dst = machine();
     expect((await tars(dst, "import", out)).code).toBe(0);
     write(join(dst.paths.playbooks, "mine.md"), "mine");
-    const before = tree(dst.paths.data);
-    const { code, d } = await tars(dst, "import", out);
-    expect(code).toBe(1);
+    const d = await expectRefusedLeavingHomeAsItWas(dst, out);
     const p = dst.paths;
     expect(d.io.stderr.join("\n")).toBe(
       [
@@ -973,7 +1062,15 @@ describe("import never overwrites", () => {
           .map((t) => `  ${t}`),
       ].join("\n"),
     );
-    expect(tree(dst.paths.data)).toEqual(before);
+  });
+
+  test("a conflict on a machine with no agent directory yet creates none", async () => {
+    const { out } = await exportOf(await sourceMachine());
+    const dst = machine();
+    write(dst.paths.soul, "mine");
+    const d = await expectRefusedLeavingHomeAsItWas(dst, out);
+    expect(d.io.stderr.join("\n").split("\n").slice(1)).toEqual([`  ${dst.paths.soul}`]);
+    expect(existsSync(dst.paths.agent)).toBe(false);
   });
 
   test("a parent that is a file or a symlink is a conflict too", async () => {
@@ -981,8 +1078,7 @@ describe("import never overwrites", () => {
     const dst = machine();
     write(dst.paths.playbooks, "a file where the directory goes");
     linkDir(tempHome(), dst.paths.wiki);
-    const { code, d } = await tars(dst, "import", out);
-    expect(code).toBe(1);
+    const d = await expectRefusedLeavingHomeAsItWas(dst, out);
     expect(d.io.stderr.join("\n").split("\n").slice(1)).toEqual([
       `  ${dst.paths.playbooks}`,
       `  ${dst.paths.wiki}`,
@@ -1043,11 +1139,8 @@ describe("import refuses a newer schema", () => {
         },
         recorded,
       );
-      const dst = machine();
-      const { code, d } = await tars(dst, "import", file);
-      expect([message, code]).toEqual([message, 1]);
+      const d = await expectRefusedLeavingHomeAsItWas(machine(), file);
       expect(d.io.stderr.join("\n")).toContain(message);
-      expect(existsSync(dst.paths.soul)).toBe(false);
     }
   });
 });
@@ -1070,6 +1163,12 @@ describe("import refuses names this machine's filesystem cannot hold, before wri
     "data/wiki/\u00e9.md",
     "data/wiki/Notes.md",
     "data/wiki/notes.md/a.md",
+    "data/playbooks/Team/a.md",
+    "data/playbooks/team/b.md",
+    "data/playbooks/Team/same.md",
+    "data/playbooks/team/same.md",
+    "data/wiki/caf\u00e9/a.md",
+    "data/wiki/cafe\u0301/b.md",
   ];
 
   test('Windows: device names, a trailing dot or space, <>:"|?*, and case', () => {
@@ -1078,21 +1177,40 @@ describe("import refuses names this machine's filesystem cannot hold, before wri
       'data/playbooks/a<b>.md：Windows 不接受名稱裡有 < > : " | ? *',
       "data/playbooks/aux：Windows 保留的裝置名稱",
       "data/playbooks/com1/a.md：Windows 保留的裝置名稱",
-      "data/playbooks/daily.md：和 data/playbooks/Daily.md 在這台電腦上是同一個檔",
+      "data/playbooks/daily.md：和 data/playbooks/Daily.md 在這台電腦上是同一個名稱",
       "data/playbooks/end ：Windows 不接受結尾是點或空白的名稱",
       "data/playbooks/end.：Windows 不接受結尾是點或空白的名稱",
       "data/playbooks/nul .txt：Windows 保留的裝置名稱",
+      "data/playbooks/team/：和 data/playbooks/Team/ 在這台電腦上是同一個名稱",
       'data/playbooks/what?.md：Windows 不接受名稱裡有 < > : " | ? *',
-      "data/wiki/Notes.md：和目錄 data/wiki/notes.md 在這台電腦上是同一個名稱",
+      "data/wiki/notes.md/：和 data/wiki/Notes.md 在這台電腦上是同一個名稱",
     ]);
   });
 
   test("macOS: case and NFC/NFD", () => {
     expect(unusableOn("darwin", odd)).toEqual([
-      "data/playbooks/daily.md：和 data/playbooks/Daily.md 在這台電腦上是同一個檔",
-      "data/wiki/\u00e9.md：和 data/wiki/e\u0301.md 在這台電腦上是同一個檔",
-      "data/wiki/Notes.md：和目錄 data/wiki/notes.md 在這台電腦上是同一個名稱",
+      "data/playbooks/daily.md：和 data/playbooks/Daily.md 在這台電腦上是同一個名稱",
+      "data/playbooks/team/：和 data/playbooks/Team/ 在這台電腦上是同一個名稱",
+      "data/wiki/caf\u00e9/：和 data/wiki/cafe\u0301/ 在這台電腦上是同一個名稱",
+      "data/wiki/notes.md/：和 data/wiki/Notes.md 在這台電腦上是同一個名稱",
+      "data/wiki/\u00e9.md：和 data/wiki/e\u0301.md 在這台電腦上是同一個名稱",
     ]);
+  });
+
+  test("directories that fold together are refused at every level, files apart or not", () => {
+    const apart = ["data/playbooks/Foo/a.md", "data/playbooks/foo/b.md"];
+    const deep = ["data/wiki/A/b/C/x.md", "data/wiki/a/b/c/y.md", "data/wiki/a/B/z.md"];
+    for (const p of ["win32", "darwin"] as const) {
+      expect([p, unusableOn(p, apart)]).toEqual([
+        p,
+        ["data/playbooks/foo/：和 data/playbooks/Foo/ 在這台電腦上是同一個名稱"],
+      ]);
+      expect([p, unusableOn(p, deep)]).toEqual([
+        p,
+        ["data/wiki/a/：和 data/wiki/A/ 在這台電腦上是同一個名稱"],
+      ]);
+    }
+    expect(unusableOn("linux", [...apart, ...deep])).toEqual([]);
   });
 
   test("Linux: none", () => {
@@ -1104,28 +1222,30 @@ describe("import refuses names this machine's filesystem cannot hold, before wri
     const file = await withFreshManifest(out, (f) => {
       f.set("data/playbooks/Daily.md", new TextEncoder().encode("other\n"));
       f.set("data/playbooks/CON.md", new TextEncoder().encode("con\n"));
+      f.set("data/playbooks/Team/a.md", new TextEncoder().encode("a\n"));
+      f.set("data/playbooks/team/b.md", new TextEncoder().encode("b\n"));
     });
     const expected = unusableOn(process.platform, [
       "data/playbooks/CON.md",
       "data/playbooks/Daily.md",
       "data/playbooks/daily.md",
+      "data/playbooks/Team/a.md",
+      "data/playbooks/team/b.md",
     ]);
-    expect(expected.length).toBe(LINUX ? 0 : WINDOWS ? 2 : 1);
+    expect(expected.length).toBe(LINUX ? 0 : WINDOWS ? 3 : 2);
     const dst = machine();
-    const { code, d } = await tars(dst, "import", file);
     if (expected.length === 0) {
+      const { code, d } = await tars(dst, "import", file);
       expect([code, d.io.stderr]).toEqual([0, []]);
       return;
     }
-    expect(code).toBe(1);
+    const d = await expectRefusedLeavingHomeAsItWas(dst, file);
     expect(d.io.stderr.join("\n")).toBe(
       [
         "error: 匯出檔裡下列路徑這台電腦寫不了，沒有匯入；請在原本的電腦改名後重新匯出：",
         ...expected.map((p) => `  ${p}`),
       ].join("\n"),
     );
-    expect(existsSync(dst.paths.data)).toBe(false);
-    expect(existsSync(dst.paths.config)).toBe(false);
   });
 });
 
@@ -1137,21 +1257,15 @@ describe("import where symlinks cannot be made", () => {
 
   test("an archive with scripts is refused before anything is written, naming Developer Mode", async () => {
     const { out } = await exportOf(await sourceMachine());
-    const dst = machine();
     const spy = eperm();
     try {
-      const { code, d } = await tars(dst, "import", out);
-      expect(code).toBe(1);
+      const d = await expectRefusedLeavingHomeAsItWas(machine(), out);
       expect(d.io.stderr).toEqual([
         "error: 這台電腦不讓 tars 建立 symlink，匯入的腳本要用它指出目前的版本。Windows 請到「設定 → 系統 → 開發人員專用」開啟「開發人員模式」再匯入。沒有匯入",
       ]);
     } finally {
       spy.mockRestore();
     }
-    expect(Object.keys(tree(dst.paths.data)).filter((f) => !/lock\.(db|json)$/.test(f))).toEqual(
-      [],
-    );
-    expect(existsSync(dst.paths.config)).toBe(false);
   });
 
   test("an archive without scripts needs none", async () => {

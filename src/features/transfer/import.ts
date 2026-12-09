@@ -5,6 +5,7 @@ import {
   link,
   lstat,
   mkdir,
+  mkdtemp,
   readdir,
   readFile,
   realpath,
@@ -13,6 +14,7 @@ import {
   symlink,
   writeFile,
 } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { dirname, join, sep } from "node:path";
 import { TarsError } from "../../core/exit.ts";
 import type { TarsPaths } from "../../core/paths.ts";
@@ -55,13 +57,7 @@ export async function importFrom(paths: TarsPaths, file: string, now: Date): Pro
     throw new TarsError(`讀不到 ${file}（${err.code ?? err.message}）`);
   });
   const { manifest, files } = unpackArchive(gz);
-  const unusable = unusableOn(process.platform, files.keys());
-  if (unusable.length > 0)
-    throw new TarsError(
-      `匯出檔裡下列路徑這台電腦寫不了，沒有匯入；請在原本的電腦改名後重新匯出：\n${unusable.map((p) => `  ${p}`).join("\n")}`,
-    );
-  const versions = scriptVersions(files);
-  refuseNewerSchemas(files, manifest);
+  const versions = await refuseBeforeAnyWrite(paths, files, manifest);
 
   // acquireLock below would create it with the default mode.
   await mkdir(paths.agent, { recursive: true, mode: 0o700 });
@@ -69,12 +65,6 @@ export async function importFrom(paths: TarsPaths, file: string, now: Date): Pro
   try {
     locks.push(await refusing(acquireLock(paths, now, "import")));
     locks.push(await refusing(acquireLockAt({ ...wikiLockSpec(paths), command: "import" }, now)));
-    const taken = await conflicts(paths, files);
-    if (taken.length > 0)
-      throw new TarsError(
-        `這台電腦已經有下列資料，沒有匯入，也沒有覆蓋：\n${taken.map((p) => `  ${p}`).join("\n")}`,
-      );
-    if (versions.size > 0) await refuseWithoutSymlinks(paths.agent);
     const placed = await place(paths, files, versions, now);
     return {
       manifest,
@@ -86,6 +76,28 @@ export async function importFrom(paths: TarsPaths, file: string, now: Date): Pro
   } finally {
     for (const l of locks.toReversed()) l.release();
   }
+}
+
+/** The locks create files too, so every refusal comes before them. */
+async function refuseBeforeAnyWrite(
+  paths: TarsPaths,
+  files: ReadonlyMap<string, Uint8Array>,
+  manifest: Manifest,
+): Promise<Map<string, string>> {
+  const unusable = unusableOn(process.platform, files.keys());
+  if (unusable.length > 0)
+    throw new TarsError(
+      `匯出檔裡下列路徑這台電腦寫不了，沒有匯入；請在原本的電腦改名後重新匯出：\n${unusable.map((p) => `  ${p}`).join("\n")}`,
+    );
+  const versions = scriptVersions(files);
+  refuseNewerSchemas(files, manifest);
+  const taken = await conflicts(paths, files);
+  if (taken.length > 0)
+    throw new TarsError(
+      `這台電腦已經有下列資料，沒有匯入，也沒有覆蓋：\n${taken.map((p) => `  ${p}`).join("\n")}`,
+    );
+  if (versions.size > 0) await refuseWithoutSymlinks();
+  return versions;
 }
 
 const refusing = (lock: Promise<LockHandle>) =>
@@ -176,17 +188,22 @@ async function conflicts(paths: TarsPaths, files: ReadonlyMap<string, Uint8Array
   return [...taken].toSorted();
 }
 
-async function refuseWithoutSymlinks(dir: string): Promise<void> {
-  const probe = join(dir, `.tars-import-${randomUUID()}`);
+/**
+ * Probed outside the target, which a refusal must leave as it was: on Windows the right to make a
+ * symlink belongs to the account (Developer Mode), not to the folder.
+ */
+async function refuseWithoutSymlinks(): Promise<void> {
+  const dir = await mkdtemp(join(tmpdir(), "tars-import-"));
   try {
-    await symlink("versions", probe, "file");
+    await symlink("versions", join(dir, "current"), "dir");
   } catch (err) {
     if ((err as NodeJS.ErrnoException).code !== "EPERM") throw err;
     throw new TarsError(
       "這台電腦不讓 tars 建立 symlink，匯入的腳本要用它指出目前的版本。Windows 請到「設定 → 系統 → 開發人員專用」開啟「開發人員模式」再匯入。沒有匯入",
     );
+  } finally {
+    await rm(dir, { recursive: true, force: true });
   }
-  await rm(probe, { force: true });
 }
 
 interface Staging {

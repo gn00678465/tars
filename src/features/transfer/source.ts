@@ -108,17 +108,46 @@ export async function openRoot(path: string): Promise<Dir | undefined> {
 
 const refused = (warning: string): Opened => ({ kind: "refused", warning });
 
+const reaches = async (dir: Dir) =>
+  (await stat(dir.entryBase, { bigint: true }).then(fileId, () => undefined)) === dir.id;
+
+/**
+ * What `read` finds under dir.entryBase, or undefined unless that path reached the directory held
+ * open both before and after. Outside Linux it is a plain path, which a symlink or junction swapped
+ * in sends elsewhere, and not even a name found there may reach a warning.
+ */
+export async function readHeld<T>(
+  dir: Dir,
+  read: (base: string) => Promise<T>,
+): Promise<T | undefined> {
+  if (!(await reaches(dir))) return undefined;
+  let found: T;
+  try {
+    found = await read(dir.entryBase);
+  } catch (err) {
+    if (await reaches(dir)) throw err;
+    return undefined;
+  }
+  return (await reaches(dir)) ? found : undefined;
+}
+
 /**
  * The one gate every source file goes through. The lstat refuses a symlink or junction; the
- * identity checks after the open refuse one swapped in between, and a parent directory whose path
- * now reaches somewhere else.
+ * identity checks after the open refuse one swapped in between, and every outcome counts only if
+ * the parent's path still reaches the directory held open.
  */
 export async function openIn(parent: Dir, name: string): Promise<Opened> {
-  const p = platform();
   const shown = join(parent.shown, name);
   if (name === "" || name === "." || name === ".." || /[/\\]/.test(name))
     return refused(`${shown} 不是單一個名稱，沒有匯出`);
-  const path = join(parent.entryBase, name);
+  const o = await openUnchecked(join(parent.entryBase, name), shown);
+  if (await reaches(parent)) return o;
+  if (o.kind === "file" || o.kind === "dir") await o.handle.close();
+  return refused(`${shown} 在開啟時被換掉，沒有匯出`);
+}
+
+async function openUnchecked(path: string, shown: string): Promise<Opened> {
+  const p = platform();
   let seen: BigIntStats;
   try {
     seen = await lstat(path, { bigint: true });
@@ -139,7 +168,7 @@ export async function openIn(parent: Dir, name: string): Promise<Opened> {
   }
   const info = await handle.stat({ bigint: true });
   const id = fileId(info);
-  if (id !== fileId(seen) || fileId(await stat(parent.entryBase, { bigint: true })) !== parent.id) {
+  if (id !== fileId(seen)) {
     await handle.close();
     return refused(`${shown} 在開啟時被換掉，沒有匯出`);
   }
@@ -226,35 +255,40 @@ export const isImportableSegment = (name: string) =>
  * its warning.
  */
 export async function exportableNames(dir: Dir, warn: Warn): Promise<string[]> {
-  const names: string[] = [];
-  const entries = (await readdir(dir.entryBase, { encoding: "buffer" })).map((bytes) => ({
-    bytes,
-    name: bytes.toString(),
-  }));
-  for (const { bytes, name } of entries.toSorted((a, b) =>
-    a.name < b.name ? -1 : a.name > b.name ? 1 : 0,
-  )) {
-    const kind = skipKind(name);
-    const shown = join(dir.shown, name);
-    const isDir = () =>
-      lstat(Buffer.concat([Buffer.from(`${dir.entryBase}${sep}`), bytes])).then(
-        (s) => s.isDirectory(),
-        () => false,
-      );
-    if (!Buffer.from(name).equals(bytes))
-      warn(`${shown} 的名稱不是 UTF-8，${(await isDir()) ? "裡面的檔案都" : ""}沒有匯出`);
-    else if (kind !== undefined)
-      warn(
-        (await isDir())
+  const listed = await readHeld(dir, async (base) => {
+    const entries = (await readdir(base, { encoding: "buffer" }))
+      .map((bytes) => ({ bytes, name: bytes.toString() }))
+      .toSorted((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+    const out: { name: string; warning: string | undefined }[] = [];
+    for (const { bytes, name } of entries) {
+      const kind = skipKind(name);
+      const shown = join(dir.shown, name);
+      const isDir = () =>
+        lstat(Buffer.concat([Buffer.from(`${base}${sep}`), bytes])).then(
+          (s) => s.isDirectory(),
+          () => false,
+        );
+      let warning: string | undefined;
+      if (!Buffer.from(name).equals(bytes))
+        warning = `${shown} 的名稱不是 UTF-8，${(await isDir()) ? "裡面的檔案都" : ""}沒有匯出`;
+      else if (kind !== undefined)
+        warning = (await isDir())
           ? `${shown} 是${kind}目錄，裡面的檔案都沒有匯出`
-          : `${shown} 是${kind}檔，沒有匯出`,
-      );
-    else if (!isImportableSegment(name))
-      warn(
-        `${shown} 的名稱含反斜線或控制字元，匯入時不接受，${(await isDir()) ? "裡面的檔案都" : ""}沒有匯出`,
-      );
-    else names.push(name);
+          : `${shown} 是${kind}檔，沒有匯出`;
+      else if (!isImportableSegment(name))
+        warning = `${shown} 的名稱含反斜線或控制字元，匯入時不接受，${(await isDir()) ? "裡面的檔案都" : ""}沒有匯出`;
+      out.push({ name, warning });
+    }
+    return out;
+  });
+  if (listed === undefined) {
+    warn(`${dir.shown} 在開啟後被換掉，裡面的檔案都沒有匯出`);
+    return [];
   }
+  const names: string[] = [];
+  for (const { name, warning } of listed)
+    if (warning === undefined) names.push(name);
+    else warn(warning);
   return names;
 }
 

@@ -75,28 +75,35 @@ const FOLD: Partial<Record<NodeJS.Platform, (path: string) => string>> = {
 export function unusableOn(platform: NodeJS.Platform, paths: Iterable<string>): string[] {
   const problems: string[] = [];
   const fold = FOLD[platform];
-  const files = new Map<string, string>();
-  const dirs = new Map<string, string>();
-  for (const path of [...paths].toSorted()) {
+  const namesByFoldedPrefix = new Map<string, Set<string>>();
+  for (const path of paths) {
     const segments = path.split("/");
     const refused =
       platform === "win32" ? segments.map(windowsRefuses).find((r) => r !== undefined) : undefined;
     if (refused !== undefined) problems.push(`${path}：${refused}`);
     if (fold === undefined) continue;
-    const same = files.get(fold(path));
-    if (same !== undefined) problems.push(`${path}：和 ${same} 在這台電腦上是同一個檔`);
-    files.set(fold(path), path);
-    for (let i = 1; i < segments.length; i++) {
-      const dir = segments.slice(0, i).join("/");
-      dirs.set(fold(dir), dir);
+    for (let i = 1; i <= segments.length; i++) {
+      const prefix = segments.slice(0, i).join("/");
+      const key = fold(prefix);
+      const names = namesByFoldedPrefix.get(key) ?? new Set<string>();
+      names.add(i < segments.length ? `${prefix}/` : prefix);
+      namesByFoldedPrefix.set(key, names);
     }
   }
-  for (const [key, path] of files) {
-    const dir = dirs.get(key);
-    if (dir !== undefined) problems.push(`${path}：和目錄 ${dir} 在這台電腦上是同一個名稱`);
+  const collides = (key: string | undefined) =>
+    key !== undefined && (namesByFoldedPrefix.get(key)?.size ?? 0) > 1;
+  for (const [key, names] of namesByFoldedPrefix) {
+    if (!collides(key) || collides(parentOf(key))) continue;
+    const [first, ...rest] = [...names].toSorted();
+    for (const name of rest) problems.push(`${name}：和 ${first} 在這台電腦上是同一個名稱`);
   }
-  return problems;
+  return problems.toSorted();
 }
+
+const parentOf = (path: string) => {
+  const slash = path.lastIndexOf("/");
+  return slash === -1 ? undefined : path.slice(0, slash);
+};
 
 const byPath = (a: { path: string }, b: { path: string }) =>
   a.path < b.path ? -1 : a.path > b.path ? 1 : 0;
