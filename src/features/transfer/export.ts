@@ -179,10 +179,12 @@ async function exportScript(
   warn: Warn,
 ): Promise<boolean> {
   const current = join(script.shown, "current");
-  const target = await readlink(join(script.at, "current")).catch((err: NodeJS.ErrnoException) => {
-    if (err.code === "ENOENT" || err.code === "EINVAL") return undefined;
-    throw err;
-  });
+  const target = await readlink(join(script.entryBase, "current")).catch(
+    (err: NodeJS.ErrnoException) => {
+      if (err.code === "ENOENT" || err.code === "EINVAL") return undefined;
+      throw err;
+    },
+  );
   const version = CURRENT.exec(target ?? "")?.[1];
   if (version === undefined || !isImportableSegment(version)) {
     warn(

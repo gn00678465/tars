@@ -20,12 +20,12 @@ const fileId = (s: BigIntStats): FileId => `${s.dev}:${s.ino}`;
 export interface Dir {
   readonly handle: FileHandle;
   readonly shown: string;
-  readonly at: string;
+  readonly entryBase: string;
   readonly id: FileId;
 }
 
 export type Opened =
-  | ({ readonly kind: "file" } & Omit<Dir, "at">)
+  | ({ readonly kind: "file" } & Omit<Dir, "entryBase">)
   | ({ readonly kind: "dir" } & Dir)
   | { readonly kind: "missing" }
   | { readonly kind: "refused"; readonly warning: string };
@@ -33,10 +33,10 @@ export type Opened =
 export type Warn = (line: string) => void;
 
 interface Platform {
-  readonly flags: number;
-  readonly at: (handle: FileHandle, path: string) => string;
-  readonly where: (dir: Dir) => Promise<string>;
-  readonly fds: string | undefined;
+  readonly openFlags: number;
+  readonly entryBase: (handle: FileHandle, path: string) => string;
+  readonly sqlitePath: (dir: Dir) => Promise<string>;
+  readonly fdDir: string | undefined;
 }
 
 // <sys/fcntl.h>: refuses a symlink in any component of the path (macOS 11+). Given together
@@ -51,20 +51,25 @@ const O_NOFOLLOW_ANY = 0x20000000;
 const PLATFORMS: Partial<Record<NodeJS.Platform, Platform>> = {
   linux: {
     // O_NONBLOCK: opening a FIFO swapped in after the lstat would otherwise wait for a writer.
-    flags: C.O_NOFOLLOW | C.O_NONBLOCK,
-    at: (handle) => `/proc/self/fd/${handle.fd}`,
-    where: (dir) => readlink(dir.at),
-    fds: "/proc/self/fd",
+    openFlags: C.O_NOFOLLOW | C.O_NONBLOCK,
+    entryBase: (handle) => `/proc/self/fd/${handle.fd}`,
+    sqlitePath: (dir) => readlink(dir.entryBase),
+    fdDir: "/proc/self/fd",
   },
   darwin: {
-    flags: C.O_NONBLOCK | O_NOFOLLOW_ANY,
-    at: (_, path) => path,
-    where: async (dir) => dir.at,
-    fds: "/dev/fd",
+    openFlags: C.O_NONBLOCK | O_NOFOLLOW_ANY,
+    entryBase: (_, path) => path,
+    sqlitePath: async (dir) => dir.entryBase,
+    fdDir: "/dev/fd",
   },
   // No O_NOFOLLOW: open follows a symlink or junction, which the lstat before and the identity
   // check after catch.
-  win32: { flags: 0, at: (_, path) => path, where: async (dir) => dir.at, fds: undefined },
+  win32: {
+    openFlags: 0,
+    entryBase: (_, path) => path,
+    sqlitePath: async (dir) => dir.entryBase,
+    fdDir: undefined,
+  },
 };
 
 function platform(): Platform {
@@ -90,11 +95,11 @@ export async function openRoot(path: string): Promise<Dir | undefined> {
     const info = await handle.stat({ bigint: true });
     if (!info.isDirectory()) throw new TarsError(`${path} 不是目錄，沒有匯出`);
     // O_NOFOLLOW_ANY needs a path with no symlink in it, /tmp and /var on macOS included.
-    const at = p.at(handle, await realpath(path));
+    const at = p.entryBase(handle, await realpath(path));
     // Where /proc is missing every openIn below would find nothing, and the export would be empty.
     if ((await stat(at, { bigint: true }).then(fileId, () => undefined)) !== fileId(info))
       throw new TarsError(`${at} 開不到 ${path}，沒有匯出`);
-    return { handle, shown: path, at, id: fileId(info) };
+    return { handle, shown: path, entryBase: at, id: fileId(info) };
   } catch (err) {
     await handle.close();
     throw err;
@@ -113,7 +118,7 @@ export async function openIn(parent: Dir, name: string): Promise<Opened> {
   const shown = join(parent.shown, name);
   if (name === "" || name === "." || name === ".." || /[/\\]/.test(name))
     return refused(`${shown} 不是單一個名稱，沒有匯出`);
-  const path = join(parent.at, name);
+  const path = join(parent.entryBase, name);
   let seen: BigIntStats;
   try {
     seen = await lstat(path, { bigint: true });
@@ -125,7 +130,7 @@ export async function openIn(parent: Dir, name: string): Promise<Opened> {
   if (!seen.isFile() && !seen.isDirectory()) return refused(`${shown} 不是一般檔案，沒有匯出`);
   let handle: FileHandle;
   try {
-    handle = await open(path, C.O_RDONLY | p.flags);
+    handle = await open(path, C.O_RDONLY | p.openFlags);
   } catch (err) {
     if (errno(err) === "ENOENT") return { kind: "missing" };
     if (errno(err) === "ELOOP") return refused(`${shown} 在開啟時被換掉，沒有匯出`);
@@ -134,13 +139,13 @@ export async function openIn(parent: Dir, name: string): Promise<Opened> {
   }
   const info = await handle.stat({ bigint: true });
   const id = fileId(info);
-  if (id !== fileId(seen) || fileId(await stat(parent.at, { bigint: true })) !== parent.id) {
+  if (id !== fileId(seen) || fileId(await stat(parent.entryBase, { bigint: true })) !== parent.id) {
     await handle.close();
     return refused(`${shown} 在開啟時被換掉，沒有匯出`);
   }
   return info.isFile()
     ? { kind: "file", handle, shown, id }
-    : { kind: "dir", handle, shown, at: p.at(handle, path), id };
+    : { kind: "dir", handle, shown, entryBase: p.entryBase(handle, path), id };
 }
 
 export async function openPath(root: Dir, rel: string): Promise<Opened> {
@@ -222,7 +227,7 @@ export const isImportableSegment = (name: string) =>
  */
 export async function exportableNames(dir: Dir, warn: Warn): Promise<string[]> {
   const names: string[] = [];
-  const entries = (await readdir(dir.at, { encoding: "buffer" })).map((bytes) => ({
+  const entries = (await readdir(dir.entryBase, { encoding: "buffer" })).map((bytes) => ({
     bytes,
     name: bytes.toString(),
   }));
@@ -232,7 +237,7 @@ export async function exportableNames(dir: Dir, warn: Warn): Promise<string[]> {
     const kind = skipKind(name);
     const shown = join(dir.shown, name);
     const isDir = () =>
-      lstat(Buffer.concat([Buffer.from(`${dir.at}${sep}`), bytes])).then(
+      lstat(Buffer.concat([Buffer.from(`${dir.entryBase}${sep}`), bytes])).then(
         (s) => s.isDirectory(),
         () => false,
       );
@@ -292,8 +297,9 @@ export async function snapshotDb(root: Dir, rel: string, to: string, warn: Warn)
     const gated = await gateAll(dir, name, warn);
     if (gated === undefined) return false;
     const p = platform();
-    const before = p.fds === undefined ? undefined : { fds: p.fds, files: held(p.fds) };
-    const db = new Database(join(await p.where(dir), name), { readonly: true });
+    const before =
+      p.fdDir === undefined ? undefined : { fdDir: p.fdDir, files: openFiles(p.fdDir) };
+    const db = new Database(join(await p.sqlitePath(dir), name), { readonly: true });
     try {
       db.exec("PRAGMA busy_timeout=5000");
       // SQLite's temp files would land outside the directory and fail the check below.
@@ -304,7 +310,7 @@ export async function snapshotDb(root: Dir, rel: string, to: string, warn: Warn)
       const opened =
         before === undefined
           ? [...gated.values()]
-          : [...held(before.fds)]
+          : [...openFiles(before.fdDir)]
               .filter(([fd, id]) => before.files.get(fd) !== id)
               .map(([, id]) => id);
       const now = await gateAll(dir, name, () => undefined);
@@ -354,9 +360,9 @@ async function gateAll(
   return ids;
 }
 
-function held(fds: string): Map<string, FileId> {
+function openFiles(fdDir: string): Map<string, FileId> {
   const files = new Map<string, FileId>();
-  for (const fd of readdirSync(fds))
+  for (const fd of readdirSync(fdDir))
     try {
       const s = fstatSync(Number(fd), { bigint: true });
       if (s.isFile()) files.set(fd, fileId(s));
