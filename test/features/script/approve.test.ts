@@ -201,7 +201,7 @@ describe("approve", () => {
     );
     await recordTrial(
       submission,
-      { args: ["query"], outReadOnly: true, outPath: "out/market" },
+      { args: ["query"], outReadOnly: true, outPath: "out/market", outEmpty: false },
       RESULT,
       new Date("2026-11-16T03:01:00Z"),
     );
@@ -230,6 +230,7 @@ describe("approve", () => {
         exit: 0,
         outReadOnly: true,
         outPath: "out/market",
+        outEmpty: false,
       },
     ]);
     expect(record.gate2.review?.report).toBe("tried an empty title\n");

@@ -1,6 +1,6 @@
 import type { Subprocess } from "bun";
 import { afterAll, describe, expect, test } from "bun:test";
-import { mkdirSync, readdirSync } from "node:fs";
+import { mkdirSync, readdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { gatherDossier, renderDossier } from "../../../src/features/script/dossier.ts";
 import { runTrial, runWithSecret } from "../../../src/features/script/execute.ts";
@@ -244,18 +244,104 @@ describe.skipIf(!sandboxed)("--out read-only in the real sandbox", async () => {
       "",
     ]);
     const mounted = await prepareReadOnlyOut(".evidence/market-new", rules, "market-new");
-    expect(mounted).toEqual({ outDir: own, outReadOnly: true, outPath: ".evidence/market-new" });
+    expect(mounted).toEqual({
+      outDir: own,
+      outReadOnly: true,
+      outPath: ".evidence/market-new",
+      outEmpty: false,
+    });
     const read = await runTrial(trialed, { args: ["query"], timeoutMs: 60_000, ...mounted }, at(1));
     expect([read.exit, read.stdout.trim(), read.stderr]).toEqual([0, "immutable=1 [(612.5,)]", ""]);
     expect(readdirSync(own)).toEqual(["market.db"]);
-    expect((await readEvidence(trialed)).trials.map((t) => [t.outReadOnly, t.outPath])).toEqual([
-      [false, undefined],
-      [true, ".evidence/market-new"],
+    expect(
+      (await readEvidence(trialed)).trials.map((t) => [t.outReadOnly, t.outPath, t.outEmpty]),
+    ).toEqual([
+      [false, undefined, undefined],
+      [true, ".evidence/market-new", false],
     ]);
     const shown = renderDossier(await gatherDossier(scriptsDir, trialed, NO_INDEX), new Date());
     expect(shown).toContain(
       "  out: read-only workspace/.evidence/market-new, mounted as tars chat mounts a listed subcommand's --out",
     );
     expect(shown).not.toContain("!! no read-only trial");
+  });
+
+  test("when the writable trial made no data, a reader that exits 0 on the empty directory leaves the warning", async () => {
+    const trialed = await submitted(
+      scriptsDir,
+      sampleScript({
+        dependencies: [],
+        tarsLines: [
+          'name = "market-quiet"',
+          'summary = "fetch needs a key it never gets in a trial; query reads what fetch wrote"',
+          'effects = "local-write"',
+          'args = "fetch | query, with tars\'s --out"',
+          'outputs = "one line"',
+          'exit = { 0 = "ok", 3 = "no key" }',
+        ],
+        body: `
+import os, sys
+db = os.path.join(os.environ["TARS_OUT"], "market.db")
+if sys.argv[1] == "fetch":
+    sys.exit(3)
+print("rows" if os.path.exists(db) else "no data yet")
+`,
+      }),
+    );
+    const rules = {
+      cwd: home,
+      launchDir: home,
+      realHome: toolchain.realHome,
+      data,
+      config: join(data, "config"),
+      bins: [],
+    };
+    const at = (second: number) => ({
+      host: ctx.host,
+      toolchain,
+      now: new Date(Date.UTC(2026, 11, 10, 0, 0, second)),
+    });
+    const own = await prepareOutDir(evidenceDir(data, "market-quiet"), rules);
+    const made = await runTrial(
+      trialed,
+      { args: ["fetch"], timeoutMs: 60_000, outDir: own },
+      at(0),
+    );
+    expect(made.exit).toBe(3);
+    const mounted = await prepareReadOnlyOut(".evidence/market-quiet", rules, "market-quiet");
+    expect(mounted.outEmpty).toBe(true);
+    const read = await runTrial(trialed, { args: ["query"], timeoutMs: 60_000, ...mounted }, at(1));
+    expect([read.exit, read.stdout.trim()]).toEqual([0, "no data yet"]);
+    const shown = renderDossier(await gatherDossier(scriptsDir, trialed, NO_INDEX), new Date());
+    expect(shown).toContain("!! read-only trials read no data");
+    expect(shown).toContain(
+      "  out: read-only workspace/.evidence/market-quiet, empty when the trial started,",
+    );
+  });
+});
+
+describe("--read-only-out notes whether the directory held anything when the trial started", () => {
+  test.each([
+    ["an empty directory", [], true],
+    ["a directory with a file", ["market.db"], false],
+  ] as const)("%s", async (_, files, empty) => {
+    const data = join(tempHome(), "data");
+    const dir = join(data, "workspace", "out", "market");
+    mkdirSync(dir, { recursive: true });
+    for (const file of files) writeFileSync(join(dir, file), "");
+    const rules = {
+      cwd: data,
+      launchDir: data,
+      realHome: tempHome(),
+      data,
+      config: join(data, "config"),
+      bins: [],
+    };
+    expect(await prepareReadOnlyOut("out/market", rules, "probe")).toEqual({
+      outDir: dir,
+      outReadOnly: true,
+      outPath: "out/market",
+      outEmpty: empty,
+    });
   });
 });
