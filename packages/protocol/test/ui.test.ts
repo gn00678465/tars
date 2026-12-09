@@ -80,7 +80,7 @@ describe("uiFormProblem: account options and catalogs", () => {
     ).toContain("the label of");
   });
 
-  test("a catalogId from the model is refused at any level of the components", () => {
+  test("a catalogId or @catalogId from the model is refused at any level of the components", () => {
     expect(uiFormProblem(replace("target", { catalogId: "urn:tars:a2ui:catalog:v1" }))).toBe(
       "key catalogId",
     );
@@ -88,8 +88,11 @@ describe("uiFormProblem: account options and catalogs", () => {
     expect(uiFormProblem(replace("title", { extra: [{ deep: { catalogId: "x" } }] }))).toBe(
       "key catalogId",
     );
+    expect(uiFormProblem(replace("target", { "@catalogId": "urn:tars:a2ui:catalog:v1" }))).toBe(
+      "key @catalogId",
+    );
     // Data may hold any key: it is only data.
-    expect(uiFormProblem(parts, { catalogId: "x" })).toBeUndefined();
+    expect(uiFormProblem(parts, { catalogId: "x", "@catalogId": "x" })).toBeUndefined();
   });
 });
 

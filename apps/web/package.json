@@ -9,8 +9,8 @@
     "test": "vp test run"
   },
   "dependencies": {
-    "@a2ui/react": "0.15.0",
-    "@a2ui/web_core": "0.15.0",
+    "@a2ui/react": "0.17.0",
+    "@a2ui/web_core": "0.17.0",
     "@base-ui/react": "1.9.0",
     "@shadcn/react": "0.3.1",
     "@tars/protocol": "workspace:*",
