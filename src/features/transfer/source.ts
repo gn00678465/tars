@@ -44,7 +44,8 @@ interface Platform {
   readonly fds: string | undefined;
 }
 
-// <sys/fcntl.h>: refuses a symlink in any component of the path, not only the last (macOS 11+).
+// <sys/fcntl.h>: refuses a symlink in any component of the path (macOS 11+). Given together
+// with O_NOFOLLOW, open fails with EINVAL.
 const O_NOFOLLOW_ANY = 0x20000000;
 
 /**
@@ -61,7 +62,7 @@ const PLATFORMS: Partial<Record<NodeJS.Platform, Platform>> = {
     fds: "/proc/self/fd",
   },
   darwin: {
-    flags: C.O_NOFOLLOW | C.O_NONBLOCK | O_NOFOLLOW_ANY,
+    flags: C.O_NONBLOCK | O_NOFOLLOW_ANY,
     at: (_, path) => path,
     where: async (dir) => dir.at,
     fds: "/dev/fd",
