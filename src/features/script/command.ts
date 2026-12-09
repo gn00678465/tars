@@ -280,7 +280,8 @@ abandon remove it. With --read-only-out, TARS_OUT is that directory instead, and
 can read it but write nowhere: use it for a subcommand tars chat runs without asking, against
 the data the script made before. As tars chat reads --out, the directory is relative to
 <data>/workspace and must be an existing subdirectory of <data>/workspace/out, or this
-script's own .evidence/<name>, where an earlier trial without it wrote.
+script's own .evidence/<name>, where an earlier trial without it wrote. There the review
+counts what is read only when the latest trial without it before this one exited 0.
 Exit codes: as tars script run.
 
 Examples:

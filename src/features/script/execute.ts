@@ -14,7 +14,7 @@ import {
 import { checkApproval, type LibraryScript, type RunRecord } from "./library.ts";
 import { registeredNames, resolveRegistered, urlVar, type HostRegistry } from "./hosts.ts";
 import { hostText, type ScriptMeta } from "./metadata.ts";
-import { recordTrial, type Submission } from "./pending.ts";
+import { ownEvidencePath, readEvidence, recordTrial, type Submission } from "./pending.ts";
 import { redact, secretNeedles, urlNeedles } from "./redact.ts";
 import {
   runSandboxed,
@@ -216,6 +216,10 @@ export async function runTrial(
   opts: ExecuteOptions & { readonly outPath?: string; readonly outEmpty?: boolean },
   ctx: { host: SandboxHost; toolchain: Toolchain; now: Date },
 ): Promise<SandboxResult> {
+  const writerExit =
+    opts.outReadOnly === true && opts.outPath === ownEvidencePath(submission.name)
+      ? ((await readEvidence(submission)).trials.findLast((t) => !t.outReadOnly)?.exit ?? null)
+      : undefined;
   const outcome = await execute(
     submission.dir,
     submission.meta,
@@ -224,7 +228,12 @@ export async function runTrial(
     trialNetwork(submission.meta),
     { urls: {}, needles: [] },
   );
-  await recordTrial(submission, opts, outcome, ctx.now);
+  await recordTrial(
+    submission,
+    { ...opts, ...(writerExit === undefined ? {} : { writerExit }) },
+    outcome,
+    ctx.now,
+  );
   return outcome;
 }
 

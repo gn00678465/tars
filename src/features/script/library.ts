@@ -233,6 +233,7 @@ export interface TrialSummary extends RunSummary {
   readonly outReadOnly: boolean;
   readonly outPath?: string;
   readonly outEmpty?: boolean;
+  readonly writerExit?: number | null;
 }
 
 /** approval.json as approve writes it. Code reads only the two hashes; the rest is the record of what the user was shown. */
