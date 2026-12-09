@@ -248,6 +248,18 @@ describe("tars script trial --read-only-out takes this script's own trial output
     if (given === "missing") expect(existsSync(own)).toBe(false);
   });
 
+  test("refuses it in a data directory with no workspace yet, and makes none", async () => {
+    const home = tempHome();
+    const data = join(home, "data");
+    await submitted(join(data, "scripts"), plainScript("bark-push"));
+    const deps = testDeps({ env: { HOME: home, TARS_DATA_DIR: data, PATH: tempHome() } });
+    expect(
+      await run(["script", "trial", "bark-push", "--read-only-out", ".evidence/bark-push"], deps),
+    ).toBe(1);
+    expect(deps.io.stderr.join("\n")).toContain("does not exist");
+    expect(existsSync(join(data, "workspace"))).toBe(false);
+  });
+
   test("refuses it where the evidence root is a link", async () => {
     const { data, evidence, deps } = launched();
     await submitted(join(data, "scripts"), plainScript("bark-push"));
