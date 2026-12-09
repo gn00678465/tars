@@ -2,7 +2,7 @@ import { TarsError } from "../../core/exit.ts";
 import { sha256 } from "../../core/hash.ts";
 import type { Terminal } from "../../core/terminal.ts";
 import { gatherDossier, inline, quoted, renderDossier, type Dossier } from "./dossier.ts";
-import { registeredNames, type HostRegistry } from "./hosts.ts";
+import { registeredNames, type HostRegistry, type Hosts } from "./hosts.ts";
 import type { ExecuteOptions } from "./execute.ts";
 import { gate1ProblemText, pythonProblems } from "./gate1.ts";
 import {
@@ -12,6 +12,7 @@ import {
   scriptsLayout,
   stageVersion,
   type ApprovalRecord,
+  type ApprovalVia,
   type RunSummary,
   type StagedVersion,
   type VersionId,
@@ -43,44 +44,61 @@ export type ApproveOutcome =
     }
   | { readonly kind: "declined"; readonly reason: "end of input" | "name did not match" };
 
-export interface ApproveContext {
+/** What gate 3 reads and writes with, whoever confirms it: the owner's terminal or the page. */
+export interface GateContext {
   readonly scriptsDir: string;
-  readonly terminal: Terminal;
   readonly toolchain: Toolchain;
   readonly osv: OsvEndpoint;
   outDirRules(): OutDirRules;
   now(): Date;
   /** config.toml's [hosts], for the addresses behind the host: names the dossier shows. */
   hosts(): Promise<HostRegistry>;
+}
+
+export interface ApproveContext extends GateContext {
+  readonly terminal: Terminal;
   /** Runs <dir>/script.py in the sandbox with the secret it declares; the output comes back masked. */
   runLive(dir: string, meta: ScriptMeta, opts: ExecuteOptions): Promise<SandboxResult>;
 }
 
+/** A submission read once and ready to show, or one an earlier approve already put in the library. */
+export type Opened =
+  | Extract<ApproveOutcome, { kind: "already-approved" }>
+  | {
+      readonly kind: "review";
+      readonly dossier: Dossier;
+      readonly text: string;
+      /** sha256 of everything in `text` but its clock-dependent age; a page sends it back to confirm. */
+      readonly digest: string;
+    };
+
+/** The page's confirmation can also find that what it showed is no longer what is submitted. */
+export type ShownOutcome = ApproveOutcome | { readonly kind: "changed" };
+
 const LIVE_TIMEOUT_MS = 120_000;
 
-/**
- * Gate 3. The submission is read once; what is shown, what a live run executes and what is
- * installed all come from that one read, so a file changed while the user reads is never
- * approved. Nothing in the library changes before the name is typed, and a kill anywhere after
- * leaves a state the next approve of the same submission completes.
- */
 /** The trials' files served the review; like the pending directory, they must not fail an approval. */
-const dropEvidence = (ctx: ApproveContext, name: string) =>
+const dropEvidence = (ctx: GateContext, name: string) =>
   removeEvidence(ctx.outDirRules().data, name).catch(() => undefined);
 
-export async function approve(name: string, ctx: ApproveContext): Promise<ApproveOutcome> {
-  const { scriptsDir, terminal } = ctx;
-  const layout = scriptsLayout(scriptsDir);
-  const submission = await readSubmission(scriptsDir, name);
-  const dossier = await gatherDossier(scriptsDir, submission, ctx.toolchain.index);
-  const { base, evidence } = dossier;
+/**
+ * Gate 3's reading half, the same for the terminal and the page. The submission is read once;
+ * what is shown, what a live run executes and what is installed all come from that one read, so a
+ * file changed while the user reads is never approved. Nothing in the library changes before the
+ * name is typed, and a kill anywhere after leaves a state the next approve of the same submission
+ * completes; an already-approved submission is that case, and is finished here.
+ */
+export async function openReview(name: string, ctx: GateContext): Promise<Opened> {
+  const submission = await readSubmission(ctx.scriptsDir, name);
+  const dossier = await gatherDossier(ctx.scriptsDir, submission, ctx.toolchain.index);
+  const { base } = dossier;
   const { version } = submission;
   if (
     base.kind === "current" &&
     base.script.version === version &&
     typeof (await checkApproval(base.script.versionDir, base.script.source)) !== "string"
   ) {
-    const left = await removeSubmission(scriptsDir, submission);
+    const left = await removeSubmission(ctx.scriptsDir, submission);
     await dropEvidence(ctx, name);
     return {
       kind: "already-approved",
@@ -91,16 +109,30 @@ export async function approve(name: string, ctx: ApproveContext): Promise<Approv
   await recheck(dossier, ctx);
   const hosts =
     registeredNames(submission.meta).length === 0 ? undefined : (await ctx.hosts()).hosts;
-  terminal.write(renderDossier(dossier, ctx.now(), hosts));
-  if (evidence.trials.length === 0 && evidence.review.kind !== "attached")
-    terminal.write(
-      "!! nothing from gate 2 counts for this script.py: no trial and no report. Approving it rests on your own reading.\n",
-    );
+  return {
+    kind: "review",
+    dossier,
+    text: reviewText(dossier, ctx.now(), hosts),
+    // The age line is the only one that follows the clock: pinned, the digest moves only with
+    // what the owner was shown.
+    digest: sha256(reviewText(dossier, new Date(submission.gate1Time), hosts)),
+  };
+}
 
-  const stage: { made?: StagedVersion } = {};
-  const staged = async () =>
-    (stage.made ??= await stageVersion(layout, submission, ctx.toolchain, ctx.now()));
-  try {
+function reviewText(dossier: Dossier, now: Date, hosts: Hosts | undefined): string {
+  const { evidence } = dossier;
+  const bare = evidence.trials.length === 0 && evidence.review.kind !== "attached";
+  return `${renderDossier(dossier, now, hosts)}${bare ? "!! nothing from gate 2 counts for this script.py: no trial and no report. Approving it rests on your own reading.\n" : ""}`;
+}
+
+export async function approve(name: string, ctx: ApproveContext): Promise<ApproveOutcome> {
+  const { terminal } = ctx;
+  const opened = await openReview(name, ctx);
+  if (opened.kind === "already-approved") return opened;
+  const { dossier } = opened;
+  const { submission } = dossier;
+  terminal.write(opened.text);
+  return withStaged(submission, ctx, async (staged) => {
     const liveRuns: RunSummary[] = [];
     const how = submission.meta.secret === undefined ? "for real" : "with the real secret";
     for (let first = true; ; first = false) {
@@ -116,51 +148,98 @@ export async function approve(name: string, ctx: ApproveContext): Promise<Approv
     const typed = await terminal.ask(`Type ${name} to approve it, anything else cancels: `);
     if (typed === undefined) return { kind: "declined", reason: "end of input" };
     if (typed.trim() !== name) return { kind: "declined", reason: "name did not match" };
+    return enter(dossier, { liveRuns, via: { kind: "terminal" } }, await staged(), ctx);
+  });
+}
 
-    const record: ApprovalRecord = {
-      script: submission.scriptSha,
-      lock: submission.lockSha,
-      time: ctx.now().toISOString(),
-      gate1: { time: submission.gate1Time, packages: dossier.pins.length },
-      gate2: {
-        trials: evidence.trials.map((t) => summary(t.time, t.args, t.exit)),
-        ignoredTrials: evidence.ignoredTrials,
-        review:
-          evidence.review.kind === "attached"
-            ? { time: evidence.review.time, report: evidence.review.report }
-            : null,
-      },
-      gate3: {
-        liveRuns,
-        newPackages: [...dossier.newPackages],
-        replaced: base.kind === "current" ? base.script.version : null,
-      },
-    };
-    const installed = await installVersion(
-      layout,
-      scriptsDir,
-      await staged(),
-      record,
-      dossier.newPackages,
+/**
+ * Gate 3 confirmed on the remote page, after it showed openReview's text and the owner typed the
+ * name. The submission is read and checked again: when anything that was shown changed (the
+ * script, the lock, gate 2's evidence, the version it replaces, a host's address), the digest
+ * differs and nothing is installed. No live run: it needs the owner's terminal.
+ */
+export async function approveShown(
+  name: string,
+  shown: { readonly digest: string; readonly typed: string; readonly via: ApprovalVia },
+  ctx: GateContext,
+): Promise<ShownOutcome> {
+  if (shown.typed.trim() !== name) return { kind: "declined", reason: "name did not match" };
+  const opened = await openReview(name, ctx);
+  if (opened.kind === "already-approved") return opened;
+  if (opened.digest !== shown.digest) return { kind: "changed" };
+  const { dossier } = opened;
+  return withStaged(dossier.submission, ctx, async (staged) =>
+    enter(dossier, { liveRuns: [], via: shown.via }, await staged(), ctx),
+  );
+}
+
+/** Builds the version in staging/ on first use, and always takes away what install did not. */
+async function withStaged<T>(
+  submission: Submission,
+  ctx: GateContext,
+  use: (staged: () => Promise<StagedVersion>) => Promise<T>,
+): Promise<T> {
+  const layout = scriptsLayout(ctx.scriptsDir);
+  const stage: { made?: StagedVersion } = {};
+  try {
+    return await use(
+      async () => (stage.made ??= await stageVersion(layout, submission, ctx.toolchain, ctx.now())),
     );
-    // The script is live from here; a pending directory that will not go away must not turn
-    // an approval the user just gave into a failure.
-    const pending = await removeSubmission(scriptsDir, submission).then(
-      (left) => (left === "removed" ? "removed" : "newer"),
-      () => "stuck" as const,
-    );
-    await dropEvidence(ctx, name);
-    return { kind: "approved", version, reused: installed === "reused", pending };
   } finally {
     if (stage.made !== undefined) await discardStaged(stage.made);
   }
+}
+
+/** The one write of gate 3: the record, the version, the packages, then the pending submission. */
+async function enter(
+  dossier: Dossier,
+  gate3: { readonly liveRuns: readonly RunSummary[]; readonly via: ApprovalVia },
+  staged: StagedVersion,
+  ctx: GateContext,
+): Promise<Extract<ApproveOutcome, { kind: "approved" }>> {
+  const { submission, base, evidence } = dossier;
+  const record: ApprovalRecord = {
+    script: submission.scriptSha,
+    lock: submission.lockSha,
+    time: ctx.now().toISOString(),
+    gate1: { time: submission.gate1Time, packages: dossier.pins.length },
+    gate2: {
+      trials: evidence.trials.map((t) => summary(t.time, t.args, t.exit)),
+      ignoredTrials: evidence.ignoredTrials,
+      review:
+        evidence.review.kind === "attached"
+          ? { time: evidence.review.time, report: evidence.review.report }
+          : null,
+    },
+    gate3: {
+      liveRuns: gate3.liveRuns,
+      newPackages: [...dossier.newPackages],
+      replaced: base.kind === "current" ? base.script.version : null,
+      via: gate3.via,
+    },
+  };
+  const installed = await installVersion(
+    scriptsLayout(ctx.scriptsDir),
+    ctx.scriptsDir,
+    staged,
+    record,
+    dossier.newPackages,
+  );
+  // The script is live from here; a pending directory that will not go away must not turn
+  // an approval the user just gave into a failure.
+  const pending = await removeSubmission(ctx.scriptsDir, submission).then(
+    (left) => (left === "removed" ? "removed" : "newer"),
+    () => "stuck" as const,
+  );
+  await dropEvidence(ctx, submission.name);
+  return { kind: "approved", version: submission.version, reused: installed === "reused", pending };
 }
 
 /**
  * What may have changed since gate 1 without the submission changing: the system Python, and
  * the advisories against the locked packages. OSV out of reach refuses, as it does at gate 1.
  */
-async function recheck({ submission, pins }: Dossier, ctx: ApproveContext): Promise<void> {
+async function recheck({ submission, pins }: Dossier, ctx: GateContext): Promise<void> {
   const { name } = submission;
   const python = pythonProblems(submission.meta, ctx.toolchain.python.version);
   if (python.length > 0)

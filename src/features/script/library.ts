@@ -243,8 +243,22 @@ export interface ApprovalRecord extends ApprovalHashes {
     readonly liveRuns: readonly RunSummary[];
     readonly newPackages: readonly string[];
     readonly replaced: string | null;
+    readonly via: ApprovalVia;
   };
 }
+
+/**
+ * Where the owner typed the name: their own terminal, or a page whose Access login tars serve
+ * checked; conn is that browser connection's id, country and ua what the relay said of it.
+ */
+export type ApprovalVia =
+  | { readonly kind: "terminal" }
+  | {
+      readonly kind: "web";
+      readonly conn: string;
+      readonly country?: string;
+      readonly ua?: string;
+    };
 
 /**
  * The hashes approval.json records when they match `source` (what was read from script.py) and
