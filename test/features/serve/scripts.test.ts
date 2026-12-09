@@ -520,6 +520,72 @@ describe("入庫核可 from the page", () => {
     });
   });
 
+  test("an approval whose last write failed is recorded before a later approval moves current, and reads as approved after tars serve starts again (#408)", async () => {
+    const s = await setup();
+    const first = await submitted(s.scriptsDir, V1);
+    await s.ready(CONN_A);
+    const a = crypto.randomUUID();
+    const failing = failWrite(s, a, "approved");
+    expect(await s.approveAs(CONN_A, a)).toMatchObject({ kind: "approved" });
+    failing.mockRestore();
+    const second = await submitted(s.scriptsDir, V2);
+    expect(await s.approveAs(CONN_A, crypto.randomUUID())).toMatchObject({ kind: "approved" });
+    const gate3 = await s.restarted();
+    expect(await gate3.state("probe", a)).toEqual({
+      kind: "approved",
+      version: first.version,
+      current: second.version,
+    });
+  });
+
+  test("while that record still cannot be written, a later approval fails as a whole and current stays (#408)", async () => {
+    const s = await setup();
+    const first = await submitted(s.scriptsDir, V1);
+    await s.ready(CONN_A);
+    const a = crypto.randomUUID();
+    const failing = failWrite(s, a, "approved");
+    await s.approveAs(CONN_A, a);
+    const second = await submitted(s.scriptsDir, V2);
+    expect(await s.approveAs(CONN_A, crypto.randomUUID())).toEqual({
+      kind: "refused",
+      message: LOCAL_FAILURE,
+    });
+    failing.mockRestore();
+    expect((await loadScript(scriptsLayout(s.scriptsDir), "probe")).version).toBe(first.version);
+    expect(await readSubmission(s.scriptsDir, "probe")).toEqual(second);
+    expect(await s.approveAs(CONN_A, crypto.randomUUID())).toMatchObject({
+      kind: "approved",
+      version: second.version,
+    });
+    expect(await (await s.restarted()).state("probe", a)).toEqual({
+      kind: "approved",
+      version: first.version,
+      current: second.version,
+    });
+  });
+
+  test("an approval whose last write failed reads as approved after the terminal moved current, as long as the same tars serve answers", async () => {
+    const s = await setup();
+    const first = await submitted(s.scriptsDir, V1);
+    await s.ready(CONN_A);
+    const a = crypto.randomUUID();
+    const failing = failWrite(s, a, "approved");
+    await s.approveAs(CONN_A, a);
+    failing.mockRestore();
+    const second = await submitted(s.scriptsDir, V2);
+    const opened = await openReview("probe", s.gate);
+    if (opened.kind !== "review") throw new Error(opened.kind);
+    const via = { kind: "terminal" } as const;
+    await approveShown("probe", { digest: opened.digest, typed: "probe", via }, s.gate, () =>
+      Promise.resolve(),
+    );
+    expect(await s.state(CONN_A, a)).toEqual({
+      kind: "approved",
+      version: first.version,
+      current: second.version,
+    });
+  });
+
   test("an approval whose commit cannot be written fails as a whole: nothing goes live and the page is told", async () => {
     const s = await setup();
     const first = await submitted(s.scriptsDir, V1);
