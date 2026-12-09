@@ -22,6 +22,12 @@ import {
 } from "./wire.ts";
 import { mcpListResult, mcpResult, mcpToolsResult, pluginListResult } from "./plugin.ts";
 import { QUESTION_STATES, wireQuestion } from "./question.ts";
+import {
+  scriptDecideResult,
+  scriptPendingResult,
+  scriptReviewResult,
+  scriptStateResult,
+} from "./script.ts";
 import { voiceResult } from "./voice.ts";
 import { wikiList, wikiPage, wikiSearch, wikiSource, wikiStatus } from "./wiki.ts";
 
@@ -184,6 +190,11 @@ export const serverMessage = z.discriminatedUnion("kind", [
   envelope("mcp.result", mcpResult),
   /** The answer to mcp.tools and mcp.tool.policy, only to the page that sent it. */
   envelope("mcp.tools.result", mcpToolsResult),
+  /** The answers to script.*, only to the page that asked. */
+  envelope("script.pending.result", scriptPendingResult),
+  envelope("script.review.result", scriptReviewResult),
+  envelope("script.decide.result", scriptDecideResult),
+  envelope("script.state.result", scriptStateResult),
   envelope(
     "relay.status",
     z.strictObject({

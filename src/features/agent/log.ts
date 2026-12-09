@@ -52,7 +52,9 @@ export type LogEvent =
   | "pi_abort_slow_orphan"
   | "quarantine_poll_failed"
   /** tars serve: a transcription for the page's microphone. */
-  | "voice";
+  | "voice"
+  /** tars serve: a review the page was shown for 入庫核可, and the owner's decision on it. */
+  | "script_gate3";
 
 /**
  * No field takes free text: message bodies, tool input and output, argv, keys and a provider's
@@ -77,7 +79,10 @@ export interface LogFields {
     | "rejected"
     | "closed"
     | "ok"
-    | "skipped";
+    | "skipped"
+    | "declined"
+    | "changed"
+    | "refused";
   readonly reason?: ReasonCode;
   readonly turnKind?: TurnKind;
   readonly errorKind?: ProviderErrorKind;

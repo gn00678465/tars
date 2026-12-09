@@ -1,6 +1,8 @@
 export const ID = "01a1fd71-be41-71e7-809a-4bb1e568ad68";
 export const CONN = "3f2b8c1e-9a4d-4e2f-8b6a-1c2d3e4f5a6b";
 export const HASH = "a".repeat(64);
+/** What crypto.randomUUID() gives: a page names each script decision with one. */
+export const ACTION = "3b241101-e2bb-4255-8caf-4136c566a962";
 export const REF = "0123abcd/89abcdef";
 
 export const wikiEntry = {
@@ -133,6 +135,16 @@ export const CLIENT: Record<string, object> = {
   }),
   "pending.check": msg("pending.check", { ids: [ID] }),
   "voice.transcribe": msg("voice.transcribe", { audio: "AAAA", format: "webm", durationMs: 1200 }),
+  "script.pending": msg("script.pending", {}),
+  "script.review": msg("script.review", { name: "bark-push" }),
+  "script.decide": msg("script.decide", {
+    decision: "approve",
+    name: "bark-push",
+    action: ACTION,
+    digest: HASH,
+    typed: "bark-push",
+  }),
+  "script.state": msg("script.state", { name: "bark-push", action: ACTION }),
 };
 
 export const question = {
@@ -312,6 +324,42 @@ export const SERVER: Record<string, object> = {
     { state: "ok", text: "午餐 120", costUsd: 0.001 },
     { re: ID },
   ),
+  "script.pending.result": msg(
+    "script.pending.result",
+    {
+      scripts: [
+        {
+          name: "bark-push",
+          summary: "推播",
+          version: "0123456789abcdef",
+          state: "awaiting-approve",
+        },
+      ],
+      broken: 0,
+    },
+    { re: ID },
+  ),
+  "script.review.result": msg(
+    "script.review.result",
+    {
+      name: "bark-push",
+      review: { kind: "ready", version: "0123456789abcdef", digest: HASH, text: "== gate 1 ==\n" },
+    },
+    { re: ID },
+  ),
+  "script.decide.result": msg(
+    "script.decide.result",
+    { name: "bark-push", outcome: { kind: "changed" } },
+    { re: ID },
+  ),
+  "script.state.result": msg(
+    "script.state.result",
+    {
+      name: "bark-push",
+      state: { kind: "approved", version: "0123456789abcdef", current: "fedcba9876543210" },
+    },
+    { re: ID },
+  ),
 };
 
 /** A required key of each kind's p, when it has one. */
@@ -352,6 +400,13 @@ export const REQUIRED_P: Record<string, string> = {
   "question.resolved": "state",
   "conv.access": "allows",
   "voice.result": "state",
+  "script.review": "name",
+  "script.decide": "name",
+  "script.pending.result": "scripts",
+  "script.review.result": "review",
+  "script.decide.result": "outcome",
+  "script.state": "name",
+  "script.state.result": "state",
 };
 
 export const TO_LOCAL: Record<string, object> = {

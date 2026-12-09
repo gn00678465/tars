@@ -11,6 +11,7 @@ import {
 } from "./limits.ts";
 import { mcpAdd, mcpServerRequest, mcpSignInComplete, mcpToolPolicy } from "./plugin.ts";
 import { questionAnswerRequest } from "./question.ts";
+import { scriptDecideRequest, scriptReviewRequest, scriptStateRequest } from "./script.ts";
 import { voiceTranscribe } from "./voice.ts";
 import { wireEffort, wireModelRef } from "./wire.ts";
 import { WIKI_PATH, wikiSearchRequest, wikiSourceRequest } from "./wiki.ts";
@@ -165,6 +166,15 @@ export const clientMessage = z.discriminatedUnion("kind", [
   /** One server's pinned tools and the owner's setting for each. */
   envelope("mcp.tools", mcpServerRequest),
   envelope("mcp.tool.policy", mcpToolPolicy),
+  /**
+   * Gate 3 from the page (script.ts): the submissions waiting, one's review text, the owner's
+   * decision, and what became of a decision whose answer was lost. A local end older than these
+   * answers bad_message: the page offers them only when status has scriptsAwaiting.
+   */
+  envelope("script.pending", empty),
+  envelope("script.review", scriptReviewRequest),
+  envelope("script.decide", scriptDecideRequest),
+  envelope("script.state", scriptStateRequest),
 ]);
 
 export type ClientMessage = z.infer<typeof clientMessage>;

@@ -9,6 +9,7 @@ import {
   type WireMcpServer,
 } from "@tars/protocol";
 import { loadConfig } from "../../../src/features/agent/config.ts";
+import { ScriptGate } from "../../../src/features/serve/scripts.ts";
 import { Dispatch } from "../../../src/features/serve/dispatch.ts";
 import { broadcast, message } from "../../../src/features/serve/remote-frontend.ts";
 import { wireLookup } from "../../../src/features/serve/wire.ts";
@@ -45,6 +46,14 @@ async function serveOn(o: Parameters<typeof mcpEngine>[0] = {}) {
     changed: () => undefined,
     secrets: e.h.secrets,
     mcp: e.h.mcp,
+    scripts: new ScriptGate({
+      scriptsDir: e.h.paths.scripts,
+      gate: () => {
+        throw new Error("no approval in this test");
+      },
+      now: timers.now,
+      log: recordedLog(),
+    }),
     env: {},
     warn: () => undefined,
   });

@@ -243,8 +243,24 @@ export interface ApprovalRecord extends ApprovalHashes {
     readonly liveRuns: readonly RunSummary[];
     readonly newPackages: readonly string[];
     readonly replaced: string | null;
+    readonly via: ApprovalVia;
   };
 }
+
+/**
+ * Where the owner typed the name: their own terminal, or a page whose Access login tars serve
+ * checked; conn is that browser connection's id, action the page's name for this decision,
+ * country and ua what the relay said of it.
+ */
+export type ApprovalVia =
+  | { readonly kind: "terminal" }
+  | {
+      readonly kind: "web";
+      readonly conn: string;
+      readonly action: string;
+      readonly country?: string;
+      readonly ua?: string;
+    };
 
 /**
  * The hashes approval.json records when they match `source` (what was read from script.py) and
@@ -333,6 +349,9 @@ export const discardStaged = (staged: StagedVersion) =>
  * and a valid versions/<id>/ found in place is kept but still gets this approval's record, its
  * packages and the switch of `current`.
  *
+ * `commit` runs last before `current` moves: a caller that keeps its own record of this approval
+ * writes it there, and when that throws nothing goes live.
+ *
  * A run that resolved `current` earlier keeps the version directory it resolved. NOTES.md and
  * runs.jsonl sit beside versions/ and are not touched.
  */
@@ -342,6 +361,7 @@ export async function installVersion(
   staged: StagedVersion,
   approval: ApprovalRecord,
   newPackages: readonly PackageName[],
+  commit?: () => Promise<void>,
 ): Promise<"installed" | "reused"> {
   const home = join(layout.library, staged.name);
   const target = join(home, "versions", staged.version);
@@ -366,8 +386,32 @@ export async function installVersion(
     }
   }
   await approvePackages(scriptsDir, newPackages);
-  await ensureSymlink(join("versions", staged.version), join(home, "current"));
+  await commit?.();
+  await makeCurrent(layout, staged.name, staged.version);
   return outcome;
+}
+
+/** Points `name`'s current at an installed version: the step that puts a version live. */
+export const makeCurrent = (layout: ScriptsLayout, name: string, version: VersionId) =>
+  ensureSymlink(join("versions", version), join(layout.library, name, "current"));
+
+/**
+ * `version` when versions/<version>/ of `name` is a directory, not a link that could lead out of
+ * the library, holding the two files its approval.json names.
+ */
+export async function installedVersion(
+  layout: ScriptsLayout,
+  name: string,
+  version: string,
+): Promise<VersionId | undefined> {
+  const dir = join(layout.library, name, "versions", version);
+  if (!(await lstat(dir).catch(() => undefined))?.isDirectory()) return undefined;
+  const source = await readFile(join(dir, "script.py"), "utf8").catch(() => undefined);
+  if (source === undefined) return undefined;
+  const approved = await checkApproval(dir, source);
+  if (typeof approved === "string") return undefined;
+  const id = versionId(approved.script, approved.lock);
+  return id === version ? id : undefined;
 }
 
 /** Whether `versionDir` is an approved version of exactly these two files. */

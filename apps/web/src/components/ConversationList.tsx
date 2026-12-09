@@ -11,7 +11,7 @@ const titleOf = (c: WireConv) => (c.title === "" ? "（沒有標題）" : c.titl
 export type Waiting = "approval" | "question";
 
 /** The screen the workspace shows, for the navigation's current item. */
-export type SideView = "chat" | "wiki" | "mcp" | "plugins";
+export type SideView = "chat" | "wiki" | "mcp" | "plugins" | "scripts";
 
 const PEND: Record<Waiting, string> = { approval: "待核准", question: "待回答" };
 
@@ -43,6 +43,8 @@ export function Sidebar(props: {
   onMcp?: () => void;
   /** Plugin, with how many are built in; absent until the local end answered plugin.list. */
   plugins?: { readonly count: number; readonly onOpen: () => void };
+  /** 入庫核可, with how many wait for it; absent while the local end offers none. */
+  scripts?: { readonly count: number; readonly onOpen: () => void };
   /** Folds the column, or closes the drawer. */
   onCollapse: () => void;
   reach: Reach;
@@ -169,6 +171,18 @@ export function Sidebar(props: {
             <Icon name="puzzle" size={16} />
             <span>Plugin</span>
             <span className="nav-count">{props.plugins.count}</span>
+          </button>
+        )}
+        {props.scripts === undefined ? null : (
+          <button
+            className={item(props.view === "scripts", true)}
+            type="button"
+            aria-current={props.view === "scripts" ? "page" : undefined}
+            onClick={props.scripts.onOpen}
+          >
+            <Icon name="shield" size={16} />
+            <span>待核可腳本</span>
+            <span className="nav-count">{props.scripts.count}</span>
           </button>
         )}
       </nav>

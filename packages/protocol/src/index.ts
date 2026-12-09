@@ -7,6 +7,7 @@ export * from "./limits.ts";
 export * from "./parse.ts";
 export * from "./plugin.ts";
 export * from "./question.ts";
+export * from "./script.ts";
 export * from "./server.ts";
 export * from "./skill.ts";
 export * from "./ui.ts";
