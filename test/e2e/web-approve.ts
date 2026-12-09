@@ -62,6 +62,7 @@ type Frame = Record<string, unknown>;
 interface Side {
   readonly side: "link" | "browser";
   readonly conn?: string;
+  readonly jwt?: string;
 }
 type Msg = { kind: string; id: string; re?: string; p: Record<string, unknown> };
 const TYPES: Record<string, string> = {
@@ -101,12 +102,15 @@ function startRelay(web: string, jwt: () => Promise<string>) {
         return srv.upgrade(req, { data: { side: "link" } satisfies Side })
           ? undefined
           : new Response("", { status: 400 });
+      // Signed before the upgrade: the open frame must reach the local end before the page's hello.
       if (url.pathname === "/ws")
-        return srv.upgrade(req, {
-          data: { side: "browser", conn: crypto.randomUUID() } satisfies Side,
-        })
-          ? undefined
-          : new Response("", { status: 400 });
+        return jwt().then((token) =>
+          srv.upgrade(req, {
+            data: { side: "browser", conn: crypto.randomUUID(), jwt: token } satisfies Side,
+          })
+            ? undefined
+            : new Response("", { status: 400 }),
+        );
       const path = normalize(url.pathname).replace(/^\/+/, "") || "index.html";
       const file = Bun.file(join(web, path));
       return file.exists().then((ok) =>
@@ -120,7 +124,7 @@ function startRelay(web: string, jwt: () => Promise<string>) {
       );
     },
     websocket: {
-      async open(ws) {
+      open(ws) {
         const d = ws.data;
         if (d.side === "link") {
           link = ws;
@@ -137,7 +141,7 @@ function startRelay(web: string, jwt: () => Promise<string>) {
             p: { online: link !== undefined, localSince: Date.now() },
           }),
         );
-        toLink({ t: "open", conn, jwt: await jwt(), country: "TW", ua: "e2e-chromium" });
+        toLink({ t: "open", conn, jwt: d.jwt, country: "TW", ua: "e2e-chromium" });
       },
       message(ws, data) {
         if (typeof data !== "string") return;
