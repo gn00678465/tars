@@ -1,5 +1,15 @@
 import { afterEach, describe, expect, setDefaultTimeout, spyOn, test } from "bun:test";
-import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync } from "node:fs";
+import {
+  cpSync,
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  symlinkSync,
+} from "node:fs";
+import * as fsp from "node:fs/promises";
 import { join } from "node:path";
 import {
   parseServer,
@@ -447,6 +457,10 @@ describe("入庫核可 from the page", () => {
     const cases = [
       { done: "the submission was withdrawn", approved: true },
       { done: "the installed version lost its script.py", approved: false },
+      {
+        done: "the installed version became a link to a copy outside the library",
+        approved: false,
+      },
       { done: "another version was approved", approved: false },
     ] as const;
     for (const c of cases) {
@@ -472,6 +486,13 @@ describe("入庫核可 from the page", () => {
         await withdrawSubmission(s.scriptsDir, "probe");
       if (c.done === "the installed version lost its script.py")
         rmSync(join(s.scriptsDir, "library/probe/versions", second.version, "script.py"));
+      if (c.done === "the installed version became a link to a copy outside the library") {
+        const installed = join(s.scriptsDir, "library/probe/versions", second.version);
+        const copy = join(s.h.paths.data, "copy");
+        cpSync(installed, copy, { recursive: true });
+        rmSync(installed, { recursive: true });
+        symlinkSync(copy, installed);
+      }
       if (c.done === "another version was approved") {
         const third = await submitted(s.scriptsDir, plainScript("probe", "print('v3')"));
         const opened = await openReview("probe", s.gate);
@@ -584,6 +605,48 @@ describe("入庫核可 from the page", () => {
       version: first.version,
       current: second.version,
     });
+  });
+
+  test("a state query that read the committed record before a later approval wrote it approved leaves it approved (#415)", async () => {
+    const s = await setup();
+    const first = await submitted(s.scriptsDir, V1);
+    await s.ready(CONN_A);
+    await s.ready(CONN_B);
+    const a = crypto.randomUUID();
+    const failing = failWrite(s, a, "approved");
+    await s.approveAs(CONN_A, a);
+    failing.mockRestore();
+    const second = await submitted(s.scriptsDir, V2);
+    const realRead = fsp.readFile;
+    let reached = false;
+    let release: () => void = () => undefined;
+    const barrier = new Promise<void>((r) => {
+      release = r;
+    });
+    const reading = spyOn(fsp, "readFile").mockImplementation((async (...args: unknown[]) => {
+      const text = await (realRead as (...a: unknown[]) => Promise<unknown>)(...args);
+      if (args[0] === s.decisionFile(a) && !reached) {
+        reached = true;
+        await barrier;
+      }
+      return text;
+    }) as typeof fsp.readFile);
+    try {
+      const state = s.state(CONN_B, a);
+      await until(() => reached);
+      expect(await s.approveAs(CONN_A, crypto.randomUUID())).toMatchObject({ kind: "approved" });
+      release();
+      const approved = {
+        kind: "approved",
+        version: first.version,
+        current: second.version,
+      } as const;
+      expect(await state).toEqual(approved);
+      expect(await (await s.restarted()).state("probe", a)).toEqual(approved);
+    } finally {
+      release();
+      reading.mockRestore();
+    }
   });
 
   test("an approval whose commit cannot be written fails as a whole: nothing goes live and the page is told", async () => {
