@@ -437,7 +437,11 @@ describe("export reads only regular files below the data and config dirs", () =>
         const real = join(tempHome(), "agent");
         renameSync(p.agent, real);
         linkDir(real, p.agent);
-      } else symlinkSync(join(dirname(o.db), "other.db-wal"), `${p.agentDb}-wal`);
+      } else {
+        // macOS's own SQLite leaves an empty -wal behind when it closes.
+        rmSync(`${p.agentDb}-wal`, { force: true });
+        symlinkSync(join(dirname(o.db), "other.db-wal"), `${p.agentDb}-wal`);
+      }
       const { out, d } = await exportOf(src);
       expect([link, names(out).includes("data/agent/agent.db")]).toEqual([link, false]);
       expect([link, names(out).includes("data/agent/wiki.db")]).toEqual([link, link !== "dir"]);
