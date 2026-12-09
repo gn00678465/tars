@@ -45,7 +45,7 @@ import {
 } from "./remote-frontend.ts";
 import { answerMcp, type McpRequest } from "./mcp.ts";
 import { answerWiki, type WikiRequest } from "./wiki.ts";
-import type { ScriptGate } from "./scripts.ts";
+import { LOCAL_FAILURE, type ScriptGate } from "./scripts.ts";
 import type { ReasonData, UserItem } from "../agent/types.ts";
 import { convContext } from "./context.ts";
 import { catalogTable, priceWarnings } from "./prices.ts";
@@ -476,7 +476,7 @@ export class Dispatch {
           .decide(reg, m.p)
           .catch((err: unknown) => {
             this.d.log.log("warning", { kind: m.kind, ...errorName(err) });
-            return { kind: "refused" as const, message: "the local end failed; see agent.log" };
+            return { kind: "refused" as const, message: LOCAL_FAILURE };
           })
           .then(async (outcome) => {
             this.d.hub.send(

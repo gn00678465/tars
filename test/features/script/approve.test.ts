@@ -730,6 +730,7 @@ describe("approve from the page", () => {
     action: "3b241101-e2bb-4255-8caf-4136c566a962",
     ua: "Firefox",
   } as const;
+  const NO_RECORD = async () => undefined;
   const opened = async (ctx: ApproveContext) => {
     const o = await openReview("probe", ctx);
     if (o.kind !== "review") throw new Error(`not a review: ${o.kind}`);
@@ -748,6 +749,7 @@ describe("approve from the page", () => {
       "probe",
       { digest: shown.digest, typed: " probe ", via: WEB },
       context([]).ctx,
+      NO_RECORD,
     );
     expect(outcome).toEqual({
       kind: "approved",
@@ -760,6 +762,33 @@ describe("approve from the page", () => {
     expect(record.gate3.liveRuns).toEqual([]);
     expect(record.gate2.review?.report).toBe("looked fine\n");
     expect(staged(scripts)).toEqual([]);
+  });
+
+  test("commit runs before current moves; when it throws, nothing goes live and the submission stays", async () => {
+    const { scripts, context, layout } = world();
+    const first = await submitted(scripts, V1);
+    await approveShown(
+      "probe",
+      { digest: (await opened(context([]).ctx)).digest, typed: "probe", via: WEB },
+      context([]).ctx,
+      NO_RECORD,
+    );
+    const second = await submitted(scripts, V2);
+    const seen: unknown[] = [];
+    const shown = await opened(context([]).ctx);
+    const failing = approveShown(
+      "probe",
+      { digest: shown.digest, typed: "probe", via: WEB },
+      context([]).ctx,
+      async (version, replaced) => {
+        seen.push(version, replaced, (await loadScript(layout, "probe")).version);
+        throw new Error("disk full");
+      },
+    );
+    await expect(failing).rejects.toThrow("disk full");
+    expect(seen).toEqual([second.version, first.version, first.version]);
+    expect((await loadScript(layout, "probe")).version).toBe(first.version);
+    expect(await readSubmission(scripts, "probe")).toEqual(second);
   });
 
   test("the digest does not follow the clock", async () => {
@@ -782,6 +811,7 @@ describe("approve from the page", () => {
         "probe",
         { digest: shown.digest, typed: "probe", via: WEB },
         context([]).ctx,
+        NO_RECORD,
       ),
     ).toEqual({ kind: "changed" });
     expect(existsSync(join(scripts, "library"))).toBe(false);
@@ -798,6 +828,7 @@ describe("approve from the page", () => {
         "probe",
         { digest: shown.digest, typed: "probe", via: WEB },
         context([]).ctx,
+        NO_RECORD,
       ),
     ).toEqual({ kind: "changed" });
     expect(existsSync(join(scripts, "library"))).toBe(false);
@@ -812,6 +843,7 @@ describe("approve from the page", () => {
         "probe",
         { digest: shown.digest, typed: "probes", via: WEB },
         context([]).ctx,
+        NO_RECORD,
       ),
     ).toEqual({ kind: "declined", reason: "name did not match" });
     expect(existsSync(join(scripts, "library"))).toBe(false);

@@ -349,6 +349,9 @@ export const discardStaged = (staged: StagedVersion) =>
  * and a valid versions/<id>/ found in place is kept but still gets this approval's record, its
  * packages and the switch of `current`.
  *
+ * `commit` runs last before `current` moves: a caller that keeps its own record of this approval
+ * writes it there, and when that throws nothing goes live.
+ *
  * A run that resolved `current` earlier keeps the version directory it resolved. NOTES.md and
  * runs.jsonl sit beside versions/ and are not touched.
  */
@@ -358,6 +361,7 @@ export async function installVersion(
   staged: StagedVersion,
   approval: ApprovalRecord,
   newPackages: readonly PackageName[],
+  commit?: () => Promise<void>,
 ): Promise<"installed" | "reused"> {
   const home = join(layout.library, staged.name);
   const target = join(home, "versions", staged.version);
@@ -382,9 +386,14 @@ export async function installVersion(
     }
   }
   await approvePackages(scriptsDir, newPackages);
-  await ensureSymlink(join("versions", staged.version), join(home, "current"));
+  await commit?.();
+  await makeCurrent(layout, staged.name, staged.version);
   return outcome;
 }
+
+/** Points `name`'s current at an installed version: the step that puts a version live. */
+export const makeCurrent = (layout: ScriptsLayout, name: string, version: VersionId) =>
+  ensureSymlink(join("versions", version), join(layout.library, name, "current"));
 
 /** Whether `versionDir` is an approved version of exactly these two files. */
 async function holds(versionDir: string, hashes: ApprovalHashes): Promise<boolean> {
@@ -396,32 +405,4 @@ async function holds(versionDir: string, hashes: ApprovalHashes): Promise<boolea
     approved.script === hashes.script &&
     approved.lock === hashes.lock
   );
-}
-
-/**
- * The version whose approval.json names the page's decision `action`, among the approved versions
- * of `name`, current or not: an approval installs a version there and only retiring the script
- * moves it away. A later approval of the same version rewrites its approval.json, naming that one
- * instead. `name` and `action` are already checked.
- */
-export async function approvedBy(
-  layout: ScriptsLayout,
-  name: string,
-  action: string,
-): Promise<VersionId | undefined> {
-  const versions = join(layout.library, name, "versions");
-  for (const id of await readdir(versions).catch(() => [])) {
-    const dir = join(versions, id);
-    const source = await readFile(join(dir, "script.py"), "utf8").catch(() => undefined);
-    if (source === undefined) continue;
-    const approved = await checkApproval(dir, source);
-    if (typeof approved === "string") continue;
-    const version = versionId(approved.script, approved.lock);
-    if (version !== id) continue;
-    const record: unknown = JSON.parse(await readFile(join(dir, "approval.json"), "utf8"));
-    const gate3 = isRecord(record) ? record.gate3 : undefined;
-    const via = isRecord(gate3) ? gate3.via : undefined;
-    if (isRecord(via) && via.kind === "web" && via.action === action) return version;
-  }
-  return undefined;
 }

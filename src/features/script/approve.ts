@@ -156,12 +156,14 @@ export async function approve(name: string, ctx: ApproveContext): Promise<Approv
  * Gate 3 confirmed on the remote page, after it showed openReview's text and the owner typed the
  * name. The submission is read and checked again: when anything that was shown changed (the
  * script, the lock, gate 2's evidence, the version it replaces, a host's address), the digest
- * differs and nothing is installed. No live run: it needs the owner's terminal.
+ * differs and nothing is installed. No live run: it needs the owner's terminal. `commit` gets the
+ * version and the one it replaces just before it goes live (installVersion).
  */
 export async function approveShown(
   name: string,
   shown: { readonly digest: string; readonly typed: string; readonly via: ApprovalVia },
   ctx: GateContext,
+  commit: (version: VersionId, replaced: string | null) => Promise<void>,
 ): Promise<ShownOutcome> {
   if (shown.typed.trim() !== name) return { kind: "declined", reason: "name did not match" };
   const opened = await openReview(name, ctx);
@@ -169,7 +171,7 @@ export async function approveShown(
   if (opened.digest !== shown.digest) return { kind: "changed" };
   const { dossier } = opened;
   return withStaged(dossier.submission, ctx, async (staged) =>
-    enter(dossier, { liveRuns: [], via: shown.via }, await staged(), ctx),
+    enter(dossier, { liveRuns: [], via: shown.via }, await staged(), ctx, commit),
   );
 }
 
@@ -196,6 +198,7 @@ async function enter(
   gate3: { readonly liveRuns: readonly RunSummary[]; readonly via: ApprovalVia },
   staged: StagedVersion,
   ctx: GateContext,
+  commit?: (version: VersionId, replaced: string | null) => Promise<void>,
 ): Promise<Extract<ApproveOutcome, { kind: "approved" }>> {
   const { submission, base, evidence } = dossier;
   const record: ApprovalRecord = {
@@ -224,6 +227,7 @@ async function enter(
     staged,
     record,
     dossier.newPackages,
+    commit && (() => commit(submission.version, record.gate3.replaced)),
   );
   // The script is live from here; a pending directory that will not go away must not turn
   // an approval the user just gave into a failure.

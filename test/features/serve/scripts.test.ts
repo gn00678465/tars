@@ -1,5 +1,5 @@
-import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
-import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { afterEach, describe, expect, setDefaultTimeout, spyOn, test } from "bun:test";
+import { existsSync, mkdirSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import {
   parseServer,
@@ -10,11 +10,12 @@ import {
   type ScriptReview,
   type ServerMessage,
 } from "@tars/protocol";
+import * as fs from "../../../src/core/fs.ts";
 import { openReview, type GateContext } from "../../../src/features/script/approve.ts";
 import { loadScript, scriptsLayout } from "../../../src/features/script/library.ts";
 import { attachReview, readSubmission } from "../../../src/features/script/pending.ts";
 import { Dispatch, DROP } from "../../../src/features/serve/dispatch.ts";
-import { REVIEW_TTL_MS, ScriptGate } from "../../../src/features/serve/scripts.ts";
+import { LOCAL_FAILURE, REVIEW_TTL_MS, ScriptGate } from "../../../src/features/serve/scripts.ts";
 import { wireLookup } from "../../../src/features/serve/wire.ts";
 import { loadConfig } from "../../../src/features/agent/config.ts";
 import { tarsCall, text } from "../../fakes/anthropic.ts";
@@ -171,6 +172,56 @@ async function setup() {
     allValid,
   };
 }
+
+type Setup = Awaited<ReturnType<typeof setup>>;
+const realWrite = fs.writeFileAtomic;
+const realSymlink = fs.ensureSymlink;
+
+/** Whose decision the approval.json of `version` names now. */
+const approvalAction = (scriptsDir: string, version: string) =>
+  JSON.parse(
+    readFileSync(join(scriptsDir, "library/probe/versions", version, "approval.json"), "utf8"),
+  ).gate3.via.action;
+
+const isRecordOf = (s: Setup, action: string, kind: string, path: string, data: unknown) =>
+  path === s.decisionFile(action) && String(data).includes(`"kind":"${kind}"`);
+
+/** The write of `action`'s `kind` record fails, as on a full disk. */
+const failWrite = (s: Setup, action: string, kind: string) =>
+  spyOn(fs, "writeFileAtomic").mockImplementation(async (path, data, mode) => {
+    if (isRecordOf(s, action, kind, path, data)) throw new Error("ENOSPC");
+    return realWrite(path, data, mode);
+  });
+
+/** A step that never finishes, as when tars serve is killed there; reached once it was called. */
+function held(spy: { mockRestore(): void }, state: { reached: boolean }) {
+  return {
+    get reached() {
+      return state.reached;
+    },
+    restore: () => spy.mockRestore(),
+  };
+}
+
+const holdWrite = (s: Setup, action: string, kind: string) => {
+  const state = { reached: false };
+  const spy = spyOn(fs, "writeFileAtomic").mockImplementation(async (path, data, mode) => {
+    if (!isRecordOf(s, action, kind, path, data)) return realWrite(path, data, mode);
+    state.reached = true;
+    return new Promise<void>(() => undefined);
+  });
+  return held(spy, state);
+};
+
+const holdCurrent = (scriptsDir: string) => {
+  const state = { reached: false };
+  const spy = spyOn(fs, "ensureSymlink").mockImplementation(async (target, path) => {
+    if (path !== join(scriptsDir, "library/probe/current")) return realSymlink(target, path);
+    state.reached = true;
+    return new Promise<void>(() => undefined);
+  });
+  return held(spy, state);
+};
 
 const ready = (r: ScriptReview) => {
   if (r.kind !== "ready") throw new Error(`not ready: ${JSON.stringify(r)}`);
@@ -342,51 +393,148 @@ describe("入庫核可 from the page", () => {
     });
   });
 
-  test("tars serve stopped during a decision: installed when its approval.json names it and it became current, otherwise interrupted", async () => {
+  test("tars serve stopped during an approval: before its commit it is interrupted, after it the version is or becomes current", async () => {
+    // Each point holds the write there forever, as a killed process would; a new gate on the same
+    // data is the next tars serve.
+    const points = [
+      { at: "commit", write: "committed", approved: false },
+      { at: "current", write: "", approved: true },
+      { at: "outcome", write: "approved", approved: true },
+    ] as const;
+    for (const point of points) {
+      const s = await setup();
+      const first = await submitted(s.scriptsDir, V1);
+      await s.ready(CONN_A);
+      await s.approveAs(CONN_A, crypto.randomUUID());
+      const second = await submitted(s.scriptsDir, V2);
+      const action = crypto.randomUUID();
+      const held =
+        point.at === "current" ? holdCurrent(s.scriptsDir) : holdWrite(s, action, point.write);
+      const shown = ready(await s.review(CONN_A));
+      await s.msg(CONN_A, "script.decide", {
+        decision: "approve",
+        name: "probe",
+        action,
+        digest: shown.digest,
+        typed: "probe",
+      });
+      await until(() => held.reached);
+      held.restore();
+      const gate3 = await s.restarted();
+      const version = point.approved ? second.version : first.version;
+      expect(await gate3.state("probe", action)).toEqual(
+        point.approved
+          ? { kind: "approved", version, current: version }
+          : { kind: "not-approved", outcome: { kind: "interrupted" } },
+      );
+      expect((await loadScript(scriptsLayout(s.scriptsDir), "probe")).version).toBe(version);
+      // The version installed before the commit carries this action in its approval.json; the
+      // record, not that file, says what the decision did.
+      expect(approvalAction(s.scriptsDir, second.version)).toBe(action);
+    }
+  });
+
+  test("an approval whose last write failed still reads as approved after later approvals rewrote its version's approval.json and tars serve started again (#392)", async () => {
+    const s = await setup();
+    const first = await submitted(s.scriptsDir, V1);
+    await s.ready(CONN_A);
+    const a = crypto.randomUUID();
+    const failing = failWrite(s, a, "approved");
+    expect(await s.approveAs(CONN_A, a)).toMatchObject({ kind: "approved" });
+    failing.mockRestore();
+    expect(JSON.parse(readFileSync(s.decisionFile(a), "utf8"))).toEqual({
+      kind: "committed",
+      name: "probe",
+      version: first.version,
+      replaced: null,
+    });
+    await submitted(s.scriptsDir, V2);
+    expect(await s.approveAs(CONN_A, crypto.randomUUID())).toMatchObject({ kind: "approved" });
+    await submitted(s.scriptsDir, V1);
+    const again = crypto.randomUUID();
+    expect(await s.approveAs(CONN_A, again)).toMatchObject({ kind: "approved", reused: true });
+    expect(approvalAction(s.scriptsDir, first.version)).toBe(again);
+    const gate3 = await s.restarted();
+    expect(await gate3.state("probe", a)).toEqual({
+      kind: "approved",
+      version: first.version,
+      current: first.version,
+    });
+  });
+
+  test("an approval whose commit cannot be written fails as a whole: nothing goes live and the page is told", async () => {
+    const s = await setup();
+    const first = await submitted(s.scriptsDir, V1);
+    await s.ready(CONN_A);
+    await s.approveAs(CONN_A, crypto.randomUUID());
+    const second = await submitted(s.scriptsDir, V2);
+    const b = crypto.randomUUID();
+    const failing = failWrite(s, b, "committed");
+    expect(await s.approveAs(CONN_A, b)).toEqual({ kind: "refused", message: LOCAL_FAILURE });
+    failing.mockRestore();
+    expect((await loadScript(scriptsLayout(s.scriptsDir), "probe")).version).toBe(first.version);
+    expect(await readSubmission(s.scriptsDir, "probe")).toEqual(second);
+    const failed = {
+      kind: "not-approved",
+      outcome: { kind: "refused", message: LOCAL_FAILURE },
+    } as const;
+    expect(await s.state(CONN_A, b)).toEqual(failed);
+    expect(await (await s.restarted()).state("probe", b)).toEqual(failed);
+  });
+
+  test("a second approval while one runs is busy, even before the first wrote anything (#393)", async () => {
     const s = await setup();
     const submission = await submitted(s.scriptsDir, V1);
     await s.ready(CONN_A);
-    const running = (action: string) =>
-      writeFileSync(
-        s.decisionFile(action),
-        `${JSON.stringify({ kind: "running", name: "probe" })}\n`,
-      );
+    await s.ready(CONN_B);
+    const a = ready(await s.review(CONN_A));
+    const b = ready(await s.review(CONN_B));
+    const approve = (conn: string, action: string, digest: string) =>
+      s.msg(conn, "script.decide", {
+        decision: "approve",
+        name: "probe",
+        action,
+        digest,
+        typed: "probe",
+      });
+    const actionA = crypto.randomUUID();
+    const actionB = crypto.randomUUID();
+    const firstId = await approve(CONN_A, actionA, a.digest);
+    const secondId = await approve(CONN_B, actionB, b.digest);
+    expect(s.hub.to(CONN_B).find((m) => m.re === secondId)).toMatchObject({
+      kind: "nack",
+      p: { reason: "busy" },
+    });
+    await until(() => s.hub.to(CONN_A).some((m) => m.re === firstId));
+    expect(s.hub.to(CONN_A).find((m) => m.re === firstId)?.p).toMatchObject({
+      outcome: { kind: "approved", version: submission.version },
+    });
+    expect(approvalAction(s.scriptsDir, submission.version)).toBe(actionA);
+    expect(await s.state(CONN_B, actionB)).toEqual({ kind: "unknown" });
+    expect(readdirSync(join(s.scriptsDir, "decisions"))).toEqual([`${actionA}.json`]);
+  });
 
-    // Stopped after the version went in, before the outcome was written.
-    const done = crypto.randomUUID();
-    await s.approveAs(CONN_A, done);
-    running(done);
-    // Stopped before anything was installed.
-    const early = crypto.randomUUID();
-    running(early);
-    const gate3 = await s.restarted();
-    // Settled when it started: what it found is what stays.
-    expect(JSON.parse(readFileSync(s.decisionFile(done), "utf8"))).toEqual({
-      kind: "approved",
-      name: "probe",
-      version: submission.version,
-    });
-    expect(await gate3.state("probe", done)).toEqual({
-      kind: "approved",
-      version: submission.version,
-      current: submission.version,
-    });
-    expect(await gate3.state("probe", early)).toEqual({
-      kind: "not-approved",
-      outcome: { kind: "interrupted" },
-    });
-
-    // Stopped after approval.json went in but before current moved: still submitted, not current.
-    await submitted(s.scriptsDir, V2);
-    const half = crypto.randomUUID();
-    expect(await s.approveAs(CONN_A, half)).toMatchObject({ kind: "approved" });
-    rmSync(join(s.scriptsDir, "library/probe/current"));
-    await submitted(s.scriptsDir, V2);
-    running(half);
-    expect(await (await s.restarted()).state("probe", half)).toEqual({
-      kind: "not-approved",
-      outcome: { kind: "interrupted" },
-    });
+  test("decision records are readable by the owner only, whatever the umask", async () => {
+    for (const mask of [0, 0o022]) {
+      const before = process.umask(mask);
+      try {
+        const s = await setup();
+        await submitted(s.scriptsDir, V1);
+        await s.ready(CONN_A);
+        // A directory an earlier build made with the default mode is narrowed too.
+        mkdirSync(join(s.scriptsDir, "decisions"), { mode: 0o755 });
+        const yes = crypto.randomUUID();
+        await s.approveAs(CONN_A, yes);
+        await submitted(s.scriptsDir, V2);
+        const no = crypto.randomUUID();
+        await s.decide(CONN_A, { decision: "decline", name: "probe", action: no });
+        expect(statSync(join(s.scriptsDir, "decisions")).mode & 0o777).toBe(0o700);
+        for (const action of [yes, no])
+          expect(statSync(s.decisionFile(action)).mode & 0o777).toBe(0o600);
+      } finally {
+        process.umask(before);
+      }
+    }
   });
 
   test("a submission changed after the page showed it is not approved", async () => {

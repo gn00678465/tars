@@ -1,4 +1,4 @@
-import { mkdir, readdir, readFile } from "node:fs/promises";
+import { chmod, mkdir, readdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
 import {
   SCRIPT_ACTION,
@@ -21,7 +21,7 @@ import { createExclusive, writeFileAtomic } from "../../core/fs.ts";
 import type { Log } from "../agent/log.ts";
 import { shortId } from "../agent/store.ts";
 import { approveShown, openReview, type GateContext } from "../script/approve.ts";
-import { approvedBy, libraryBase, scriptsLayout } from "../script/library.ts";
+import { libraryBase, makeCurrent, scriptsLayout } from "../script/library.ts";
 import { isRecord } from "../script/metadata.ts";
 import { listSubmissions } from "../script/pending.ts";
 import type { Registration } from "./access.ts";
@@ -29,20 +29,33 @@ import type { Registration } from "./access.ts";
 /** How long a review the page showed can be approved; reading a diff and a report takes a while. */
 export const REVIEW_TTL_MS = 30 * 60_000;
 
+/** What the page is told, and what the decision's record keeps, when the local end threw. */
+export const LOCAL_FAILURE = "the local end failed; see agent.log";
+
 type Decide = Extract<ClientMessage, { kind: "script.decide" }>["p"];
 type Decided = Exclude<ScriptDecideOutcome, { kind: "repeated" }>;
 
 /**
- * decisions/<action>.json: one decision a page sent. running is written before the decision does
- * anything, so a decision the local end received is never unknown; the outcome replaces it after.
- * An approval also names its action in approval.json, written before the version enters the
- * library, so one whose outcome was never written is still told (settle).
+ * decisions/<action>.json, the only record of what one decision a page sent did; nothing a later
+ * decision writes stands in for it. running is created before the decision does anything, so a
+ * decision the local end received is never unknown. An approval replaces it with committed just
+ * before `current` moves (installVersion's commit): that write is where the version goes live with
+ * its approval or not at all, so a running record left behind never put anything live, and a
+ * committed one did or still will (settle). Readable by the owner only: it names scripts and
+ * versions.
  */
 type Decision =
   | { readonly kind: "running"; readonly name: string }
+  | {
+      readonly kind: "committed";
+      readonly name: string;
+      readonly version: string;
+      readonly replaced: string | null;
+    }
   | { readonly kind: "approved"; readonly name: string; readonly version: string }
   | { readonly kind: "not-approved"; readonly name: string; readonly outcome: ScriptNotApproved };
-type Settled = Exclude<Decision, { kind: "running" }>;
+type Unsettled = Extract<Decision, { kind: "running" | "committed" }>;
+type Settled = Exclude<Decision, Unsettled>;
 
 const VERSION = /^[0-9a-f]{16}$/;
 
@@ -112,7 +125,10 @@ export class ScriptGate {
     const found = await this.read(action);
     // An action another script's decision used is not one this page sent about `name`.
     if (found === undefined || found.name !== name) return { kind: "unknown" };
-    const record = found.kind === "running" ? await this.settle(action, name) : found;
+    const record =
+      found.kind === "running" || found.kind === "committed"
+        ? await this.settle(action, found)
+        : found;
     if (record.kind === "not-approved") return { kind: "not-approved", outcome: record.outcome };
     const base = await libraryBase(scriptsLayout(this.d.scriptsDir), name);
     return {
@@ -124,34 +140,39 @@ export class ScriptGate {
 
   /**
    * Settles the decisions an earlier tars serve received and did not finish, before this one takes
-   * any: a later approval of the same version would rewrite the approval.json that tells them.
+   * any: a committed approval whose `current` never moved is finished before a later approval
+   * could move it.
    */
   async recover(): Promise<void> {
     for (const file of await readdir(this.decisions).catch(() => [])) {
       const id = file.replace(/\.json$/, "");
       if (!SCRIPT_ACTION.test(id)) continue;
       const found = await this.read(id);
-      if (found?.kind === "running") await this.settle(id, found.name);
+      if (found?.kind === "running" || found?.kind === "committed") await this.settle(id, found);
     }
   }
 
   /**
-   * A running record no process is deciding: tars serve stopped during it. It approved only when
-   * its approval.json is in the library and the version became current; a version installed but
-   * still submitted and not current stopped before `current` moved, and the next approval of
-   * that submission finishes it.
+   * A record no process is deciding. running never reached its commit: interrupted. committed is
+   * approved; when tars serve stopped before `current` moved (current is still what it replaced
+   * and the version still waits), `current` moves now. When anything else moved it since, that
+   * later approval stands.
    */
-  private async settle(action: string, name: string): Promise<Settled> {
+  private async settle(action: string, found: Unsettled): Promise<Settled> {
+    const { name } = found;
+    if (found.kind === "running") {
+      const record: Settled = { kind: "not-approved", name, outcome: { kind: "interrupted" } };
+      await this.write(action, record);
+      return record;
+    }
     const layout = scriptsLayout(this.d.scriptsDir);
-    const version = await approvedBy(layout, name, action);
     const base = await libraryBase(layout, name);
+    const current = base.kind === "current" ? base.script.version : null;
     const { submissions } = await listSubmissions(this.d.scriptsDir);
-    const waiting = submissions.find((s) => s.submission.name === name)?.submission.version;
-    const current = base.kind === "current" ? base.script.version : undefined;
-    const record: Settled =
-      version !== undefined && (current === version || waiting !== version)
-        ? { kind: "approved", name, version }
-        : { kind: "not-approved", name, outcome: { kind: "interrupted" } };
+    const waiting = submissions.find((s) => s.submission.name === name)?.submission;
+    if (current === found.replaced && waiting?.version === found.version)
+      await makeCurrent(layout, name, waiting.version);
+    const record: Settled = { kind: "approved", name, version: found.version };
     await this.write(action, record);
     return record;
   }
@@ -179,39 +200,60 @@ export class ScriptGate {
   }
 
   /**
-   * The caller checked the connection's login is still valid and that no approval runs. The same
+   * The caller checked the connection's login is still valid and that busy is false. The same
    * action again decides nothing: it answers repeated, and script.state tells the first one's end.
+   * A decision whose record cannot be written throws, and the page is told it failed.
    */
   async decide(reg: Registration, p: Decide): Promise<ScriptDecideOutcome> {
     const { conn } = reg;
     if (this.running.has(p.action)) return { kind: "repeated" };
+    // Before the first await: the caller's busy check and this run in one turn of the event loop,
+    // so a second approval arriving while this one writes its record is refused as busy.
+    const approving = p.decision === "approve";
+    if (approving) this.approving = p.name;
     const shown = this.shown.get(conn);
     this.shown.delete(conn);
     this.running.add(p.action);
     try {
       await mkdir(this.decisions, { recursive: true });
+      await chmod(this.decisions, 0o700);
       const fresh = await createExclusive(
         this.file(p.action),
         json({ kind: "running", name: p.name } satisfies Decision),
+        0o600,
       );
       if (!fresh) return { kind: "repeated" };
-      const outcome = await this.outcome(reg, p, shown);
+      let outcome: Decided;
+      try {
+        outcome = await this.outcome(reg, p, shown);
+      } catch (err) {
+        // A committed record must not outlive an approval that failed before `current` moved.
+        await this.write(p.action, {
+          kind: "not-approved",
+          name: p.name,
+          outcome: { kind: "refused", message: LOCAL_FAILURE },
+        });
+        throw err;
+      }
       this.d.log.log("script_gate3", {
         script: p.name,
         connId: shortId(conn),
         state: outcome.kind === "already-approved" ? "approved" : outcome.kind,
       });
-      // What the decision did is already on disk; a failed write leaves running, and settle
-      // finds an approval by its approval.json.
-      await this.write(
-        p.action,
+      const record: Settled =
         outcome.kind === "approved" || outcome.kind === "already-approved"
           ? { kind: "approved", name: p.name, version: outcome.version }
-          : { kind: "not-approved", name: p.name, outcome },
-      ).catch(() => this.d.log.log("warning", { kind: "script.decide", script: p.name }));
+          : { kind: "not-approved", name: p.name, outcome };
+      if (outcome.kind === "approved")
+        // committed already says approved; this only spares settle a look at the library.
+        await this.write(p.action, record).catch(() =>
+          this.d.log.log("warning", { kind: "script.decide", script: p.name }),
+        );
+      else await this.write(p.action, record);
       return outcome;
     } finally {
       this.running.delete(p.action);
+      if (approving) this.approving = undefined;
     }
   }
 
@@ -223,8 +265,8 @@ export class ScriptGate {
     return join(this.decisions, `${action}.json`);
   }
 
-  private write(action: string, record: Settled): Promise<void> {
-    return writeFileAtomic(this.file(action), json(record));
+  private write(action: string, record: Exclude<Decision, { kind: "running" }>): Promise<void> {
+    return writeFileAtomic(this.file(action), json(record), 0o600);
   }
 
   /** undefined: no record, so the local end never received the action. */
@@ -239,8 +281,15 @@ export class ScriptGate {
     }
     if (!isRecord(v) || typeof v.name !== "string") return undefined;
     const { name } = v;
-    if (v.kind === "approved" && typeof v.version === "string" && VERSION.test(v.version))
-      return { kind: "approved", name, version: v.version };
+    const version =
+      typeof v.version === "string" && VERSION.test(v.version) ? v.version : undefined;
+    if (v.kind === "approved" && version !== undefined) return { kind: "approved", name, version };
+    if (
+      v.kind === "committed" &&
+      version !== undefined &&
+      (v.replaced === null || (typeof v.replaced === "string" && VERSION.test(v.replaced)))
+    )
+      return { kind: "committed", name, version, replaced: v.replaced };
     const outcome = scriptNotApproved.safeParse(v.outcome);
     if (v.kind === "not-approved" && outcome.success)
       return { kind: "not-approved", name, outcome: outcome.data };
@@ -256,7 +305,6 @@ export class ScriptGate {
     if (shown === undefined || shown.name !== p.name || this.d.now() - shown.at > REVIEW_TTL_MS)
       return { kind: "expired" };
     if (shown.digest !== p.digest) return { kind: "changed" };
-    this.approving = p.name;
     try {
       const out = await approveShown(
         p.name,
@@ -272,6 +320,8 @@ export class ScriptGate {
           },
         },
         this.d.gate(),
+        (version, replaced) =>
+          this.write(p.action, { kind: "committed", name: p.name, version, replaced }),
       );
       switch (out.kind) {
         case "approved":
@@ -290,8 +340,6 @@ export class ScriptGate {
       }
     } catch (err) {
       return refused(err);
-    } finally {
-      this.approving = undefined;
     }
   }
 }
