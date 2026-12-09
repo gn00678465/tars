@@ -607,45 +607,47 @@ describe("入庫核可 from the page", () => {
     });
   });
 
-  test("a state query that read the committed record before a later approval wrote it approved leaves it approved (#415)", async () => {
-    const s = await setup();
-    const first = await submitted(s.scriptsDir, V1);
-    await s.ready(CONN_A);
-    await s.ready(CONN_B);
-    const a = crypto.randomUUID();
-    const failing = failWrite(s, a, "approved");
-    await s.approveAs(CONN_A, a);
-    failing.mockRestore();
-    const second = await submitted(s.scriptsDir, V2);
-    const realRead = fsp.readFile;
-    let reached = false;
-    let release: () => void = () => undefined;
-    const barrier = new Promise<void>((r) => {
-      release = r;
-    });
-    const reading = spyOn(fsp, "readFile").mockImplementation((async (...args: unknown[]) => {
-      const text = await (realRead as (...a: unknown[]) => Promise<unknown>)(...args);
-      if (args[0] === s.decisionFile(a) && !reached) {
-        reached = true;
-        await barrier;
+  test("a state query settling a committed record while a later approval writes it approved leaves it approved (#415)", async () => {
+    // The query holds at its first read of the record, then at the read it settles from.
+    for (const at of [1, 2]) {
+      const s = await setup();
+      const first = await submitted(s.scriptsDir, V1);
+      await s.ready(CONN_A);
+      await s.ready(CONN_B);
+      const a = crypto.randomUUID();
+      const failing = failWrite(s, a, "approved");
+      await s.approveAs(CONN_A, a);
+      failing.mockRestore();
+      const second = await submitted(s.scriptsDir, V2);
+      const realRead = fsp.readFile;
+      let reads = 0;
+      let release: () => void = () => undefined;
+      const barrier = new Promise<void>((r) => {
+        release = r;
+      });
+      const reading = spyOn(fsp, "readFile").mockImplementation((async (...args: unknown[]) => {
+        const text = await (realRead as (...a: unknown[]) => Promise<unknown>)(...args);
+        if (args[0] === s.decisionFile(a) && ++reads === at) await barrier;
+        return text;
+      }) as typeof fsp.readFile);
+      try {
+        const state = s.state(CONN_B, a);
+        await until(() => reads === at);
+        const later = s.approveAs(CONN_A, crypto.randomUUID());
+        // Without the queue, the later approval finishes while the query holds.
+        await Promise.race([later, Bun.sleep(1000)]);
+        release();
+        expect(await later).toMatchObject({ kind: "approved", version: second.version });
+        expect(await state).toMatchObject({ kind: "approved", version: first.version });
+        expect(await (await s.restarted()).state("probe", a)).toEqual({
+          kind: "approved",
+          version: first.version,
+          current: second.version,
+        });
+      } finally {
+        release();
+        reading.mockRestore();
       }
-      return text;
-    }) as typeof fsp.readFile);
-    try {
-      const state = s.state(CONN_B, a);
-      await until(() => reached);
-      expect(await s.approveAs(CONN_A, crypto.randomUUID())).toMatchObject({ kind: "approved" });
-      release();
-      const approved = {
-        kind: "approved",
-        version: first.version,
-        current: second.version,
-      } as const;
-      expect(await state).toEqual(approved);
-      expect(await (await s.restarted()).state("probe", a)).toEqual(approved);
-    } finally {
-      release();
-      reading.mockRestore();
     }
   });
 
