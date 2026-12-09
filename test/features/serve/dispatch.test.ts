@@ -9,6 +9,7 @@ import {
   skillInvocationText,
   SKILL_TEXT,
   SNAPSHOT_BYTES,
+  TOOL_TEXT_BYTES,
   type FrameToRelay,
   type ServerMessage,
   type WireApproval,
@@ -36,7 +37,11 @@ import { tarsCall, text, toolUse } from "../../fakes/anthropic.ts";
 import sample from "../../../apps/web/src/components/ledger-form.sample.json";
 import chartSample from "../../../apps/web/src/components/institutional-chart.sample.json";
 import dashboardSample from "../../../apps/web/src/components/stock-dashboard.sample.json";
-import { bigDashboard } from "../../../apps/web/src/components/stock-dashboard.big.ts";
+import {
+  bigDashboard,
+  bigDashboardRefs,
+  bigPriceResult,
+} from "../../../apps/web/src/components/stock-dashboard.big.ts";
 import { seedTurn } from "../agent/db-fixture.ts";
 import { tempHome, testDeps } from "../../helpers.ts";
 import {
@@ -48,6 +53,7 @@ import {
   type HarnessOptions,
 } from "../agent/engine-fixture.ts";
 import { installSample, sampleScript } from "../script/sample.ts";
+import { addScript } from "../agent/pi-fixture.ts";
 import { ruleFor } from "../../../src/features/agent/core/grants.ts";
 import { adapterFor } from "../../../src/features/agent/provider.ts";
 import { run } from "../../../src/main.ts";
@@ -1982,6 +1988,58 @@ describe("dashboard_show: the page draws the dashboard from the stored call", ()
     const sneaky = await s.msg(stranger, "tool.input", { callId: call.callId }, { conv });
     expect(s.hub.to(stranger).filter((m) => m.re === sneaky && m.kind !== "nack")).toEqual([]);
     expect(s.hub.to(stranger, "text.part")).toEqual([]);
+    allValid(s);
+  });
+
+  test("prices read from a script run: the short call goes cut, and tool.input sends the dashboard with every close filled in", async () => {
+    const s = await setup();
+    await s.ready(CONN_A);
+    const size = { stocks: 50, points: 260, news: 2 };
+    const big = bigDashboard(size);
+    const links = big.stocks.flatMap((st) => st.news.map((n) => n.url));
+    writeFileSync(join(s.h.paths.skills, "news.txt"), `${links.join("\n")}\n`);
+    addScript(s.h, "finmind-market", "read-only");
+    s.h.runTars = async () => ({
+      exit: 0,
+      stdout: JSON.stringify(bigPriceResult(size)),
+      stderr: "",
+      truncated: false,
+      ms: 1,
+    });
+    s.h.fake.reply(
+      toolUse("tu-p", "tars", { argv: ["script", "run", "finmind-market", "--", "query"] }),
+      toolUse("tu0", "file_read", { path: "news.txt" }),
+      toolUse("tu1", "dashboard_show", bigDashboardRefs(size, "tu-p")),
+      text("畫好了"),
+    );
+    await s.msg(CONN_A, "turn.submit", { requestId: "r-1", text: "幫我做一份股票儀表板" });
+    await until(() => ended(s, CONN_A));
+    await s.d.running;
+    const conv = store.findTurnByRequest(s.db, "r-1")!.convId;
+
+    await s.ready(CONN_B);
+    const open = await s.msg(CONN_B, "conv.open", {}, { conv });
+    const items = (reply(s, CONN_B, open)!.p as { items: WireItem[] }).items;
+    const call = items.find((i) => i.kind === "tool_call" && i.name === "dashboard_show");
+    if (call?.kind !== "tool_call") throw new Error("no dashboard_show call in the snapshot");
+    expect(utf8Bytes(call.input)).toBeLessThan(TOOL_TEXT_BYTES);
+    expect(call.truncated).toBe(true);
+    expect(items.find((i) => i.kind === "tool_result" && i.callId === call.callId)).toMatchObject({
+      status: "done",
+      text: "已在網頁顯示儀表板，共 50 檔。",
+    });
+
+    const asked = await s.msg(CONN_B, "tool.input", { callId: call.callId }, { conv });
+    const head = reply(s, CONN_B, asked);
+    if (head?.kind !== "tool.input.result" || head.p.input.kind !== "parts")
+      throw new Error(`no parts: ${JSON.stringify(head)}`);
+    const parts = s.hub.to(CONN_B, "text.part").filter((m) => m.re === asked);
+    const json = parts.map((m) => (m.kind === "text.part" ? m.p.text : "")).join("");
+    const read = readDashboard(JSON.parse(json), { kind: "accepted" });
+    if (!read.ok) throw new Error(read.problem);
+    expect(read.dashboard.stocks.map((st) => [st.symbol, st.dates, st.closes])).toEqual(
+      big.stocks.map((st) => [st.symbol, st.dates, st.closes]),
+    );
     allValid(s);
   });
 

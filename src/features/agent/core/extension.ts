@@ -30,7 +30,7 @@ import type { ToolOutcome } from "../tools.ts";
 import type { Refusal, SystemBlock, ToolCallEndState } from "../types.ts";
 import { uiShow } from "../ui-form.ts";
 import { chartShow } from "../chart.ts";
-import { dashboardShow, newsSources } from "../dashboard.ts";
+import { dashboardShow, dashboardSources, fetchesData, keepsWhole } from "../dashboard.ts";
 import { withContextBreakpoint } from "./cache-point.ts";
 import {
   approvalGate,
@@ -297,7 +297,18 @@ export function createTarsExtension(host: ExtensionHost, opts: ExtensionOptions)
         const t = liveOf(api);
         const place = await placeOf(api, ctx);
         if (t === undefined || place === undefined) return result(TEXT.noTurn, "failed");
-        const o = dashboardShow(args, t.frontend.via, newsSources(store.readItems(db, t.convId)));
+        const sources = dashboardSources(store.readItems(db, t.convId), (callId) =>
+          store.readToolText(db, callId, "result"),
+        );
+        const { drawn, ...o } = dashboardShow(args, t.frontend.via, sources);
+        // The page draws what tool.input gives (serve/dispatch.ts), so it is kept before done.
+        if (drawn !== undefined)
+          store.keepToolText(db, {
+            callId: place.key,
+            convId: t.convId,
+            kind: "drawn",
+            text: JSON.stringify(drawn),
+          });
         settle(place.key, o);
         return fromOutcome(o);
       },
@@ -402,7 +413,18 @@ export function createTarsExtension(host: ExtensionHost, opts: ExtensionOptions)
   ): Promise<ToolExecutionResult> => {
     const { raw, details } = await source(call, r, api, ctx);
     const sent = escapeTarsTags(raw);
-    const limit = liveOf(api)?.setup.limits.tool_result_bytes;
+    const live = liveOf(api);
+    const limit = live?.setup.limits.tool_result_bytes;
+    // A dashboard's prices reference reads the result as it ran, not as the model's copy is cut.
+    const place = await api.memo<{ key: string; step: number }>(CALL_MEMO, ctx);
+    if (
+      live !== undefined &&
+      place !== undefined &&
+      fetchesData({ name: call.name, input: call.arguments }) &&
+      store.toolCallRow(db, place.key)?.state === "done" &&
+      keepsWhole(raw)
+    )
+      store.keepToolText(db, { callId: place.key, convId: live.convId, kind: "result", text: raw });
     const captured = details.captured === true;
     const clip =
       limit === undefined ? { text: sent, truncated: false } : clipForModel(sent, limit, captured);

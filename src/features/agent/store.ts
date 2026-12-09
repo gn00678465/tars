@@ -150,10 +150,13 @@ export function listConversations(db: Database, opts: { archived?: boolean } = {
 /** Why a conversation cannot be archived now: a turn (a compaction is one) or an approval waits. */
 export type ArchiveBlock = "running" | "approval";
 
-/** A dry run reads a database older than version 13 as it is: one without questions has none. */
-const hasQuestions = (db: Database) =>
-  db.query("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'questions'").get() !==
-  null;
+/**
+ * A dry run reads an older database as it is: one without questions (version 13) or tool_texts
+ * (version 15) has none.
+ */
+const hasTable = (db: Database, name: string) =>
+  db.query("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?").get(name) !== null;
+const hasQuestions = (db: Database) => hasTable(db, "questions");
 
 export const archiveBlocker = (db: Database, id: string): ArchiveBlock | undefined =>
   db.query("SELECT 1 FROM turns WHERE conv_id = ? AND state = 'running'").get(id) !== null
@@ -414,6 +417,11 @@ function measure(db: Database, conv: Conversation, pi: readonly number[]): Delet
         .query(`SELECT ${blob("body")} + ${blob("answer")} AS b FROM questions WHERE conv_id = ?`)
         .get(conv.id) as { b: number })
     : { b: 0 };
+  const texts = hasTable(db, "tool_texts")
+    ? (db.query(`SELECT ${blob("text")} AS b FROM tool_texts WHERE conv_id = ?`).get(conv.id) as {
+        b: number;
+      })
+    : { b: 0 };
   const piRows = pi.length === 0 ? { entries: 0, bytes: 0 } : piMeasure(db, pi);
   return {
     conv,
@@ -421,7 +429,13 @@ function measure(db: Database, conv: Conversation, pi: readonly number[]): Delet
     toolCalls: calls.n,
     approvals: approvals.n,
     bytes:
-      items.b + calls.b + approvals.b + questions.b + Buffer.byteLength(conv.title) + piRows.bytes,
+      items.b +
+      calls.b +
+      approvals.b +
+      questions.b +
+      texts.b +
+      Buffer.byteLength(conv.title) +
+      piRows.bytes,
     piEntries: piRows.entries,
     pi,
   };
@@ -616,6 +630,7 @@ export function deleteArchivedContent(
       hooks.afterPiDelete?.(db);
       for (const { conv } of p.take) {
         db.run("DELETE FROM items WHERE conv_id = ?", [conv.id]);
+        db.run("DELETE FROM tool_texts WHERE conv_id = ?", [conv.id]);
         db.run(`UPDATE tool_calls SET input = ${CLEARED} WHERE conv_id = ?`, [conv.id]);
         db.run(`UPDATE approvals SET fields = ${CLEARED} WHERE conv_id = ?`, [conv.id]);
         db.run(`UPDATE questions SET body = ${CLEARED}, answer = NULL WHERE conv_id = ?`, [
@@ -809,6 +824,30 @@ export function readToolCall(
     )
     .get(convId, callId) as { body: string } | null;
   return row === null ? undefined : (JSON.parse(row.body) as ToolCallBody);
+}
+
+export type ToolTextKind = "result" | "drawn";
+
+/** Keeps a call's whole text (db.ts, tool_texts); the same call again writes the same row. */
+export function keepToolText(
+  db: Database,
+  t: { callId: string; convId: string; kind: ToolTextKind; text: string },
+): void {
+  db.run(
+    "INSERT OR REPLACE INTO tool_texts (tool_call_id, conv_id, kind, text) VALUES (?, ?, ?, ?)",
+    [t.callId, t.convId, t.kind, t.text],
+  );
+}
+
+/**
+ * The caller found `callId` among the conversation's items: a fork's copied items name the
+ * source's calls, whose rows keep the source's conv_id.
+ */
+export function readToolText(db: Database, callId: string, kind: ToolTextKind): string | undefined {
+  const row = db
+    .query("SELECT text FROM tool_texts WHERE tool_call_id = ? AND kind = ?")
+    .get(callId, kind) as { text: string } | null;
+  return row?.text;
 }
 
 /**

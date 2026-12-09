@@ -183,6 +183,28 @@ const dashboard = z
   });
 
 export type Dashboard = z.infer<typeof dashboard>;
+
+/**
+ * The result a stock's `prices: { from, id }` reads in place of dates and closes, as
+ * finmind-market's `query --dataset price` prints it: a top-level `stocks`, each with `id`,
+ * `dates` and `closes`. The script's other fields pass; the filled-in stock is checked as any.
+ */
+const priceStock = z.looseObject({
+  id: z.string(),
+  dates: z.array(z.unknown()),
+  closes: z.array(z.unknown()),
+  name: z.string().optional(),
+  last_date: z.string().optional(),
+  events: z
+    .array(z.looseObject({ date: z.string(), kind: z.string(), dividend: z.number().optional() }))
+    .optional(),
+});
+export const DASHBOARD_PRICE_RESULT = z.looseObject({ stocks: z.array(priceStock) });
+export type DashboardPriceStock = z.infer<typeof priceStock>;
+export const DASHBOARD_PRICE_REF = z.strictObject({
+  from: z.string().min(1).max(200),
+  id: z.string().min(1).max(DASHBOARD_SYMBOL_CHARS),
+});
 export type DashboardStock = Dashboard["stocks"][number];
 export type DashboardNews = DashboardStock["news"][number];
 export type DashboardEvent = DashboardStock["events"][number];

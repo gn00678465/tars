@@ -51,6 +51,40 @@ export function bigDashboard(o: { stocks: number; points: number; news: number }
   };
 }
 
+/** finmind-market's `query --dataset price` output for bigDashboard's stocks and closes. */
+export function bigPriceResult(o: { stocks: number; points: number }) {
+  const { stocks } = bigDashboard({ ...o, news: 0 });
+  return {
+    dataset: "price",
+    query: { ids: stocks.map((s) => s.symbol), start: stocks[0]?.dates[0], end: "2026-12-08" },
+    stocks: stocks.map((s) => ({
+      id: s.symbol,
+      name: s.name,
+      market: "tw",
+      currency: "TWD",
+      last_date: s.dates.at(-1),
+      dates: s.dates,
+      closes: s.closes,
+    })),
+    missing: [],
+  };
+}
+
+/** bigDashboard as a model writes it now: each stock's closes read from the call `from`. */
+export function bigDashboardRefs(
+  o: { stocks: number; points: number; news: number },
+  from: string,
+) {
+  const d = bigDashboard(o);
+  return {
+    ...d,
+    stocks: d.stocks.map(({ dates: _d, closes: _c, ...s }) => ({
+      ...s,
+      prices: { from, id: s.symbol },
+    })),
+  };
+}
+
 /** Every count and every text at its limit: the largest input readDashboard takes. */
 export function largestDashboard() {
   const dates = tradingDays(DASHBOARD_POINTS);

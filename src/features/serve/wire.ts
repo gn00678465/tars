@@ -15,6 +15,8 @@ import {
 } from "@tars/protocol";
 import * as approvals from "../agent/approvals.ts";
 import { utf8Bytes } from "../agent/bytes.ts";
+import { DASHBOARD_TOOL } from "@tars/protocol/dashboard";
+import { refersToResults } from "../agent/dashboard.ts";
 import type { QuestionRecord } from "../agent/questions.ts";
 import type { Conversation } from "../agent/store.ts";
 import type { ApprovalFields, ApprovalRecord, Item } from "../agent/types.ts";
@@ -232,9 +234,12 @@ export function toWire(item: Item, lookup: WireLookup, convId: string): WireItem
         kind: "tool_call",
         callId: item.body.callId,
         name: item.body.name.slice(0, 64),
-        ...(({ text, truncated }) => ({ input: text, truncated }))(
-          cut(JSON.stringify(item.body.input) ?? "null", TOOL_TEXT_BYTES),
-        ),
+        // A dashboard that reads its prices from a tool result draws only from tool.input.
+        ...(({ text, truncated }) => ({
+          input: text,
+          truncated:
+            truncated || (item.body.name === DASHBOARD_TOOL && refersToResults(item.body.input)),
+        }))(cut(JSON.stringify(item.body.input) ?? "null", TOOL_TEXT_BYTES)),
       };
     case "tool_result":
       return {

@@ -332,7 +332,7 @@ export const TOOL_SPECS: readonly ToolSpec[] = [
   {
     name: "dashboard_show",
     description:
-      "在遠端網頁的對話裡畫一份股票儀表板：頂端摘要、每檔一張卡片（價格、單日與近 1 月漲跌、走勢圖、新聞、事件），擁有者可在網頁上篩選、排序、展開詳情。只給資料，不給圖表規格：價格、漲跌與走勢由網頁從 dates 與 closes 算出，closes 填工具結果裡依日期由舊到新的收盤價，原樣填入，不估算、不補值。新聞的 url 只能用這個對話工具結果裡原樣出現過的 https 網址。終端不能畫，會回同樣資料的文字表格，照它回覆。",
+      "在遠端網頁的對話裡畫一份股票儀表板：頂端摘要、每檔一張卡片（價格、單日與近 1 月漲跌、走勢圖、新聞、事件），擁有者可在網頁上篩選、排序、展開詳情。只給資料，不給圖表規格：價格、漲跌與走勢由網頁從日期與收盤價算出。每檔的收盤價用 prices 引用這個對話裡一次 tars script run、file_read 或 mcp_call 的結果，寫成 { from: 那次工具呼叫的 id, id: 結果裡的代號 }，tars 從那次結果的完整原文取日期與收盤價（有除權息就一併加進 events），不受結果給你時的截斷影響，你不必抄數字。被引用的結果要是一份 JSON：頂層 stocks 陣列，每項有 id、dates（YYYY-MM-DD，由舊到新）、closes（和 dates 一一對應），可以有 name、events、last_date，就是 finmind-market 的 query --dataset price 印出的格式。只有幾個數字、沒有這種結果時，才改給 dates 與 closes，原樣照抄工具結果，不估算、不補值；prices 與 dates、closes 擇一。新聞的 url 只能用這個對話工具結果裡原樣出現過的 https 網址。終端不能畫，會回同樣資料的文字表格，照它回覆。",
     inputSchema: {
       type: "object",
       properties: {
@@ -357,19 +357,38 @@ export const TOOL_SPECS: readonly ToolSpec[] = [
                 enum: DASHBOARD_RELATIONS,
                 description: "held：帳本裡持有；watched：關注",
               },
+              prices: {
+                type: "object",
+                properties: {
+                  from: {
+                    type: "string",
+                    description:
+                      "取得收盤價的那次 tars script run、file_read 或 mcp_call 的工具呼叫 id",
+                  },
+                  id: {
+                    type: "string",
+                    maxLength: DASHBOARD_SYMBOL_CHARS,
+                    description: "那次結果 stocks 裡這檔的 id",
+                  },
+                },
+                required: ["from", "id"],
+                additionalProperties: false,
+                description: "從工具結果取日期與收盤價；給了就不給 dates、closes",
+              },
               dates: {
                 type: "array",
                 minItems: 1,
                 maxItems: DASHBOARD_POINTS,
                 items: { type: "string", description: "YYYY-MM-DD" },
-                description: "交易日，由舊到新；近 1 月漲跌要涵蓋一個月前的那天",
+                description:
+                  "沒有 prices 時才給：交易日，由舊到新；近 1 月漲跌要涵蓋一個月前的那天",
               },
               closes: {
                 type: "array",
                 minItems: 1,
                 maxItems: DASHBOARD_POINTS,
                 items: { type: "number" },
-                description: "和 dates 一一對應的收盤價",
+                description: "沒有 prices 時才給：和 dates 一一對應的收盤價",
               },
               range52w: {
                 type: "object",
@@ -419,17 +438,7 @@ export const TOOL_SPECS: readonly ToolSpec[] = [
                 },
               },
             },
-            required: [
-              "symbol",
-              "name",
-              "market",
-              "kind",
-              "relation",
-              "dates",
-              "closes",
-              "news",
-              "events",
-            ],
+            required: ["symbol", "name", "market", "kind", "relation", "news", "events"],
             additionalProperties: false,
           },
         },

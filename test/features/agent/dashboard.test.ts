@@ -1,32 +1,43 @@
 import { describe, expect, test } from "bun:test";
-import { dashboardShow, newsSources } from "../../../src/features/agent/dashboard.ts";
+import {
+  dashboardShow,
+  newsSources,
+  type DashboardSources,
+} from "../../../src/features/agent/dashboard.ts";
 import type { Item } from "../../../src/features/agent/types.ts";
 import sample from "../../../apps/web/src/components/stock-dashboard.sample.json";
 
 const results = sample.stocks.flatMap((s) =>
   s.news.map((n) => JSON.stringify({ title: n.title, link: n.url })),
 );
+/** Sources with these texts for news and no result a prices reference could read. */
+const newsOnly = (news: readonly string[]): DashboardSources => ({
+  news,
+  prices: () => ({ ok: false, problem: "沒有" }),
+});
 
 describe("dashboard_show: what the local end checks before the page draws it", () => {
   test("the web page: shown, and the model is told how many cards", () => {
-    expect(dashboardShow(sample, "remote", results)).toEqual({
+    const { drawn, ...outcome } = dashboardShow(sample, "remote", newsOnly(results));
+    expect(outcome).toEqual({
       status: "done",
       text: "已在網頁顯示儀表板，共 11 檔。",
       truncated: false,
     });
+    expect(drawn).toEqual(sample as unknown as typeof drawn);
   });
 
   test("a news link no tool result held is refused; so is a spec", () => {
-    const out = dashboardShow(sample, "remote", results.slice(1));
+    const out = dashboardShow(sample, "remote", newsOnly(results.slice(1)));
     expect(out.status).toBe("failed");
     expect(out.text).toStartWith("儀表板沒有顯示：stocks.0.news.0.url：這個網址沒有完整出現");
     expect(out.text).toEndWith("。改好再呼叫 dashboard_show。");
-    const spec = dashboardShow({ ...sample, spec: { mark: "line" } }, "remote", results);
+    const spec = dashboardShow({ ...sample, spec: { mark: "line" } }, "remote", newsOnly(results));
     expect(spec.text).toContain("不接受 Vega／Vega-Lite 規格欄位");
   });
 
   test("the terminal does not fail: the same data comes back as a text table", () => {
-    const out = dashboardShow(sample, "tty", results, new Date("2026-12-09T04:00:00"));
+    const out = dashboardShow(sample, "tty", newsOnly(results), new Date("2026-12-09T04:00:00"));
     expect(out.status).toBe("done");
     const lines = out.text.split("\n");
     expect(lines[0]).toBe(
@@ -113,7 +124,7 @@ describe("dashboard_show: where a news link may come from", () => {
       ...sample,
       stocks: [{ ...first, news: first.news.filter((n) => n.url === url) }],
     };
-    const out = dashboardShow(one, "remote", newsSources(echoes));
+    const out = dashboardShow(one, "remote", newsOnly(newsSources(echoes)));
     expect(out.status).toBe("failed");
     expect(out.text).toContain("stocks.0.news.0.url：這個網址沒有完整出現");
     const fetched = [
@@ -121,6 +132,6 @@ describe("dashboard_show: where a news link may come from", () => {
       tars("d3", "script", "run", "web-md"),
       result("d3", JSON.stringify({ link: url })),
     ];
-    expect(dashboardShow(one, "remote", newsSources(fetched)).status).toBe("done");
+    expect(dashboardShow(one, "remote", newsOnly(newsSources(fetched))).status).toBe("done");
   });
 });

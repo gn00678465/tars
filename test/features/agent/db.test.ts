@@ -128,11 +128,11 @@ describe("openSqlite", () => {
 });
 
 describe("openDb", () => {
-  test("an empty database migrates to version 14 with every table, and nothing to wipe", async () => {
+  test("an empty database migrates to version 15 with every table, and nothing to wipe", async () => {
     const { db } = await agentDb();
-    expect(MIGRATIONS.length).toBe(14);
+    expect(MIGRATIONS.length).toBe(15);
     expect(db.query("SELECT value FROM meta WHERE key = 'schema_version'").get()).toEqual({
-      value: "14",
+      value: "15",
     });
     // No conversation: Q3 records no deletion and leaves no cleanup pending.
     expect(db.query("SELECT COUNT(*) AS n FROM deletions").get()).toEqual({ n: 0 });
@@ -156,6 +156,7 @@ describe("openDb", () => {
       "meta",
       "questions",
       "tool_calls",
+      "tool_texts",
       "turns",
       "usage",
     ]);
@@ -228,7 +229,7 @@ describe("openDb", () => {
     },
   );
 
-  test("version 2 to 14 adds parent_id, request_id and its index, the epoch, the deletion columns, Auto's, the run keys, Pi's columns, the MCP servers and their tools' settings", async () => {
+  test("version 2 to 15 adds parent_id, request_id and its index, the epoch, the deletion columns, Auto's, the run keys, Pi's columns, the MCP servers and their tools' settings, and the calls' whole texts", async () => {
     const paths = isolatedPaths();
     mkdirSync(paths.agent, { recursive: true });
     const v2 = new Database(paths.agentDb, { create: true });
@@ -261,6 +262,9 @@ describe("openDb", () => {
       "sqlite_autoindex_questions_2",
       "mcp_tool_policies",
       "sqlite_autoindex_mcp_tool_policies_1",
+      "tool_texts",
+      "tool_texts_conv",
+      "sqlite_autoindex_tool_texts_1",
     ]);
     const before = { master: master(v2), rows: dump(v2) };
     v2.close();
@@ -351,7 +355,7 @@ describe("openDb", () => {
       ),
     );
     expect(db.query("SELECT value FROM meta WHERE key = 'schema_version'").get()).toEqual({
-      value: "14",
+      value: "15",
     });
     expect(readEpoch(db)).toMatch(/^[0-9a-f]{32}$/);
     db.close();
@@ -449,7 +453,7 @@ describe("openDb", () => {
     v11.close();
     const db = await openDb(paths);
     expect(db.query("SELECT value FROM meta WHERE key = 'schema_version'").get()).toEqual({
-      value: "14",
+      value: "15",
     });
     expect(db.query("PRAGMA foreign_key_check").all()).toEqual(broken);
     db.close();

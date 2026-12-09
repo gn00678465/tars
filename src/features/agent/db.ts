@@ -328,6 +328,17 @@ CREATE TABLE mcp_tool_policies (
   PRIMARY KEY (server_id, tool)
 );
 `,
+  // A call's whole text where items keep less: a data tool's result before tool_result_bytes cut
+  // it, and the dashboard dashboard_show drew once its prices references were filled in.
+  `
+CREATE TABLE tool_texts (
+  tool_call_id TEXT PRIMARY KEY REFERENCES tool_calls(id),
+  conv_id TEXT NOT NULL REFERENCES conversations(id),
+  kind TEXT NOT NULL CHECK (kind IN ('result', 'drawn')),
+  text TEXT NOT NULL
+);
+CREATE INDEX tool_texts_conv ON tool_texts(conv_id);
+`,
 ];
 
 /** The migrations of agent.db that wipe a table's content (Q3); see openSqlite's clears. */

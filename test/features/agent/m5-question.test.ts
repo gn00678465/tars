@@ -505,7 +505,7 @@ describe("T111 資料庫", () => {
     v11.close();
     const db = await openDb(paths);
     expect(db.query("SELECT value FROM meta WHERE key = 'schema_version'").get()).toEqual({
-      value: "14",
+      value: "15",
     });
     expect({ counts: count(db), providers: byProvider(db) }).toEqual(before);
     expect(db.query("SELECT seq FROM sqlite_sequence WHERE name = 'usage'").get()).toEqual(seq);

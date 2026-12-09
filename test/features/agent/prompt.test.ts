@@ -485,6 +485,7 @@ describe("dashboard_show in the rules", () => {
     for (const part of [
       "file_read 讀 tars-mode/playbooks/stock-dashboard.md",
       "用 MCP 搜尋或讀網頁腳本找新聞，再用 dashboard_show 畫",
+      "收盤價用 prices 引用取得它的那次工具呼叫，不自己抄數字",
       "只能用這個對話工具結果裡出現過的，原樣填入，不估算、不補值、不編造",
       "取不到的就不放，並在回覆說明",
       "新聞網址要從 tars script run、file_read 或 mcp_call 的結果完整照抄",
@@ -500,6 +501,12 @@ describe("dashboard_show in the rules", () => {
     const spec = MODEL_TOOL_SPECS.find((t) => t.name === "dashboard_show");
     expect(spec?.description).toContain("只給資料，不給圖表規格");
     expect(spec?.description).toContain("只能用這個對話工具結果裡原樣出現過的 https 網址");
+    for (const part of [
+      "每檔的收盤價用 prices 引用這個對話裡一次 tars script run、file_read 或 mcp_call 的結果",
+      "頂層 stocks 陣列，每項有 id、dates（YYYY-MM-DD，由舊到新）、closes（和 dates 一一對應），可以有 name、events、last_date",
+      "prices 與 dates、closes 擇一",
+    ])
+      expect(spec?.description).toContain(part);
     const route = readFileSync(join(REPO_SKILLS, "tars-mode/SKILL.md"), "utf8");
     expect(route).toContain(
       "| 股票儀表板、看板、一次看持有與關注股票的價格與新聞 | `playbooks/stock-dashboard.md` |",

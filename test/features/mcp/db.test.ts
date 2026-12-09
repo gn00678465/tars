@@ -32,9 +32,9 @@ describe("T69 database", () => {
     const before = count(v10);
     v10.close();
     const db = await openDb(paths);
-    expect(MIGRATIONS.length).toBe(14);
+    expect(MIGRATIONS.length).toBe(15);
     expect(db.query("SELECT value FROM meta WHERE key = 'schema_version'").get()).toEqual({
-      value: "14",
+      value: "15",
     });
     expect(count(db)).toEqual(before);
     expect(db.query("SELECT COUNT(*) AS n FROM mcp_servers").get()).toEqual({ n: 0 });

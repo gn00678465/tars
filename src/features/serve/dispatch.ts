@@ -19,7 +19,7 @@ import {
   type WireItem,
   type WireStatus,
 } from "@tars/protocol";
-import { DASHBOARD_BYTES } from "@tars/protocol/dashboard";
+import { DASHBOARD_BYTES, DASHBOARD_TOOL } from "@tars/protocol/dashboard";
 import { sha256 } from "../../core/hash.ts";
 import type { Env, TarsPaths } from "../../core/paths.ts";
 import * as approvals from "../agent/approvals.ts";
@@ -119,10 +119,10 @@ interface Current {
 type Of<K extends ClientMessage["kind"]> = Extract<ClientMessage, { kind: K }>;
 
 /** The calls the page draws from their input, and each tool's own limit on it. */
-const DRAWN_BYTES: Readonly<Record<string, number>> = {
-  chart_show: CHART_BYTES,
-  dashboard_show: DASHBOARD_BYTES,
-};
+const DRAWN_BYTES: ReadonlyMap<string, number> = new Map([
+  ["chart_show", CHART_BYTES],
+  [DASHBOARD_TOOL, DASHBOARD_BYTES],
+]);
 type ScriptRequest = Of<"script.pending" | "script.review" | "script.decide" | "script.state">;
 
 /** How a turn starts besides its text; uiCall only with a conversation (a sent form). */
@@ -545,8 +545,14 @@ export class Dispatch {
     }
     const { callId } = m.p;
     const call = store.readToolCall(this.d.db, conv.id, callId);
-    const limit = DRAWN_BYTES[call?.name ?? ""];
-    const json = JSON.stringify(call?.input) ?? "";
+    const limit = call === undefined ? undefined : DRAWN_BYTES.get(call.name);
+    // A dashboard is kept as drawn, its prices filled in; one from before then is its input.
+    const json =
+      (call?.name === DASHBOARD_TOOL
+        ? store.readToolText(this.d.db, callId, "drawn")
+        : undefined) ??
+      JSON.stringify(call?.input) ??
+      "";
     const answer = (input: Extract<ServerMessage, { kind: "tool.input.result" }>["p"]["input"]) =>
       this.d.hub.send(
         conn,
