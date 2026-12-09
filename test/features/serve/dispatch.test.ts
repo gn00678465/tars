@@ -1912,8 +1912,38 @@ describe("dashboard_show: the page draws the dashboard from the stored call", ()
     expect(readDashboard(JSON.parse(call.input), { kind: "accepted" }).ok).toBe(true);
     expect(items.find((i) => i.kind === "tool_result" && i.callId === call.callId)).toMatchObject({
       status: "done",
-      text: "已在網頁顯示儀表板「我的股票儀表板」，共 11 檔。",
+      text: "已在網頁顯示儀表板，共 11 檔。",
     });
+    allValid(s);
+  });
+
+  test("a URL only a chart_show or dashboard_show result repeated from the model is no source", async () => {
+    const s = await setup();
+    await s.ready(CONN_A);
+    const url = "https://news.example.com/a";
+    const first = dashboardSample.stocks[0] as (typeof dashboardSample.stocks)[number];
+    const news = [{ ...(first.news[0] as (typeof first.news)[number]), url }];
+    const dash = (title: string, n: typeof news) => ({
+      ...dashboardSample,
+      title,
+      stocks: [{ ...first, news: n }],
+    });
+    s.h.fake.reply(
+      toolUse("tu0", "chart_show", { ...chartSample, title: url }),
+      toolUse("tu1", "dashboard_show", dash(url, [])),
+      toolUse("tu2", "dashboard_show", dash("持股", news)),
+      text("好"),
+    );
+    await s.msg(CONN_A, "turn.submit", { requestId: "r-1", text: "幫我做一份股票儀表板" });
+    await until(() => ended(s, CONN_A));
+    await s.d.running;
+    const conv = store.findTurnByRequest(s.db, "r-1")!.convId;
+    const results = store
+      .readItems(s.db, conv)
+      .flatMap((i) => (i.kind === "tool_result" ? [i.body] : []));
+    expect(results.map((r) => r.status)).toEqual(["done", "done", "failed"]);
+    expect(results[0]?.text).toContain(url);
+    expect(results[2]?.text).toContain("stocks.0.news.0.url：這個網址沒有完整出現");
     allValid(s);
   });
 });

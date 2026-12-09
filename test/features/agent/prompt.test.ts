@@ -487,6 +487,7 @@ describe("dashboard_show in the rules", () => {
       "用 MCP 搜尋或讀網頁腳本找新聞，再用 dashboard_show 畫",
       "只能用這個對話工具結果裡出現過的，原樣填入，不估算、不補值、不編造",
       "取不到的就不放，並在回覆說明",
+      "新聞網址要從 tars script run、file_read 或 mcp_call 的結果完整照抄",
       "終端呼叫 dashboard_show 會回文字表格，照它回覆",
     ])
       expect(rule).toContain(part);
