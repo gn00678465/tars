@@ -105,11 +105,7 @@ export function renderDossier(dossier: Dossier, now: Date, hosts?: Hosts): strin
     "",
     "== trials (gate 2) ==",
     ...(evidence.trials.length === 0 ? ["!! no trial ran this script.py"] : []),
-    ...(writesOut(meta) && !evidence.trials.some((t) => t.outReadOnly)
-      ? [
-          "!! no read-only trial: this script writes --out, and tars chat runs a listed subcommand with --out mounted read-only; a writable trial cannot show what fails only then",
-        ]
-      : []),
+    ...(writesOut(meta) ? readOnlyWarning(evidence.trials) : []),
     ...(evidence.ignoredTrials === 0
       ? []
       : [
@@ -281,6 +277,24 @@ function trialLines(trial: TrialRecord, index: number): string[] {
 /** A script that may write --out: local-write, or a call that names --out. */
 const writesOut = (meta: Submission["meta"]) =>
   meta.effects === "local-write" || /--out(?![\w-])/.test(meta.args);
+
+/**
+ * A record alone proves nothing: when the writable trial could make no data (no key, no host:),
+ * the read-only query fails too. Not every read-only trial must pass, since one that runs a
+ * writing subcommand is expected to fail.
+ */
+function readOnlyWarning(trials: readonly TrialRecord[]): string[] {
+  const readOnly = trials.filter((t) => t.outReadOnly);
+  if (readOnly.length === 0)
+    return [
+      "!! no read-only trial: this script writes --out, and tars chat runs a listed subcommand with --out mounted read-only; a writable trial cannot show what fails only then",
+    ];
+  if (readOnly.every((t) => t.exit !== 0))
+    return [
+      "!! every read-only trial failed: none shows a subcommand reading --out mounted read-only as tars chat mounts it; a subcommand that only writes is expected to fail there, one that reads is not",
+    ];
+  return [];
+}
 
 function outLine(trial: TrialRecord): string {
   if (!trial.outReadOnly) return "  out: writable evidence directory";

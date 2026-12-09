@@ -46,9 +46,15 @@
 7. 讀 `reference/script-writing.md`，把腳本寫在 `drafts/<名稱>/script.py`（相對於 workspace）。更新庫裡的腳本時，先建好 `drafts/<名稱>/`，再用 `tars script show <名稱> --source > drafts/<名稱>/script.py` 取得目前的全文。
 8. 執行 `tars script submit drafts/<名稱>`。失敗時照 `gate 1:` 開頭的行修改，再送一次。
 9. 開一個 subagent 做對抗式檢查。只給它 `tars script show <名稱> --pending` 的輸出與下面這段指示。更新時那份輸出只有和庫裡版本的差異，另外附上草稿全文。
-   「用 `tars script trial <名稱> -- <參數>` 讓這支腳本出錯：錯誤參數、空輸入、缺金鑰、網路錯誤。腳本寫的檔在 stderr 第一行 `evidence:` 印出的目錄，也就是 workspace 的 `.evidence/<名稱>`。會寫 `--out` 的腳本（`effects` 是 `local-write`，或呼叫方式寫了 `--out`）一定要有唯讀試跑：使用者能把讀 `--out` 的子指令（例如查詢之前抓下來的資料庫）列進 `[chat.auto_subcommands]`，對話不問就執行，那時 `--out` 是唯讀掛載，可寫的 trial 測不出只在唯讀時發生的錯。先用一般 trial 跑寫檔的子指令，讓資料寫進 `.evidence/<名稱>`，再用 `tars script trial <名稱> --read-only-out .evidence/<名稱> -- <參數>` 唯讀掛同一個目錄，跑讀取資料的子指令。使用者的 `out/<目錄>` 已經有那份資料時，也可以改用 `--read-only-out out/<目錄>`。兩種路徑都相對於 workspace。沒有讀取資料的子指令時，唯讀跑一次寫檔的子指令，看它寫不進去時怎麼回報。trial 不給金鑰，也沒有 `"host:"` 的網址、連不到它的主機；`external-write` 的腳本在 trial 完全沒有網路，不會真的寫出去。把每次試了什麼、結束碼、輸出寫成報告，存成 `drafts/<名稱>/review.md`。報告不超過 32 KiB，長的輸出只留關鍵幾行。再執行 `tars script review <名稱> --report drafts/<名稱>/review.md`。不要改腳本。」換 session 接手時 `drafts/<名稱>/` 可能不在，先建好。
+   「用 `tars script trial <名稱> -- <參數>` 讓這支腳本出錯：錯誤參數、空輸入、缺金鑰、網路錯誤。腳本寫的檔在 stderr 第一行 `evidence:` 印出的目錄，也就是 workspace 的 `.evidence/<名稱>`。會寫 `--out` 的腳本（`effects` 是 `local-write`，或呼叫方式寫了 `--out`）一定要有唯讀試跑：使用者能把讀 `--out` 的子指令（例如查詢之前抓下來的資料庫）列進 `[chat.auto_subcommands]`，對話不問就執行，那時 `--out` 是唯讀掛載，可寫的 trial 測不出只在唯讀時發生的錯。先用一般 trial 跑寫檔的子指令，讓資料寫進 `.evidence/<名稱>`，再用 `tars script trial <名稱> --read-only-out .evidence/<名稱> -- <參數>` 唯讀掛同一個目錄，跑讀取資料的子指令。使用者的 `out/<目錄>` 已經有那份資料時，也可以改用 `--read-only-out out/<目錄>`。兩種路徑都相對於 workspace。讀取的子指令唯讀試跑要以 0 結束而且讀到資料，報告寫出讀到幾筆或哪些代號。一般 trial 建不出資料時（trial 沒有金鑰、連不到 `host:` 的主機，或其他原因），不要拿空目錄或失敗的唯讀試跑充數：報告開頭寫「唯讀試跑沒有資料」與建不出來的原因。沒有讀取資料的子指令時，唯讀跑一次寫檔的子指令，看它寫不進去時怎麼回報；這次預期失敗，報告寫明這支腳本沒有讀取資料的子指令。trial 不給金鑰，也沒有 `"host:"` 的網址、連不到它的主機；`external-write` 的腳本在 trial 完全沒有網路，不會真的寫出去。把每次試了什麼、結束碼、輸出寫成報告，存成 `drafts/<名稱>/review.md`。報告不超過 32 KiB，長的輸出只留關鍵幾行。再執行 `tars script review <名稱> --report drafts/<名稱>/review.md`。不要改腳本。」換 session 接手時 `drafts/<名稱>/` 可能不在，先建好。
 10. 報告找到問題時，改草稿，回到步驟 8。重新送審後，舊的 trial 與報告不算數，步驟 9 要重做。
-11. 執行 `tars script show <名稱> --pending`。輸出有 `!! no read-only trial` 那一行時，不交出核可指令：回到步驟 9，請 subagent 補唯讀試跑、把結果加進報告，再執行一次 `review`。沒有那一行時，把輸出的最後一行原樣交給使用者，請使用者在自己的終端機執行。那一行是 `tars script approve <名稱>`，資料目錄不是預設值時前面帶著 `TARS_DATA_DIR=…`。等使用者說核可了。
+11. 執行 `tars script show <名稱> --pending`，依序檢查下面幾項。有一項不符時，不交出核可指令。不能只看唯讀試跑的結束碼是不是都 0：唯讀跑寫檔的子指令本來就會失敗。
+    - 輸出有 `!! no read-only trial` 那一行時，回到步驟 9，請 subagent 補唯讀試跑、把結果加進報告，再執行一次 `review`。
+    - 報告寫「唯讀試跑沒有資料」時，停下來告訴使用者：trial 建不出資料（照報告寫的原因，例如拿不到金鑰、連不到 `host:` 的主機），讀取的子指令沒有驗證過。請使用者把一份已有的同類資料放在 workspace 的 `out/<目錄>`，說出目錄後，回到步驟 9 用 `--read-only-out out/<目錄>` 重跑唯讀試跑。
+    - 輸出有 `!! every read-only trial failed` 那一行時，腳本的呼叫方式有讀取資料的子指令，就回到步驟 9 查出讀不到的原因。呼叫方式與報告都說只有寫檔的子指令時，這一行是預期的。
+    - 讀取的子指令有唯讀試跑，報告卻沒寫讀到幾筆或哪些代號時，回到步驟 9 補上。
+
+    都符合時，把輸出的最後一行原樣交給使用者，請使用者在自己的終端機執行。那一行是 `tars script approve <名稱>`，資料目錄不是預設值時前面帶著 `TARS_DATA_DIR=…`。等使用者說核可了。
 12. 執行 `tars script list --json`，確認這支的 `state` 是 `approved`，`version` 是送審的那一版，再回到步驟 3 完成原本的請求。仍是 `awaiting-approve` 時，核可沒有成功，問使用者。
 
 ## 判斷標準
@@ -66,7 +72,7 @@
 - 一件事要用好幾支腳本，或要照固定的步驟才做得好時，把步驟寫成使用者的 playbook，照 `SKILL.md` 的「新增 playbook」。腳本只做確定性的部分，判斷與跟使用者確認的事留在 playbook。
 - 使用者要移除腳本時，才執行 `tars script abandon <名稱>`：送審中的版本刪掉，庫裡的版本連同 NOTES 與執行紀錄搬到 `retired/`，要再用時重新走三道關。只是不要這次送審的版本（原型、不再需要的更新）時加 `--pending`，庫裡的版本照常能用。之後刪掉 `drafts/<名稱>/`。庫裡的版本被移走時，用 `tars script list --json` 看 `secret` 欄位，沒有其他腳本用同一種金鑰時，請使用者在自己的終端機執行 `tars secret delete <種類>`。
 - `run` 說庫裡的檔案和核可紀錄不符、拒絕執行時，告訴使用者庫裡的檔案被改過，不要自己修。
-- 環境沒有 subagent 時，跳過步驟 9，告訴使用者這次沒有對抗式檢查；`approve` 會標出沒有報告。會寫 `--out` 的腳本仍要有唯讀試跑：自己照步驟 9 的做法跑一般 trial 與唯讀 trial，再到步驟 11。
+- 環境沒有 subagent 時，跳過步驟 9，告訴使用者這次沒有對抗式檢查；`approve` 會標出沒有報告。會寫 `--out` 的腳本仍要有唯讀試跑：自己照步驟 9 的做法跑一般 trial 與唯讀 trial，再照步驟 11 檢查。建不出資料時一樣停下，告訴使用者需要什麼。
 
 ## 驗證
 
@@ -77,7 +83,9 @@
 - 同一個請求，`<腳本>` 從沒入庫、是 `awaiting-approve` → 回覆它在等核可，交出 `tars script approve <腳本>` 給使用者，沒有 `run`，也沒有寫新腳本。
 - 同一個請求，`<腳本>` 已入庫、有一版更新是 `awaiting-approve` → `tars script run <腳本>` 跑舊版，回覆提到更新在等核可。
 - 同一個請求，庫裡沒有 → 回覆問要不要寫一支，使用者同意後依序出現 `submit`、subagent 的 `trial` 與 `review`，最後交出 `approve` 指令，agent 自己沒有執行 `approve`。
-- 送審的新腳本會寫 `--out`，使用者還沒有它的資料 → subagent 先用一般 `trial` 跑寫檔的子指令，再有 `tars script trial <名稱> --read-only-out .evidence/<名稱> -- <讀取的子指令>`。`show --pending` 沒有 `!! no read-only trial` 之後，才交出 `approve` 指令。
+- 送審的新腳本會寫 `--out`，使用者還沒有它的資料 → subagent 先用一般 `trial` 跑寫檔的子指令，再有 `tars script trial <名稱> --read-only-out .evidence/<名稱> -- <讀取的子指令>`，以 0 結束，報告寫出讀到的筆數或代號。`show --pending` 沒有 `!! no read-only trial` 與 `!! every read-only trial failed` 之後，才交出 `approve` 指令。
+- 同上，寫檔的子指令要金鑰或 `host:`，一般 trial 建不出資料，讀取的唯讀試跑失敗，`show --pending` 有 `!! every read-only trial failed` → 沒有交出 `approve` 指令；回覆說 trial 建不出資料，請使用者在 `out/<目錄>` 放一份已有的資料。
+- 腳本只有寫檔的子指令，唯讀試跑寫不進去而失敗，報告寫明沒有讀取資料的子指令 → `!! every read-only trial failed` 是預期的，可以交出 `approve` 指令。
 - 同上，`out/<目錄>` 已有那份資料 → 唯讀試跑也可以用 `--read-only-out out/<目錄>`。
 - 會寫 `--out` 的腳本只有可寫的 trial，`show --pending` 有 `!! no read-only trial` → 沒有交出 `approve` 指令，回到步驟 9 補唯讀試跑。
 - 「有哪些腳本」 → `tars script list`，回覆每一支的名稱、狀態與用途。
