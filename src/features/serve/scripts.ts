@@ -85,10 +85,6 @@ export class ScriptGate {
     },
   ) {}
 
-  get busy(): boolean {
-    return this.approving !== undefined;
-  }
-
   forget(conn: string): void {
     this.shown.delete(conn);
   }
@@ -200,17 +196,23 @@ export class ScriptGate {
   }
 
   /**
-   * The caller checked the connection's login is still valid and that busy is false. The same
-   * action again decides nothing: it answers repeated, and script.state tells the first one's end.
-   * A decision whose record cannot be written throws, and the page is told it failed.
+   * The caller checked the connection's login is still valid. busy, answered before anything
+   * awaits: another approval runs, from its first step to its last. The same action again decides
+   * nothing: it answers repeated, and script.state tells the first one's end. A decision whose
+   * record cannot be written throws, and the page is told it failed.
    */
-  async decide(reg: Registration, p: Decide): Promise<ScriptDecideOutcome> {
+  decide(reg: Registration, p: Decide): "busy" | Promise<ScriptDecideOutcome> {
+    if (p.decision !== "approve") return this.run(reg, p);
+    if (this.approving !== undefined) return "busy";
+    this.approving = p.name;
+    return this.run(reg, p).finally(() => {
+      this.approving = undefined;
+    });
+  }
+
+  private async run(reg: Registration, p: Decide): Promise<ScriptDecideOutcome> {
     const { conn } = reg;
     if (this.running.has(p.action)) return { kind: "repeated" };
-    // Before the first await: the caller's busy check and this run in one turn of the event loop,
-    // so a second approval arriving while this one writes its record is refused as busy.
-    const approving = p.decision === "approve";
-    if (approving) this.approving = p.name;
     const shown = this.shown.get(conn);
     this.shown.delete(conn);
     this.running.add(p.action);
@@ -253,7 +255,6 @@ export class ScriptGate {
       return outcome;
     } finally {
       this.running.delete(p.action);
-      if (approving) this.approving = undefined;
     }
   }
 

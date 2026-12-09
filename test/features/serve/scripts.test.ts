@@ -514,6 +514,32 @@ describe("入庫核可 from the page", () => {
     expect(readdirSync(join(s.scriptsDir, "decisions"))).toEqual([`${actionA}.json`]);
   });
 
+  test("the gate itself answers a second approval busy, whoever calls it (#393)", async () => {
+    const s = await setup();
+    const submission = await submitted(s.scriptsDir, V1);
+    const gate3 = await s.restarted();
+    const a = ready(await gate3.review(CONN_A, "probe"));
+    const b = ready(await gate3.review(CONN_B, "probe"));
+    const approve = (conn: string, digest: string) =>
+      gate3.decide(
+        { conn, exp: Number.POSITIVE_INFINITY, hello: true },
+        {
+          decision: "approve",
+          name: "probe",
+          action: crypto.randomUUID(),
+          digest,
+          typed: "probe",
+        },
+      );
+    const first = approve(CONN_A, a.digest);
+    expect(approve(CONN_B, b.digest)).toBe("busy");
+    expect(await first).toMatchObject({ kind: "approved", version: submission.version });
+    const after = approve(CONN_B, b.digest);
+    expect(after).not.toBe("busy");
+    // Decided, not busy: the submission it showed went into the library with the first.
+    expect(await after).toMatchObject({ kind: "refused" });
+  });
+
   test("decision records are readable by the owner only, whatever the umask", async () => {
     for (const mask of [0, 0o022]) {
       const before = process.umask(mask);

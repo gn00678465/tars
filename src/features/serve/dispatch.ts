@@ -469,11 +469,10 @@ export class Dispatch {
           ),
         );
       case "script.decide": {
-        if (m.p.decision === "approve" && scripts.busy)
-          return this.reply(conn, "nack", "busy", m.id);
+        const deciding = scripts.decide(reg, m.p);
+        if (deciding === "busy") return this.reply(conn, "nack", "busy", m.id);
         const { name } = m.p;
-        void scripts
-          .decide(reg, m.p)
+        void deciding
           .catch((err: unknown) => {
             this.d.log.log("warning", { kind: m.kind, ...errorName(err) });
             return { kind: "refused" as const, message: LOCAL_FAILURE };
