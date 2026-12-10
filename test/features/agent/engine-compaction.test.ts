@@ -345,6 +345,27 @@ describe("automatic compaction: Pi's, before each request", () => {
     expect(pairingProblems(last.body.messages)).toEqual([]);
   });
 
+  // Requests in order: summary, model (overflow), model (overflow), summary, model. A limit that
+  // stops any of the last three is what ended the turn, not the overflow before it.
+  test.each([
+    [2, "request_limit"],
+    [3, "request_limit"],
+    [4, "request_limit"],
+    [5, "completed"],
+  ])(
+    "max_requests_per_turn = %d after a threshold compaction and an overflow: %s",
+    async (max, end) => {
+      const h = await setup({ max_requests_per_turn: max });
+      const convId = await seed(h, 3);
+      h.fake.reply(measured(LINE));
+      ended(await run(h, "trigger", convId));
+      h.fake.reply(summaryReply(), OVERFLOW, OVERFLOW, summaryReply("second"), text("success"));
+      const out = ended(await run(h, "next", convId));
+      if (end === "completed") expect(out.state).toBe("completed");
+      else expect(out).toMatchObject({ state: "failed", reason: end });
+    },
+  );
+
   test("an overflow that two compactions cannot fix ends the turn as context_overflow, the provider's words kept", async () => {
     const h = await setup();
     const convId = await seed(h, 3);

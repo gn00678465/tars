@@ -764,9 +764,14 @@ export function createEngine(deps: CoreDeps, opts: EngineOptions = {}) {
     const failure = lastFailure.get(turnId);
     lastFailure.delete(turnId);
     const own = detail?.startsWith("Compaction failed") === true ? failure : undefined;
-    const reason = contextOverflowed(detail)
-      ? "context_overflow"
-      : (tarsReason(detail) ?? own?.reason);
+    // The request limit stops every later request of the turn, the summary Pi sends for an
+    // overflow included; Pi then ends on that overflow, but the limit is what ended the turn.
+    const limited = failure?.reason === "request_limit";
+    const reason = limited
+      ? "request_limit"
+      : contextOverflowed(detail)
+        ? "context_overflow"
+        : (tarsReason(detail) ?? own?.reason);
     if (settled.reason === "aborted" || (reason as string | undefined) === "aborted")
       return finish(convId, turnId, s, frontend, "aborted", undefined);
     return finish(
@@ -776,7 +781,11 @@ export function createEngine(deps: CoreDeps, opts: EngineOptions = {}) {
       frontend,
       "failed",
       reason ?? "provider_error",
-      tarsReason(detail) !== undefined ? tarsDetail(detail) : own?.detail,
+      limited
+        ? failure.detail
+        : tarsReason(detail) !== undefined
+          ? tarsDetail(detail)
+          : own?.detail,
     );
   }
 
