@@ -463,6 +463,11 @@ describe("batch 4: every new field optional, each bounded", () => {
     expect(server("conv.context", { ...context, contextLimit: 0 })).toBe("bad_message");
   });
 
+  test("conv.context of protocol 1, with stopRatio: another version, not a bad message", () => {
+    const v1 = { ...msg("conv.context", { ...context, stopRatio: 0.85 }, { conv: ID }), v: 1 };
+    expect(reason(parseServer(JSON.stringify(v1)))).toBe("version");
+  });
+
   test("conv.compact: needs conv; the focus is optional, not empty, at most COMPACT_FOCUS_CHARS", () => {
     const compact = (p: object, extra: object = { conv: ID }) =>
       reason(parseClient(JSON.stringify(msg("conv.compact", p, extra))));
