@@ -39,7 +39,12 @@ export default defineConfig({
   build: { assetsInlineLimit },
   // vendor/ is upstream's text as is, so it compares byte for byte with the version it names.
   fmt: { ignorePatterns: [...generated, "src/vendor/**"] },
-  lint: { ignorePatterns: generated, options: { typeAware: true, typeCheck: true } },
+  lint: {
+    ignorePatterns: generated,
+    options: { typeAware: true, typeCheck: true },
+    jsPlugins: ["./tools/lint/sprite-owner.ts"],
+    rules: { "tars/sprite-owner": "error" },
+  },
   // .visual/ holds the base tree that tools/visual extracts, tests and all.
   test: {
     exclude: ["**/node_modules/**", ".visual/**"],

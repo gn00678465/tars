@@ -6,6 +6,7 @@ import { App } from "./App.tsx";
 import { button, buttons, render } from "./render.ts";
 import { hhmm } from "./components/time.ts";
 import { BOUND_NOTE } from "./components/RunSetupMenus.tsx";
+import { tarsMarkSelector } from "./components/TarsMark.tsx";
 import {
   drag,
   frame,
@@ -77,7 +78,7 @@ test("the sidebar header says TARS, not the old bars", async () => {
   const { root, unmount } = await render(<App socket={h.socket} now={h.now} />);
   await act(async () => h.last().ready());
   expect(root.querySelector(".side-bar .head .brand")?.textContent).toBe("TARS");
-  expect(root.querySelector(".side-bar .head .brand .tars-mark")).not.toBeNull();
+  expect(root.querySelector(`.side-bar .head .brand ${tarsMarkSelector("still")}`)).not.toBeNull();
   expect(root.querySelector(".tars-monolith")).toBeNull();
   unmount();
 });

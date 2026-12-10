@@ -38,6 +38,7 @@ import {
   waitingText,
 } from "./records.ts";
 import { effortName } from "./RunSetup.tsx";
+import { TarsMark } from "./TarsMark.tsx";
 import { clock, duration, hhmm } from "./time.ts";
 import { LEGACY_DRAWN, Screen } from "./view/Screen.tsx";
 import { type FormHooks, UI_SHOW, UiForm } from "./UiForm.tsx";
@@ -168,11 +169,7 @@ function ToolStep({ call, result }: { call: ToolCall; result: ToolResult | undef
         {...(open ? { "aria-controls": body } : {})}
         onClick={() => setOpen(!open)}
       >
-        {result === undefined ? (
-          <span className="tars-sprite wheel sm" aria-hidden="true" />
-        ) : (
-          <Icon name={toolIcon(call.name)} />
-        )}
+        {result === undefined ? <TarsMark pose="rolling" /> : <Icon name={toolIcon(call.name)} />}
         <span className="what">
           <span className="tool-step-name">{name}</span>{" "}
           <span className="tool-step-target">{toolTarget(call)}</span>
@@ -545,10 +542,7 @@ function TurnRow({
   const inner = (
     <>
       {/* TARS stands by a turn, and rolls while it runs. */}
-      <span
-        className={status === "started" ? "tars-sprite wheel sm" : "tars-mark"}
-        aria-hidden="true"
-      />
+      <TarsMark pose={status === "started" ? "rolling" : "still"} />
       <span className="turn-text">
         {TURN_TEXT[status]}
         {took === undefined ? null : (
@@ -923,7 +917,7 @@ function CompactingLine() {
   return (
     <MessageScrollerItem className="turn-status" role="status">
       <div className="proc">
-        <span className="tars-sprite wheel sm" aria-hidden="true" />
+        <TarsMark pose="rolling" />
         <span className="what">壓縮中…</span>
       </div>
     </MessageScrollerItem>
@@ -1031,7 +1025,7 @@ export function Thread(props: ThreadProps) {
   if (conv === undefined && items.length === 0)
     return (
       <MessageScrollerItem className="empty-state">
-        <span className="tars-sprite idle" aria-hidden="true" />
+        <TarsMark pose="standing" />
         {props.welcome === true ? (
           <>
             <h2>已連線至本機 TARS</h2>

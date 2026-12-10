@@ -3,6 +3,7 @@ import { type ReactNode, useId, useState } from "react";
 import { Sheet, SheetContent } from "@/components/ui/sheet";
 import { Icon } from "./Icon.tsx";
 import { monthSpendText, REACH_TEXT, type Reach, reachDot } from "./StatusBar.tsx";
+import { TarsMark } from "./TarsMark.tsx";
 import "./shell.css";
 
 const titleOf = (c: WireConv) => (c.title === "" ? "（沒有標題）" : c.title);
@@ -117,7 +118,7 @@ export function Sidebar(props: {
     <>
       <div className="head">
         <span className="brand">
-          <span className="tars-mark" aria-hidden="true" />
+          <TarsMark pose="still" />
           TARS
         </span>
         <button
