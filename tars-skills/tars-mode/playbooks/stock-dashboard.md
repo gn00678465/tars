@@ -16,19 +16,21 @@
 1. 載入 `beancount-ledger` skill，照 `holdings.md` 的步驟 1 查持股。每個商品記下帳戶、股數與成本。
 2. 用同一個查詢方式查關注的股票：`SELECT DISTINCT currency FROM #prices`。帳本有價格紀錄、但步驟 1 沒有持股的股票代號算關注。這句查詢失敗時跳過，只用持股，在回覆說明。
 3. 兩步都沒有股票時，回覆說查了帳本的持股與價格紀錄，問使用者要納入哪些股票代號，到此結束，不呼叫 `ui_show`。使用者在訊息裡直接給了代號時，跳過步驟 1 到 3，那些代號都算關注。
-4. 照 `holdings.md` 的判斷標準把商品名轉成代號。執行 `tars script search 股價 收盤價 --json`，挑一支 `approved`、能讀收盤價的腳本，照 `script-mode.md` 的步驟 2 讀用法，取每檔最近 1 年的每日收盤價。能一次查多檔時一次查齊。腳本有 52 週高低、財報或除息日程時一併取。記下這次 `tars script run` 的工具呼叫 id。
-5. 找新聞：有合適的 MCP 搜尋工具時用 `mcp_call` 搜每檔的最新新聞；沒有時用 `tars script search 讀網頁 新聞 --json` 找讀網頁或搜尋的腳本。每檔最多取 1 到 3 則，只留結果裡有標題、網址、來源與日期的。記下每次呼叫的 id。
-6. 讀 `reference/ui-catalog.md`，照「要引用的資料」組畫面，呼叫 `ui_show`。工具回錯時，依錯誤訊息改好再呼叫一次。
-7. 照「輸出格式」回覆。
+4. 照 `holdings.md` 的判斷標準把商品名轉成代號。執行 `tars script search 股價 收盤價 --json`，挑一支 `approved`、能讀收盤價的腳本，照 `script-mode.md` 的步驟 2 讀用法，取每檔最近 1 年的每日收盤價。能一次查多檔時一次查齊。記下這次 `tars script run` 的工具呼叫 id。
+5. 有能查 52 週高低、財報或除息日程的腳本時一併執行，記下 id。
+6. 找新聞：有合適的 MCP 搜尋工具時用 `mcp_call` 搜每檔的最新新聞；沒有時用 `tars script search 讀網頁 新聞 --json` 找讀網頁或搜尋的腳本。每檔最多取 1 到 3 則，只留結果裡有標題、網址、來源與日期的。記下每次呼叫的 id。
+7. 讀 `reference/ui-catalog.md`，照「要引用的資料」組畫面，呼叫 `ui_show`。工具回錯時，依錯誤訊息改好再呼叫一次。
+8. 照「輸出格式」回覆。
 
 ## 要引用的資料
 
-- 每檔一項：在 `dataModel` 寫一個物件陣列，每項用 `{"@result": "<步驟 4 的 id>", "path": "/stocks", "where": {"id": "<代號>"}}` 接到價格結果裡那一檔，代號照結果寫。價格結果是 finmind-market `query --dataset price` 的格式：頂層 `stocks` 陣列，每項有 `id`、`name`、`dates`（由舊到新）、`closes`（和 `dates` 一一對應）、`last_date`、`currency`。
-- 每項再用 `each` 加上算好的欄位：最新收盤（`last` of `closes`）、單日漲跌（`changePercent` of `closes`，`back: 1`）、近 1 月漲跌（`changePercent` of `closes`，`days: 30`，`dates` 指向同一檔的 `dates`）、最後資料日（`last` of `dates`）、交易日數（`count` of `closes`）。畫面上的資料截至哪天，用各檔最後資料日的 `max` 與 `min`。
-- 標籤寫文字：市場（台股、美股）、類別（個股、ETF）、持有或關注。篩選用的欄位（例如 `market: "TW"`、`kind: "stock"`）也寫文字。
-- 新聞引用步驟 5 的結果，路徑指到那一檔的結果清單；欄位名稱和結果不同時，在 `Links` 用 `titleField`、`urlField`、`sourceField`、`dateField` 指定。
-- 財報、除息等日程只放工具結果寫明日期的，引用那份結果。已過的也照放，網頁依當天日期判斷。
-- 帳本的股數與成本不是取資料工具的結果，不能引用；畫面不放持股數字，持有與否寫成標籤，股數與成本寫在聊天文字。
+- 每檔一項：在 `dataModel` 寫一個物件陣列，每項用 `{"@result": "<步驟 4 的 id>", "path": "/stocks", "where": {"id": "<代號>"}}` 接到價格結果裡那一檔，代號照結果寫。價格結果是 finmind-market `query --dataset price` 的格式：頂層 `stocks` 陣列，每項有 `id`、`name`、`market`（`tw`、`us`）、`currency`、`last_date`、`dates`（由舊到新）、`closes`（和 `dates` 一一對應），有除權息時有 `events`（`date`、`kind`、`dividend`）；查不到的代號在頂層 `missing`。
+- 步驟 5、6 的結果也用 `where` 依代號接到同一項（例如 `"q": {...}`、`"n": {...}`）；結果是一檔一份時直接引用那一份。元件用 `p/closes`、`q/news` 這種路徑讀。
+- 每項再用 `each` 加上算好的欄位：最新收盤（`last` of `p/closes`）、單日漲跌（`changePercent` of `p/closes`，`back: 1`，`dates` 指向 `p/dates`，`maxGapDays: 14`）、近 1 月漲跌（`changePercent` of `p/closes`，`days: 30`，`dates` 指向 `p/dates`）、交易日數（`count` of `p/closes`）。畫面上的資料截至哪天，用各檔 `p/last_date` 的 `max` 與 `min`。
+- 市場篩選用結果的 `p/market`。標籤寫文字：市場（台股、美股）、類別（個股、ETF）、持有或關注。類別篩選的欄位（例如 `kind: "stock"`）也寫文字。
+- 新聞引用步驟 6 的結果，路徑指到那一檔的結果清單；欄位名稱和結果不同時，在 `Links` 用 `titleField`、`urlField`、`sourceField`、`dateField` 指定。
+- 財報、除息等日程只放工具結果寫明日期的，引用那份結果（價格結果的 `events` 或步驟 5 的結果）。已過的也照放，網頁依當天日期判斷。
+- 帳本的股數與成本不是取資料工具的結果，不能引用；畫面不放持股數字。持有與否寫成標籤，持股的帳戶名稱可以寫成文字，股數與成本寫在聊天文字。
 
 ## 判斷標準
 
@@ -51,5 +53,6 @@
 - 帳本有 3 檔持股、2 檔只有價格紀錄 → 畫面有 5 檔，3 檔標「持有」、2 檔標「關注」；回覆逐檔列出依據。
 - 帳本查不到任何股票 → 沒有呼叫 `ui_show`；回覆說查了持股與價格紀錄，並問要納入哪些代號。
 - 某檔的新聞網址不在搜尋結果裡 → 工具回錯，改用結果裡的網址或拿掉那則後再呼叫。
-- 20 檔用一次 `tars script run` 查齊收盤價 → `ui_show` 的 `dataModel` 沒有任何數字，每檔用 `@result` 引用那次呼叫；網頁的每張卡片都有完整的收盤價。
+- 20 檔用一次 `tars script run` 查齊收盤價 → `ui_show` 的 `dataModel` 沒有任何數字，每檔用 `@result` 加 `where` 引用那次呼叫；網頁的每張卡片都有完整的收盤價。
+- 某檔最後兩筆收盤相隔超過 14 天 → 那張卡片的單日漲跌顯示資料不足，不算進單日的漲跌排名。
 - 在終端的 tars chat → `ui_show` 回文字摘要，回覆裡有那份摘要與同樣的三段說明。

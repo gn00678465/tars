@@ -17,18 +17,21 @@ import { addScript, ended, piHarness, toolResults, type PiHarness } from "./pi-f
 
 const DEFAULT_MAX_OUTPUT_TOKENS = 16_000;
 const BIG = { stocks: 50, points: 260, news: 2 };
-const priceText = JSON.stringify(stockResult(BIG));
+const DATA = stockResult(BIG);
+/** One run that prints both results the screen names, so one call id serves both. */
+const priceText = JSON.stringify({ ...DATA.price, ...DATA.quotes });
+const stockScreenOf = (id: string) => stockScreen({ price: id, quotes: id }, DATA.picks);
 const ran = (stdout: string): SandboxResult =>
   ({ exit: 0, stdout, stderr: "", truncated: false }) as SandboxResult;
 
-type Drawn = { dataModel: { stocks: { code: string; closes: number[] }[] } };
-const closesOf = (d: Drawn) => d.dataModel.stocks.map((s) => [s.code, s.closes]);
-const want = (o: typeof BIG) => stockResult(o).stocks.map((s) => [s.code, s.closes]);
+type Drawn = { dataModel: { stocks: { p: { id: string; closes: number[] } }[] } };
+const closesOf = (d: Drawn) => d.dataModel.stocks.map((s) => [s.p.id, s.p.closes]);
+const want = (o: typeof BIG) => stockResult(o).price.stocks.map((s) => [s.id, s.closes]);
 
 /** The stock screen with the result's stocks written into the data model: what copying costs. */
 function copied(o: typeof BIG) {
-  const screen = stockScreen("x");
-  return { ...screen, dataModel: { ...screen.dataModel, stocks: stockResult(o).stocks } };
+  const screen = stockScreenOf("x");
+  return { ...screen, dataModel: { ...screen.dataModel, stocks: stockResult(o).price.stocks } };
 }
 
 let seq = 0;
@@ -59,7 +62,7 @@ describe("ui_show: data read from a tool result", () => {
   const whole = { "9:p1": toolText(ran(priceText), false).text };
 
   test("fifty stocks with a year each: every close comes from the run's whole stdout", () => {
-    const out = uiView(stockScreen("p1"), "remote", conversation(whole));
+    const out = uiView(stockScreenOf("p1"), "remote", conversation(whole));
     expect(out.status).toBe("done");
     expect(out.drawn === undefined ? [] : closesOf(out.drawn as unknown as Drawn)).toEqual(
       want(BIG),
@@ -67,12 +70,14 @@ describe("ui_show: data read from a tool result", () => {
     expect(readDrawnView(out.drawn).ok).toBe(true);
   });
 
-  test("the call stays far under max_output_tokens; copying the closes would not", () => {
-    const refs = stockScreen("toolu_01ABCDEFGHIJKLMNOPQRSTUV");
+  // Each stock's row joins the results by its id and carries the ledger's words: about 180
+  // tokens a stock, against some 2,900 for its closes copied.
+  test("the call stays under max_output_tokens; copying the closes would not", () => {
+    const refs = stockScreenOf("toolu_01ABCDEFGHIJKLMNOPQRSTUV");
     const block = (input: unknown) => [{ type: "tool_use" as const, id: "x", name: "d", input }];
     const tokens = outputTokens(block(refs));
     expect(tokens).toBe(estimateTokens(utf8Bytes(JSON.stringify(refs))));
-    expect(tokens).toBeLessThan(DEFAULT_MAX_OUTPUT_TOKENS / 4);
+    expect(tokens).toBeLessThan(DEFAULT_MAX_OUTPUT_TOKENS * 0.6);
     expect(outputTokens(block(copied(BIG)))).toBeGreaterThan(DEFAULT_MAX_OUTPUT_TOKENS * 8);
     console.log(
       `ui_show stock screen 50x260x2: ${tokens} tokens with @result, ${outputTokens(block(copied(BIG)))} with the data copied`,
@@ -81,8 +86,11 @@ describe("ui_show: data read from a tool result", () => {
 
   test("an MCP result is read too", () => {
     const items = [call("mcp_call", "m1"), result("m1", "（截斷）")];
-    const viaMcp = viewSources(items, () => JSON.stringify(stockResult({ ...BIG, stocks: 1 })));
-    expect(uiView(stockScreen("m1"), "remote", viaMcp).status).toBe("done");
+    const one = stockResult({ ...BIG, stocks: 1 });
+    const viaMcp = viewSources(items, () => JSON.stringify({ ...one.price, ...one.quotes }));
+    expect(
+      uiView(stockScreen({ price: "m1", quotes: "m1" }, one.picks), "remote", viaMcp).status,
+    ).toBe("done");
   });
 
   const refused = (sources: ReturnType<typeof conversation>, input: unknown) => {
@@ -115,8 +123,8 @@ describe("ui_show: data read from a tool result", () => {
     expect(refused(sources, at("old"))).toContain(
       `old 的完整結果沒有存下（超過 ${WHOLE_RESULT_BYTES} 位元組，或是更新 tars 以前的結果）。太大就改用腳本查詢縮小範圍`,
     );
-    expect(refused(sources, at("p1", { code: "9999" }))).toContain(
-      "/stocks 裡沒有 code=9999（有 2300、2301、",
+    expect(refused(sources, at("p1", { id: "9999" }))).toContain(
+      "/stocks 裡沒有 id=9999（有 2300、2301、",
     );
     expect(refused(sources, one({ "@result": "p1", path: "/nothing" }))).toContain(
       "p1 的結果裡沒有 /nothing",
@@ -131,13 +139,16 @@ describe("ui_show: data read from a tool result", () => {
   });
 
   test("the terminal does not fail: the same data comes back as a text summary", () => {
-    const out = uiView(stockScreen("p1"), "tty", conversation(whole));
+    const out = uiView(stockScreenOf("p1"), "tty", conversation(whole));
     expect(out.status).toBe("done");
     expect(out.text).toStartWith("終端不能畫畫面，下面是同樣資料的文字摘要。");
     const lines = out.text.split("\n");
     expect(lines).toContain("## 我的股票儀表板");
     expect(lines).toContain("stocks（50 項）");
-    expect(lines.filter((l) => /^\| 2\d{3} \| /.test(l)).length).toBe(38);
+    expect(lines).toContain("| p/name | p/id | tags | last | prefix | 單日 | 近 1 月 |");
+    const tw = lines.filter((l) => /^\| [^|]+ \| 2\d{3} \| 台股、/.test(l));
+    expect(tw.length).toBe(38);
+    expect(tw[0]).toStartWith("| 台積電 | 2300 | 台股、個股、持有 | 90.35 | NT$ | −2.17% | ");
     expect(out.text).toContain("- asOf：2026-12-08");
   });
 });
@@ -162,7 +173,7 @@ describe("ui_show on the engine: a script's output, referenced, drawn whole", ()
       toolUse("tu-copy", "ui_show", d),
     );
     const first = ended(await h.turn("幫我做一份股票儀表板"));
-    h.fake.reply(toolUse("tu-dash", "ui_show", stockScreen("tu-price")), text("畫好了"));
+    h.fake.reply(toolUse("tu-dash", "ui_show", stockScreenOf("tu-price")), text("畫好了"));
     const { convId } = ended(await h.turn("用剛才查到的收盤價畫", { convId: first.convId }));
     const bodies = h.fake.messages().map((r) => r.body);
     expect(bodies.every((b) => b.max_tokens === DEFAULT_MAX_OUTPUT_TOKENS)).toBe(true);
@@ -186,7 +197,7 @@ describe("ui_show on the engine: a script's output, referenced, drawn whole", ()
     expect(closesOf(drawn)).toEqual(want(plain));
 
     // A fork keeps the run in its copied items: a dashboard there reads the same whole result.
-    h.fake.reply(toolUse("tu-fork", "ui_show", stockScreen("tu-price")), text("好"));
+    h.fake.reply(toolUse("tu-fork", "ui_show", stockScreenOf("tu-price")), text("好"));
     const child = ended(await h.turn("再畫一次", { fork: { convId } }));
     const forked = toolResults(h.db, child.convId).at(-1);
     expect(forked?.status).toBe("done");
@@ -203,7 +214,7 @@ describe("ui_show on the engine: a script's output, referenced, drawn whole", ()
     const plain = { ...BIG, news: 0 };
     h.fake.reply(
       toolUse("tu-file", "file_read", { path: file }),
-      toolUse("tu-dash", "ui_show", stockScreen("tu-file")),
+      toolUse("tu-dash", "ui_show", stockScreenOf("tu-file")),
       text("畫好了"),
     );
     const { convId } = ended(await h.turn("用 stocks.json 畫儀表板"));
@@ -230,8 +241,8 @@ describe("ui_show on the engine: a script's output, referenced, drawn whole", ()
     h.fake.reply(
       tarsCall("tu-run", ["script", "run", "finmind-market", "--", "query"]),
       toolUse("tu-file", "file_read", { path: file }),
-      toolUse("tu-d1", "ui_show", stockScreen("tu-run")),
-      toolUse("tu-d2", "ui_show", stockScreen("tu-file")),
+      toolUse("tu-d1", "ui_show", stockScreenOf("tu-run")),
+      toolUse("tu-d2", "ui_show", stockScreenOf("tu-file")),
       text("好"),
     );
     const { convId } = ended(await h.turn("畫儀表板"));
@@ -252,7 +263,7 @@ describe("ui_show on the engine: a script's output, referenced, drawn whole", ()
     h.runTars = async () => ran(priceText);
     h.fake.reply(
       tarsCall("tu-price", ["script", "run", "finmind-market", "--", "query"]),
-      toolUse("tu-dash", "ui_show", stockScreen("tu-price")),
+      toolUse("tu-dash", "ui_show", stockScreenOf("tu-price")),
       text("畫好了"),
     );
     const { convId } = ended(await h.turn("幫我做一份股票儀表板"));

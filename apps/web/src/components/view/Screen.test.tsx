@@ -61,7 +61,8 @@ const until = (f: () => void) => vi.waitFor(f, { timeout: 10_000 });
 
 test("the stock screen: filters, sort, palette and a card's detail all stay in the page", async () => {
   const data = stockResult({ stocks: 24, points: 60, news: 2 });
-  const root = await show("ui_show", stockScreen("p"), filled(stockScreen("p"), data));
+  const screen = stockScreen({ price: "p", quotes: "q" }, data.picks);
+  const root = await show("ui_show", screen, filled(screen, { ...data.price, ...data.quotes }));
   await until(() => expect(root.querySelectorAll(".dash-card").length).toBe(24));
   expect(root.querySelector(".dash-by")?.textContent).toBe("儀表板（由 TARS 產生）");
   expect(root.querySelector(".dash-asof")?.textContent).toBe("資料截至 2026-12-08");
@@ -69,7 +70,7 @@ test("the stock screen: filters, sort, palette and a card's detail all stay in t
   expect(cards()[0]).toBe("2300");
 
   const us = [...root.querySelectorAll<HTMLInputElement>('input[type="radio"]')].find(
-    (i) => i.value === "US",
+    (i) => i.value === "us",
   );
   expect(us?.parentElement?.textContent).toBe("美股（6）");
   await act(async () => us?.click());
@@ -79,7 +80,7 @@ test("the stock screen: filters, sort, palette and a card's detail all stay in t
   const sort = root.querySelector<HTMLSelectElement>(".dash-sort select");
   if (sort === null) throw new Error("no sort");
   await act(async () => {
-    sort.value = "code:asc";
+    sort.value = "p/id:asc";
     sort.dispatchEvent(new Event("change", { bubbles: true }));
   });
   await until(() => expect(cards()).toEqual(["US11", "US15", "US19", "US23", "US3", "US7"]));
@@ -114,8 +115,8 @@ test("the stock screen: filters, sort, palette and a card's detail all stay in t
   await press(heads[0] as Element);
   await press(heads[2] as Element);
   await until(() => expect(facts().length).toBe(4));
-  expect(facts()[1]).toBe("1,000 股，平均成本 NT$ 95.5（帳本 Assets:Broker:TW）");
-  expect(facts()[3]).toBe("1,002 股，平均成本 NT$ 97.5");
+  expect(facts()[1]).toBe("帳本 Assets:Broker:TW");
+  expect(facts()[3]).toBe("帳本持有");
   const link = root.querySelector<HTMLAnchorElement>(".dash-news a");
   expect(link?.rel).toBe("noopener noreferrer");
   expect(link?.target).toBe("_blank");

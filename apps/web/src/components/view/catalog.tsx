@@ -15,6 +15,7 @@ import {
   fieldOf,
   formatValue,
   trendOf,
+  UI_FORMATS,
   type UiFormat,
 } from "@tars/protocol/ui-values";
 import {
@@ -187,6 +188,7 @@ const COMPONENTS = {
       labels: D("DynamicValue"),
       items: D("DynamicValue"),
       labelField: STR,
+      labelFormat: STR,
       series: arr(obj({ name: STR, values: D("DynamicValue"), field: STR }, ["name"])),
       unit: STR,
       framed: { type: "boolean" },
@@ -290,8 +292,7 @@ function apiOf(name: keyof typeof COMPONENTS): ComponentApi {
 const listOf = (v: unknown): readonly unknown[] => (Array.isArray(v) ? v : []);
 const str = (v: unknown, fallback = "") => (typeof v === "string" ? v : fallback);
 const num = (v: unknown, fallback: number) => (typeof v === "number" ? v : fallback);
-const fmt = (v: unknown): UiFormat =>
-  (["text", "number", "raw", "signed", "percent", "date"] as const).find((f) => f === v) ?? "text";
+const fmt = (v: unknown): UiFormat => UI_FORMATS.find((f) => f === v) ?? "text";
 
 /** The children a template made: each with its item's path, by its index in the list. */
 function templated(children: unknown): Map<number, { id: string; basePath?: string }> {
@@ -856,7 +857,9 @@ const Chart = createComponentImplementation(apiOf("Chart"), ({ props }) => {
     : undefined;
   const labels = (
     items === undefined ? listOf(props.labels) : items.map((x) => fieldOf(x, str(props.labelField)))
-  ).map((l) => String(l));
+  ).map((l) =>
+    props.labelFormat === undefined ? String(l) : formatValue(l, fmt(props.labelFormat)),
+  );
   const series = (listOf(props.series) as { name: string; values?: unknown; field?: string }[]).map(
     (s) => {
       const values =

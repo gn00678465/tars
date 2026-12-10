@@ -10,6 +10,7 @@ import type { ServerWebSocket } from "bun";
 import { exportJWK, generateKeyPair, SignJWT, type JWK } from "jose";
 import { MESSAGE_BYTES, PROTOCOL_VERSION } from "@tars/protocol";
 import {
+  INVESTOR_GROUPS,
   institutionalResult,
   institutionalScreen,
   stockResult,
@@ -87,23 +88,41 @@ ${Array.from({ length: 7_000 }, (_, i) => `    "第 ${i} 行：審查資料 \\"�
 ]
 print("${name.toUpperCase()}", len(LINES))
 `;
-/** The holdings script's output: 24 stocks with a year of closes, news and events each. */
+/** 24 stocks with a year of closes; the quote run adds a range, a calendar and news to each. */
 const STOCKS = { stocks: 24, points: 260, news: 3 };
-const HOLDINGS = `# /// script
+const MARKET_DATA = stockResult(STOCKS);
+/**
+ * A stand-in for finmind-market and a quote script, printing what they print: `query --dataset
+ * price` and `query --dataset institutional` as finmind-market does, `quotes` a quote script's.
+ */
+const MARKET = `# /// script
 # requires-python = ">=3.12"
 # dependencies = []
 #
 # [tool.tars]
-# name = "holdings"
-# summary = "e2e: holdings with closes, tags, news and events"
+# name = "market"
+# summary = "e2e: finmind-market price and institutional output, and quotes with news"
 # effects = "read-only"
-# args = ""
-# outputs = "one line of JSON: stocks with code, name, dates, closes, news, events"
-# exit = { 0 = "ok" }
+# args = "query --dataset price | query --dataset institutional | quotes"
+# outputs = "one line of JSON, in finmind-market's formats for query"
+# exit = { 0 = "ok", 2 = "usage" }
 # ///
-import json
-DATA = json.loads(${JSON.stringify(JSON.stringify(stockResult(STOCKS)))})
-print(json.dumps(DATA, ensure_ascii=False))
+import json, sys
+DATA = json.loads(${JSON.stringify(
+  JSON.stringify({
+    price: MARKET_DATA.price,
+    institutional: institutionalResult(),
+    quotes: MARKET_DATA.quotes,
+  }),
+)})
+args = sys.argv[1:]
+if args[:2] == ["query", "--dataset"] and len(args) == 3 and args[2] in ("price", "institutional"):
+    print(json.dumps(DATA[args[2]], ensure_ascii=False))
+elif args == ["quotes"]:
+    print(json.dumps(DATA["quotes"], ensure_ascii=False))
+else:
+    print("usage: query --dataset price|institutional, or quotes", file=sys.stderr)
+    sys.exit(2)
 `;
 const utf8 = (s: string) => new TextEncoder().encode(s).length;
 
@@ -937,19 +956,22 @@ async function inner(): Promise<number> {
       `connection ${cutConn} cut at its second part, then ${afterCut}; parts ${cutSent.parts}; shown ${cutShown.length} chars; ${brief(cutApproved.r)}`,
     );
 
-    // --- Two screens composed from the catalog, every number named from a tool result. The stock
-    // board reads a script run the model sees cut at tool_result_bytes; the other a file.
-    const HELD = await submitBig("holdings", HOLDINGS);
-    await openScript("holdings");
+    // --- Two screens composed from the catalog, every number named from a tool result in the
+    // format its script prints. The stock board joins finmind-market's price run, which the
+    // model sees cut at tool_result_bytes, and a quote run by id; the other pivots finmind-market's
+    // institutional rows.
+    const HELD = await submitBig("market", MARKET);
+    await openScript("market");
     await pre.waitFor({ timeout: 60_000 });
-    const holdingsApproved = await approveFromPage("holdings", HELD);
-    const terminalRun = await run("holdings-run", "tars script run holdings");
-    const printed = JSON.parse(terminalRun.stdout.trim()) as ReturnType<typeof stockResult>;
-    const screen = stockScreen("scr-p");
+    const holdingsApproved = await approveFromPage("market", HELD);
+    const terminalRun = await run("market-run", "tars script run market -- query --dataset price");
+    const printed = JSON.parse(terminalRun.stdout.trim()) as typeof MARKET_DATA.price;
+    const screen = stockScreen({ price: "scr-p", quotes: "scr-q" }, MARKET_DATA.picks);
     fake.keepMaxTokens = true;
     const asksBeforeScreen = fake.messages().length;
     fake.reply(
-      tarsCall("scr-p", ["script", "run", "holdings"]),
+      tarsCall("scr-p", ["script", "run", "market", "--", "query", "--dataset", "price"]),
+      tarsCall("scr-q", ["script", "run", "market", "--", "quotes"]),
       toolUse("scr-1", "ui_show", screen),
       text("畫好了"),
     );
@@ -958,8 +980,14 @@ async function inner(): Promise<number> {
     await chat.goto(relay.url);
     await chat.locator("#composer-input").fill("幫我做一份股票儀表板");
     await chat.locator('.composer button.send[type="submit"]').click();
-    // The model's run waits on its action approval in the dock, as any script run does.
-    await chat.locator(".dock .approval .btns .split .act").click({ timeout: 120_000 });
+    // Each of the model's runs waits on its action approval in the dock, as any script run does.
+    const allow = (what: string) =>
+      chat
+        .locator(".dock .approval", { hasText: what })
+        .locator(".btns .split .act")
+        .click({ timeout: 120_000 });
+    await allow("price");
+    await allow("quotes");
     const cards = chat.locator(".dash-card");
     await cards.nth(STOCKS.stocks - 1).waitFor({ timeout: 120_000 });
     await chat.locator(".dash-spark .dash-vega svg").first().waitFor({ timeout: 60_000 });
@@ -1010,17 +1038,20 @@ async function inner(): Promise<number> {
       .map((m) => String(m.p.text))
       .join("");
     const sentStocks =
-      (JSON.parse(whole === "" ? "{}" : whole) as { dataModel?: typeof printed }).dataModel
-        ?.stocks ?? [];
+      (
+        JSON.parse(whole === "" ? "{}" : whole) as {
+          dataModel?: { stocks?: { p: { id: string; closes: number[] } }[] };
+        }
+      ).dataModel?.stocks ?? [];
     const requests = fake.messages().slice(asksBeforeScreen);
     const sawCut = requests.some((r) =>
       JSON.stringify(r.body.messages ?? []).includes("（已截斷，完整輸出共"),
     );
     const callTokens = Math.ceil(utf8(JSON.stringify(screen)) / 2);
-    const wantUs = printed.stocks.filter((x) => x.market === "US").length;
+    const wantUs = printed.stocks.filter((x) => x.market === "us").length;
     check(
       "screen-stocks",
-      "a script prints 24 stocks × 260 closes; the model sees it cut and composes a ui_show screen naming the run; the page draws 24 cards with sparklines and news links, filters, sorts, expands and switches palette in the page, and draws all 24 again after a reload",
+      "finmind-market's price output for 24 stocks × 260 closes and a quote run's news; the model sees the price run cut and composes a ui_show screen joining both runs by id; the page draws 24 cards with sparklines and news links, filters, sorts, expands and switches palette in the page, and draws all 24 again after a reload",
       holdingsApproved.version === HELD &&
         terminalRun.exitCode === 0 &&
         sawCut &&
@@ -1038,8 +1069,8 @@ async function inner(): Promise<number> {
         !overflow &&
         asksBefore >= 1 &&
         inputAsks() > asksBefore &&
-        JSON.stringify(sentStocks.map((x) => [x.code, x.closes])) ===
-          JSON.stringify(printed.stocks.map((x) => [x.code, x.closes])) &&
+        JSON.stringify(sentStocks.map((x) => [x.p.id, x.p.closes])) ===
+          JSON.stringify(printed.stocks.map((x) => [x.id, x.closes])) &&
         toPages
           .filter((m) => m.kind === "text.part")
           .every((m) => utf8(JSON.stringify(m)) <= MESSAGE_BYTES),
@@ -1047,18 +1078,15 @@ async function inner(): Promise<number> {
     );
 
     const flows = institutionalResult();
-    writeFileSync(
-      join(host.fakeHome, ".local/share/tars/skills/flows.json"),
-      JSON.stringify(flows),
-    );
     const other = institutionalScreen("scr-f");
     fake.reply(
-      toolUse("scr-f", "file_read", { path: "flows.json" }),
+      tarsCall("scr-f", ["script", "run", "market", "--", "query", "--dataset", "institutional"]),
       toolUse("scr-2", "ui_show", other),
       text("畫好了"),
     );
     await chat.locator("#composer-input").fill("畫出近期三大法人的買賣超");
     await chat.locator('.composer button.send[type="submit"]').click();
+    await allow("institutional");
     const figure = chat.locator("section.ui-view figure.chart-card");
     await figure.waitFor({ timeout: 120_000 });
     const rows = await chat.locator("section.ui-view .ui-table tbody tr").count();
@@ -1071,16 +1099,20 @@ async function inner(): Promise<number> {
     const rowsAfter = await chat.locator("section.ui-view .ui-table tbody tr").count();
     await chat.locator("section.ui-view").scrollIntoViewIfNeeded();
     await chat.screenshot({ path: join(shots, "s2-2-institutional-reloaded.png") });
-    const sum = flows.days.reduce((t, d) => t + (d.foreign ?? 0), 0);
+    const days = new Set(flows.rows.map((r) => r[0])).size;
+    const sum = flows.rows.reduce(
+      (t, r) => t + (INVESTOR_GROUPS.foreign.includes(String(r[1])) ? Number(r[5]) : 0),
+      0,
+    );
     check(
       "screen-institutional",
-      "a screen that is no stock board: three sums, a bar chart and a table read from file_read's whole result, again after a reload",
-      rows === flows.days.length &&
-        rowsAfter === flows.days.length &&
+      "a screen that is no stock board: finmind-market's institutional rows, one per day and investor kind, pivoted into days; three sums, a bar chart and a table, again after a reload",
+      rows === days &&
+        rowsAfter === days &&
         bars > 0 &&
         metrics.length === 3 &&
         (metrics[0] ?? "").includes(sum.toLocaleString("zh-TW")),
-      `ui_show input ${utf8(JSON.stringify(other))} bytes; table rows ${rows}, after reload ${rowsAfter}; bars ${bars}; metrics ${JSON.stringify(metrics)}; foreign sum ${sum}`,
+      `result rows ${flows.rows.length} for ${days} days; ui_show input ${utf8(JSON.stringify(other))} bytes; table rows ${rows}, after reload ${rowsAfter}; bars ${bars}; metrics ${JSON.stringify(metrics)}; foreign sum ${sum}`,
     );
 
     await chat.locator("button.conv", { hasText: "舊版圖表與儀表板" }).click();

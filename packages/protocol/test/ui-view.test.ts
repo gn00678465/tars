@@ -10,6 +10,7 @@ import {
   UI_VIEW_COMPONENTS,
   UI_VIEW_DEPTH,
   UI_VIEW_INPUT_BYTES,
+  linksProblem,
   urlsIn,
 } from "../src/ui-view.ts";
 
@@ -78,6 +79,42 @@ describe("readViewInput: links only to https URLs a data tool's result held", ()
     expect(problem(text("https://u:p@news.example.com/a"))).toContain("不能帶帳號密碼");
     expect(problem(text(SEEN))).toBe("");
     expect(problem(text("m1:desc"))).toBe("");
+  });
+
+  // The page opens what canonicalUrl makes of a string; these all become https://evil.example/x.
+  test("a URL written so the browser rewrites it is checked as the browser reads it", () => {
+    for (const url of [
+      "https://evil.example/x",
+      "https:evil.example/x",
+      "ht\ttps://evil.example/x",
+      "\u0001https://evil.example/x",
+      "https:\\\\evil.example\\x",
+    ]) {
+      expect(canonicalUrl(url)).toBe("https://evil.example/x");
+      expect(problem(text(url))).toContain("這個網址沒有完整出現");
+      const links = {
+        components: [{ id: "root", component: "Links", items: { "@path": "/news" } }],
+        dataModel: { news: [{ title: "t", url }] },
+      };
+      expect(problem(links)).toContain("這個網址沒有完整出現");
+    }
+    expect(problem(text("ht\ttps://news.example.com/a?id=1"))).toBe("");
+  });
+
+  test("a URL a result gives is checked once filled in, as the page will open it", () => {
+    const view = {
+      components: [{ id: "root", component: "Links", items: { "@path": "/news" } }],
+      dataModel: { news: { "@result": "r", path: "/news" } },
+    };
+    const read = readViewInput(view, seen);
+    if (!read.ok) throw new Error(read.problem);
+    const filledWith = (url: string) => {
+      const r = resolveView(read.view, () => ({ ok: true, json: { news: [{ title: "t", url }] } }));
+      if (!r.ok) throw new Error(r.problem);
+      return linksProblem(r.view, seen) ?? "";
+    };
+    expect(filledWith(SEEN)).toBe("");
+    expect(filledWith("https:evil.example/x")).toContain("這個網址沒有完整出現");
   });
 
   test("a component's literal is checked too", () => {
@@ -218,6 +255,108 @@ describe("resolveView: references and calculations", () => {
     ]);
   });
 
+  // Two closes two months apart are no day's change: dashboard.ts refused past 14 days.
+  test("maxGapDays: a change from a value dated too long before the last has none", () => {
+    expect(calc("changePercent", [100, 110], { back: 1 })).toBe(10);
+    const gap = { back: 1, dates: ["2026-10-01", "2026-12-01"], maxGapDays: 14 };
+    expect(calc("changePercent", [100, 110], gap)).toBeNull();
+    expect(calc("change", [100, 110], gap)).toBeNull();
+    const near = { back: 1, dates: ["2026-11-20", "2026-12-01"], maxGapDays: 14 };
+    expect(calc("changePercent", [100, 110], near)).toBe(10);
+    expect(
+      resolved({
+        s: {
+          "@calc": "each",
+          of: { "@result": "r1", path: "/stocks" },
+          set: {
+            d1: {
+              calc: "changePercent",
+              of: "closes",
+              back: 1,
+              dates: "dates",
+              maxGapDays: 14,
+            },
+          },
+        },
+      }),
+    ).toMatchObject({
+      s: [
+        { code: "A", d1: 10 },
+        { code: "B", d1: -10 },
+      ],
+    });
+    const far = resolved({
+      s: {
+        "@calc": "changePercent",
+        of: { "@result": "r1", path: "/stocks/0/closes" },
+        back: 2,
+        dates: { "@result": "r1", path: "/stocks/0/dates" },
+        maxGapDays: 14,
+      },
+    });
+    expect(far).toEqual({ s: null });
+    expect(
+      problem({
+        components: [{ id: "root", component: "Divider" }],
+        dataModel: {
+          s: { "@calc": "change", of: { "@result": "r1", path: "/x" }, maxGapDays: 14 },
+        },
+      }),
+    ).toContain("用 maxGapDays 時要給 dates");
+  });
+
+  test("pivot: a result's rows by column names, one item per key, kinds added up in groups", () => {
+    const table = {
+      columns: ["date", "name", "label", "buy", "sell", "net"],
+      rows: [
+        ["2026-12-01", "Dealer_Hedging", "自營商（避險）", 5, 3, 2],
+        ["2026-12-01", "Dealer_self", "自營商（自行買賣）", 1, 4, -3],
+        ["2026-12-01", "Foreign_Investor", "外資", 9, 1, 8],
+        ["2026-12-02", "Foreign_Investor", "外資", 1, 2, -1],
+        ["2026-12-02", "Dealer_self", "自營商（自行買賣）", 7, 0, 7],
+      ],
+    };
+    const of = { "@result": "t", path: "/rows" };
+    const columns = { "@result": "t", path: "/columns" };
+    const run = (spec: Record<string, unknown>, json: unknown = table) => {
+      const read = readViewInput(
+        { components: [{ id: "root", component: "Divider" }], dataModel: { d: spec } },
+        seen,
+      );
+      if (!read.ok) return read.problem;
+      const r = resolveView(read.view, () => ({ ok: true, json }));
+      return r.ok ? r.view.dataModel.d : r.problem;
+    };
+    const base = { "@calc": "pivot", of, columns, key: "date", by: "name", value: "net" };
+    expect(
+      run({
+        ...base,
+        groups: { foreign: ["Foreign_Investor"], dealer: ["Dealer_self", "Dealer_Hedging"] },
+      }),
+    ).toEqual([
+      { date: "2026-12-01", dealer: -1, foreign: 8 },
+      { date: "2026-12-02", foreign: -1, dealer: 7 },
+    ]);
+    expect(run(base)).toEqual([
+      { date: "2026-12-01", Dealer_Hedging: 2, Dealer_self: -3, Foreign_Investor: 8 },
+      { date: "2026-12-02", Foreign_Investor: -1, Dealer_self: 7 },
+    ]);
+    const objects = table.rows.map((r) => ({ date: r[0], name: r[1], net: r[5] }));
+    expect(run({ ...base, of: { "@result": "t", path: "" }, columns: undefined }, objects)).toEqual(
+      run(base),
+    );
+    expect(run({ ...base, value: "nope" })).toContain("columns 裡沒有 nope");
+    expect(run({ ...base, columns: undefined })).toContain("列是陣列時要給 columns");
+    expect(run({ "@calc": "pivot", of, columns, key: "date" })).toContain(
+      "pivot 要有 key、by 與 value",
+    );
+    const evil = { columns: table.columns, rows: [["2026-12-01", "__proto__", "x", 1, 0, 1]] };
+    expect(run(base, evil)).toContain("__proto__ 不能當欄位名");
+    expect(
+      run({ ...base, columns: undefined, of: { "@result": "t", path: "" }, key: "__proto__" }, []),
+    ).toContain("key __proto__ 不能當欄位名");
+  });
+
   test("what cannot be read says why; a calculation using itself ends", () => {
     expect(resolved({ x: { "@result": "nope", path: "" } })).toContain("找不到 nope");
     expect(resolved({ x: { "@result": "r1", path: "/none" } })).toContain("r1 的結果裡沒有 /none");
@@ -234,5 +373,51 @@ describe("resolveView: references and calculations", () => {
     expect(formatValue(1.234, "percent")).toBe("+1.23%");
     expect(formatValue(-1.234, "percent")).toBe("−1.23%");
     expect(formatValue(1234567, "signed")).toStartWith("+");
+  });
+});
+
+// A 1 MiB result named again and again: every copy used to be built, then written out whole
+// before the size check, some 3.4 GB at 1,900 copies.
+describe("resolveView: what it fills in counts against UI_VIEW_BYTES as it goes", () => {
+  const big = { text: "x".repeat(UI_VIEW_BYTES - 64) };
+  const named = (n: number) => ({
+    components: [{ id: "root", component: "Divider" }],
+    dataModel: { all: Array.from({ length: n }, () => ({ "@result": "c1", path: "" })) },
+  });
+
+  test("the second copy of a 1 MiB result is refused, before any is written out", () => {
+    const read = readViewInput(named(1900), seen);
+    if (!read.ok) throw new Error(read.problem);
+    let reads = 0;
+    const before = process.memoryUsage().rss;
+    const r = resolveView(read.view, () => {
+      reads++;
+      return { ok: true, json: big };
+    });
+    expect(r.ok).toBe(false);
+    expect(r.ok ? "" : r.problem).toContain(`填入的資料超過 ${UI_VIEW_BYTES} 位元組`);
+    expect(r.ok ? "" : r.problem).toContain("/all/1：");
+    expect(reads).toBe(2);
+    expect(process.memoryUsage().rss - before).toBeLessThan(200 * 1024 * 1024);
+  });
+
+  test("one copy fits; pivot and each count too", () => {
+    const read = readViewInput(named(1), seen);
+    if (!read.ok) throw new Error(read.problem);
+    expect(resolveView(read.view, () => ({ ok: true, json: big })).ok).toBe(true);
+    const rows = Array.from({ length: 20_000 }, (_, i) => ({ d: `k${i}`, n: "a", v: i }));
+    const pivot = readViewInput(
+      {
+        components: [{ id: "root", component: "Divider" }],
+        dataModel: {
+          a: { "@result": "c1", path: "/rows" },
+          b: { "@calc": "pivot", of: { "@path": "/a" }, key: "d", by: "n", value: "v" },
+        },
+      },
+      seen,
+    );
+    if (!pivot.ok) throw new Error(pivot.problem);
+    const r = resolveView(pivot.view, () => ({ ok: true, json: { rows } }));
+    expect(r.ok ? "" : r.problem).toStartWith("/b：填入的資料超過");
   });
 });

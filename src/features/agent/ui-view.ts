@@ -1,5 +1,7 @@
 import { withinBytes } from "@tars/protocol";
 import {
+  atPointer,
+  linksProblem,
   readDrawnView,
   readViewInput,
   resolveView,
@@ -8,7 +10,7 @@ import {
   type UiView,
   urlsIn,
 } from "@tars/protocol/ui-view";
-import { formatValue } from "@tars/protocol/ui-values";
+import { fieldOf, formatValue } from "@tars/protocol/ui-values";
 import type { ToolOutcome } from "./tools.ts";
 import type { Item, ToolCallBody } from "./types.ts";
 
@@ -122,6 +124,8 @@ export function uiView(input: unknown, via: "tty" | "remote", sources: ViewSourc
   if (!read.ok) return refused(read.problem);
   const filled = resolveView(read.view, sources.result);
   if (!filled.ok) return refused(filled.problem);
+  const link = linksProblem(filled.view, { kind: "seen", urls: sources.urls });
+  if (link !== undefined) return refused(link);
   const drawn = readDrawnView(filled.view);
   if (!drawn.ok) return refused(`${drawn.problem}；減少引用的資料，例如少放幾項或縮短期間`);
   const items = read.view.components.length;
@@ -140,21 +144,84 @@ export function uiView(input: unknown, via: "tty" | "remote", sources: ViewSourc
   };
 }
 
-const cell = (v: unknown): string => {
+const cell = (v: unknown, format?: "percent"): string => {
   if (Array.isArray(v)) {
+    if (v.length <= 6 && v.every((x) => typeof x === "string")) return v.join("、");
     const last = v.at(-1);
     return `${v.length} 筆${last === undefined || typeof last === "object" ? "" : `，最後 ${formatValue(last)}`}`;
   }
   if (typeof v === "object" && v !== null) return "…";
-  return formatValue(v).replaceAll("|", "／").replaceAll("\n", " ");
+  return formatValue(v, format).replaceAll("|", "／").replaceAll("\n", " ");
 };
 
 const ROWS = 50;
 const COLS = 8;
 
+const table = (title: string, heads: string[], rows: string[][]) => [
+  "",
+  `${title}（${rows.length} 項${rows.length > ROWS ? `，列前 ${ROWS} 項` : ""}）`,
+  `| ${heads.join(" | ")} |`,
+  `|${heads.map(() => "---").join("|")}|`,
+  ...rows.slice(0, ROWS).map((r) => `| ${r.join(" | ")} |`),
+];
+
+const relative = (v: unknown): string | undefined => {
+  const p = (v as { "@path"?: unknown } | null)?.["@path"];
+  return typeof p === "string" && !p.startsWith("/") ? p : undefined;
+};
+
 /**
- * The terminal's view of a screen: its titles and texts, then each list of items in the data as
- * a table of their fields. No layout survives, the numbers do.
+ * A Collection's items as the page shows them: one row each, a column for every field its
+ * template names directly (a title, a code, a value) and for each labelled change.
+ */
+function collectionTable(view: UiView, c: UiView["components"][number]) {
+  const from = (c.items as { "@path"?: unknown } | undefined)?.["@path"];
+  const kid = (c.children as { componentId?: unknown } | undefined)?.componentId;
+  const template = view.components.find((x) => x.id === kid);
+  if (typeof from !== "string" || template === undefined) return undefined;
+  const items = atPointer(view.dataModel, from);
+  if (!Array.isArray(items)) return undefined;
+  const cols: { head: string; field: string; format?: "percent" }[] = [];
+  for (const [prop, v] of Object.entries(template)) {
+    const f = relative(v);
+    if (f !== undefined) cols.push({ head: f, field: f });
+    else if (prop === "changes" && Array.isArray(v))
+      for (const ch of v as { label?: unknown; value?: unknown }[]) {
+        const cf = relative(ch.value);
+        if (cf !== undefined && typeof ch.label === "string")
+          cols.push({ head: ch.label, field: cf, format: "percent" });
+      }
+  }
+  if (cols.length === 0) return undefined;
+  const shown = cols.slice(0, COLS);
+  return {
+    from,
+    lines: table(
+      from.slice(1),
+      shown.map((x) => x.head),
+      items.map((item) => shown.map((x) => cell(fieldOf(item, x.field), x.format))),
+    ),
+  };
+}
+
+/** An item's fields, and one level into an object field: `p/name`. Values before lists. */
+function fieldsOf(items: readonly object[]): string[] {
+  const seen = new Map<string, boolean>();
+  for (const x of items)
+    for (const [k, v] of Object.entries(x)) {
+      if (typeof v === "object" && v !== null && !Array.isArray(v))
+        for (const [k2, v2] of Object.entries(v))
+          seen.set(`${k}/${k2}`, typeof v2 !== "object" || v2 === null);
+      else seen.set(k, typeof v !== "object" || v === null);
+    }
+  const all = [...seen.keys()];
+  return [...all.filter((f) => seen.get(f)), ...all.filter((f) => !seen.get(f))].slice(0, COLS);
+}
+
+/**
+ * The terminal's view of a screen: its titles and texts, each Collection as the rows the page
+ * shows, then each other list of items in the data as a table of their fields. No layout
+ * survives, the numbers do.
  */
 export function viewText(view: UiView): string {
   const lines: string[] = [];
@@ -163,24 +230,29 @@ export function viewText(view: UiView): string {
     if (typeof t === "string" && t.trim() !== "")
       lines.push(c.component === "Text" ? t : `## ${t}`);
   }
+  const listed = new Set<string>();
+  for (const c of view.components) {
+    if (c.component !== "Collection") continue;
+    const got = collectionTable(view, c);
+    if (got === undefined || listed.has(got.from)) continue;
+    listed.add(got.from);
+    lines.push(...got.lines);
+  }
   for (const [key, v] of Object.entries(view.dataModel)) {
     if (
+      listed.has(`/${key}`) ||
       !Array.isArray(v) ||
       !v.every((x) => typeof x === "object" && x !== null && !Array.isArray(x))
     )
       continue;
-    const fields = [...new Set(v.flatMap((x) => Object.keys(x as object)))].slice(0, COLS);
+    const fields = fieldsOf(v as object[]);
     if (fields.length === 0) continue;
     lines.push(
-      "",
-      `${key}（${v.length} 項${v.length > ROWS ? `，列前 ${ROWS} 項` : ""}）`,
-      `| ${fields.join(" | ")} |`,
-      `|${fields.map(() => "---").join("|")}|`,
-      ...v
-        .slice(0, ROWS)
-        .map(
-          (x) => `| ${fields.map((f) => cell((x as Record<string, unknown>)[f])).join(" | ")} |`,
-        ),
+      ...table(
+        key,
+        fields,
+        v.map((x) => fields.map((f) => cell(fieldOf(x, f)))),
+      ),
     );
   }
   const scalars = Object.entries(view.dataModel).filter(

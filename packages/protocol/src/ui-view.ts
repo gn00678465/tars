@@ -6,7 +6,7 @@
  * call these, so neither trusts a check the other skipped.
  */
 import { z } from "zod";
-import { withinBytes } from "./bytes.ts";
+import { utf8Bytes, withinBytes } from "./bytes.ts";
 import { UI_EVENT } from "./ui.ts";
 import {
   calc,
@@ -246,6 +246,8 @@ export const UI_VIEW_SHAPES = {
     labels: data.optional(),
     items: data.optional(),
     labelField: field.optional(),
+    /** How the labels read, e.g. monthDay for YYYY-MM-DD dates as MM-DD. */
+    labelFormat: format.optional(),
     series: z
       .array(
         z.strictObject({
@@ -405,13 +407,17 @@ const SCHEME = /^\s*(?:[A-Za-z][A-Za-z0-9+.-]*:\/\/|(?:javascript|vbscript|data|
 const NUMERIC = /^\s*[+\-−]?(?:\d[\d,]*)(?:\.\d+)?\s*%?\s*$/;
 
 /**
- * A string the model wrote that would open as a link: only an https URL some data tool's result
- * holds whole. Text with a URL inside is text; the page opens nothing but what a Links item names.
+ * A string that would open as a link: only an https URL some data tool's result holds whole. The
+ * page opens what canonicalUrl makes of a string, which also turns `https:x.y`, a tab inside the
+ * scheme or a leading control character into a link, so that is what must have been seen. Text
+ * with a URL inside is text; the page opens nothing but what a Links item names. Every absolute
+ * URL has a colon, so text without one is skipped unparsed.
  */
 function literalUrlProblem(s: string, urls: UrlCheck): string | undefined {
-  if (!SCHEME.test(s)) return undefined;
+  if (!s.includes(":")) return undefined;
   const href = canonicalUrl(s);
-  if (href === undefined) return "連結只能是 https 網址，不能帶帳號密碼";
+  if (href === undefined)
+    return SCHEME.test(s) ? "連結只能是 https 網址，不能帶帳號密碼" : undefined;
   if (urls.kind === "seen" && !urls.urls.has(href))
     return "這個網址沒有完整出現在這個對話取資料的工具結果裡，只能原樣照抄那些結果裡的完整網址，連結尾的標點也一樣";
   return undefined;
@@ -429,6 +435,18 @@ function stringsProblem(v: unknown, where: string, urls: UrlCheck): string | und
     if (p !== undefined) return p;
   }
   return undefined;
+}
+
+/**
+ * Every string of a screen that the page would open as a link, against the URLs seen. The local
+ * end runs it on the filled-in screen too: a result's text names a link only as its data tools
+ * wrote it.
+ */
+export function linksProblem(view: UiView, urls: UrlCheck): string | undefined {
+  return (
+    stringsProblem(view.components, "components", urls) ??
+    stringsProblem(view.dataModel, "dataModel", urls)
+  );
 }
 
 export interface ViewComponent {
@@ -561,15 +579,25 @@ const itemCalc = z.strictObject({
   back: back.optional(),
   days: days.optional(),
   dates: field.optional(),
+  maxGapDays: days.optional(),
 });
+/** The most fields a pivot makes, its key's included. */
+export const UI_PIVOT_FIELDS = 24;
 const calcSpec = z.strictObject({
-  "@calc": z.union([calcOp, z.literal("each")]),
+  "@calc": z.union([calcOp, z.literal("each"), z.literal("pivot")]),
   of: z.unknown(),
   field: field.optional(),
   back: back.optional(),
   days: days.optional(),
   dates: z.unknown().optional(),
+  maxGapDays: days.optional(),
   set: z.record(field, itemCalc).optional(),
+  /** pivot: the names of a row's places when rows are arrays, e.g. a result's `columns`. */
+  columns: z.unknown().optional(),
+  key: field.optional(),
+  by: field.optional(),
+  value: field.optional(),
+  groups: z.record(field, z.array(text(UI_LABEL_CHARS)).min(1).max(UI_PIVOT_FIELDS)).optional(),
 });
 
 const isObject = (v: unknown): v is Record<string, unknown> =>
@@ -613,9 +641,22 @@ function modelDataProblem(v: unknown, where: string, inCalc: boolean): string | 
       modelDataProblem(c.data.of, `${where}.of`, true) ??
       (c.data.dates === undefined || typeof c.data.dates === "string"
         ? undefined
-        : modelDataProblem(c.data.dates, `${where}.dates`, true));
+        : modelDataProblem(c.data.dates, `${where}.dates`, true)) ??
+      (c.data.columns === undefined
+        ? undefined
+        : modelDataProblem(c.data.columns, `${where}.columns`, true));
     if (p !== undefined) return p;
     if (c.data["@calc"] === "each" && c.data.set === undefined) return `${where}：each 要有 set`;
+    if (
+      c.data["@calc"] === "pivot" &&
+      (c.data.key === undefined || c.data.by === undefined || c.data.value === undefined)
+    )
+      return `${where}：pivot 要有 key、by 與 value`;
+    if (c.data.maxGapDays !== undefined && c.data.dates === undefined)
+      return `${where}：用 maxGapDays 時要給 dates（日期陣列）`;
+    for (const [name, s] of Object.entries(c.data.set ?? {}))
+      if (s.maxGapDays !== undefined && s.dates === undefined)
+        return `${where}.set.${name}：用 maxGapDays 時要給 dates（日期欄位）`;
     return undefined;
   }
   for (const [k, x] of Object.entries(v)) {
@@ -657,9 +698,7 @@ export function readViewInput(
   if (!isObject(dataModel)) return fail("dataModel 要是物件");
   const data = modelDataProblem(dataModel, "dataModel", false);
   if (data !== undefined) return fail(data);
-  const link =
-    stringsProblem(read.components, "components", urls) ??
-    stringsProblem(dataModel, "dataModel", urls);
+  const link = linksProblem({ components: read.components, dataModel }, urls);
   if (link !== undefined) return fail(link);
   return { ok: true, view: { components: read.components, dataModel } };
 }
@@ -691,8 +730,69 @@ export function atPointer(root: unknown, pointer: string): unknown {
 class Refused extends Error {}
 
 /**
+ * Rows of a table as one item per `key`: each of the item's fields sums `value` over the rows
+ * whose `by` is one of its group's names, or, with no groups, is that field's own name. Rows that
+ * are arrays name their places by `columns`. Items keep the order their keys first came in.
+ */
+function pivotRows(
+  rows: readonly unknown[],
+  o: {
+    columns: readonly unknown[] | undefined;
+    key: string;
+    by: string;
+    value: string;
+    groups: Record<string, readonly string[]> | undefined;
+  },
+  refuse: (why: string) => never,
+): Record<string, unknown>[] {
+  const place = (name: string) => {
+    if (o.columns === undefined) return undefined;
+    const i = o.columns.indexOf(name.split("/")[0]);
+    if (i === -1) return refuse(`columns 裡沒有 ${name}`);
+    return [String(i), ...name.split("/").slice(1)].join("/");
+  };
+  const read = (row: unknown, name: string) => {
+    if (Array.isArray(row) !== (o.columns !== undefined))
+      return refuse(
+        o.columns === undefined ? "列是陣列時要給 columns" : "給了 columns，列要是陣列",
+      );
+    return fieldOf(row, place(name) ?? name);
+  };
+  if (BAD_KEYS.includes(o.key)) return refuse(`key ${o.key} 不能當欄位名`);
+  const fieldFor = new Map<string, string>();
+  for (const [name, members] of Object.entries(o.groups ?? {}))
+    for (const m of members) fieldFor.set(m, name);
+  const items = new Map<string, Record<string, unknown>>();
+  const fields = new Set<string>([o.key]);
+  for (const row of rows) {
+    const k = read(row, o.key);
+    const by = read(row, o.by);
+    if (k === undefined || k === null || by === undefined || by === null) continue;
+    const f = o.groups === undefined ? String(by) : fieldFor.get(String(by));
+    if (f === undefined) continue;
+    if (BAD_KEYS.includes(f) || f.startsWith("@")) return refuse(`${o.by} 的值 ${f} 不能當欄位名`);
+    fields.add(f);
+    if (fields.size > UI_PIVOT_FIELDS)
+      return refuse(`欄位超過 ${UI_PIVOT_FIELDS} 個，用 groups 指定`);
+    let item = items.get(String(k));
+    if (item === undefined) {
+      item = { [o.key]: k };
+      items.set(String(k), item);
+    }
+    const v = read(row, o.value);
+    const had = item[f];
+    if (typeof v === "number" && Number.isFinite(v))
+      item[f] = (typeof had === "number" ? had : 0) + v;
+    else if (had === undefined) item[f] = null;
+  }
+  return [...items.values()];
+}
+
+/**
  * The data model with every @result replaced by the data it names and every @calc by its value.
  * A @path inside a calculation reads the filled-in model, so a calculation may use another's.
+ * What it fills in counts against UI_VIEW_BYTES as it goes: naming one large result many times
+ * is refused before the copies are written out.
  */
 export function resolveView(
   view: UiView,
@@ -702,6 +802,15 @@ export function resolveView(
   const busy = new Set<string>();
   const refuse = (where: string, why: string): never => {
     throw new Refused(`${where}：${why}`);
+  };
+  let spent = 0;
+  const spend = (v: unknown, where: string) => {
+    spent += utf8Bytes(JSON.stringify(v) ?? "");
+    if (spent > UI_VIEW_BYTES)
+      refuse(
+        where,
+        `填入的資料超過 ${UI_VIEW_BYTES} 位元組；同一份結果不要重複引用，只引用需要的路徑，或少放幾項`,
+      );
   };
 
   const ref = (r: ResultRef, where: string): unknown => {
@@ -713,7 +822,10 @@ export function resolveView(
         `${where}.path`,
         `${r["@result"]} 的結果裡沒有 ${r.path === "" ? "內容" : r.path}`,
       );
-    if (r.where === undefined) return found;
+    if (r.where === undefined) {
+      spend(found, where);
+      return found;
+    }
     if (!Array.isArray(found)) return refuse(`${where}.where`, `${r.path} 不是陣列`);
     const want = Object.entries(r.where);
     const hit = found.find((item) => want.every(([f, v]) => String(fieldOf(item, f)) === v));
@@ -727,6 +839,7 @@ export function resolveView(
         `${r.path} 裡沒有 ${want.map(([f, v]) => `${f}=${v}`).join("、")}（有 ${seen}${found.length > 20 ? "…" : ""}）`,
       );
     }
+    spend(hit, where);
     return hit;
   };
 
@@ -741,19 +854,21 @@ export function resolveView(
     if (done.has(p)) return done.get(p);
     if (busy.has(p)) return refuse(where, `${p} 的計算用到自己`);
     busy.add(p);
+    const keys = p === "/" ? [] : p.slice(1).split("/");
     let node: unknown = view.dataModel;
-    let filled = false;
     let soFar = "";
-    for (const key of p === "/" ? [] : p.slice(1).split("/")) {
-      if (!filled && isObject(node) && ("@result" in node || "@calc" in node)) {
-        node = fill(node, soFar);
-        filled = true;
-      }
-      node = atPointer(node, `/${key}`);
-      soFar += `/${key}`;
+    let i = 0;
+    for (; i < keys.length; i++) {
+      if (isObject(node) && ("@result" in node || "@calc" in node)) break;
+      node = atPointer(node, `/${keys[i]}`);
+      soFar += `/${keys[i]}`;
       if (node === undefined) return refuse(where, `dataModel 裡沒有 ${p}`);
     }
-    const v = filled ? node : fill(node, p);
+    let v: unknown;
+    if (i < keys.length) {
+      v = atPointer(pathValue(soFar === "" ? "/" : soFar, where), `/${keys.slice(i).join("/")}`);
+      if (v === undefined) return refuse(where, `dataModel 裡沒有 ${p}`);
+    } else v = fill(node, p, true);
     busy.delete(p);
     done.set(p, v);
     return v;
@@ -767,13 +882,21 @@ export function resolveView(
   ) => {
     if (!Array.isArray(list)) return refuse(where, `${op} 的 of 要是陣列`);
     const values = args.field === undefined ? list : list.map((x) => fieldOf(x, args.field ?? ""));
-    if (args.days !== undefined && !Array.isArray(args.dates))
-      return refuse(where, "用 days 時要給 dates（日期陣列）");
+    if ((args.days !== undefined || args.maxGapDays !== undefined) && !Array.isArray(args.dates))
+      return refuse(where, "用 days 或 maxGapDays 時要給 dates（日期陣列）");
     return calc(op, values, args);
   };
 
-  const fill = (v: unknown, where: string): unknown => {
-    if (Array.isArray(v)) return v.map((x, i) => fill(x, `${where}/${i}`));
+  /**
+   * A node's value. Reached by a pointer (viaPath), its children are filled by theirs, so a value
+   * another calculation reads by @path is filled, and counted, once.
+   */
+  const fill = (v: unknown, where: string, viaPath = false): unknown => {
+    const child = (k: string, x: unknown) => {
+      const at = `${where === "/" ? "" : where}/${k.replaceAll("~", "~0").replaceAll("/", "~1")}`;
+      return viaPath ? pathValue(at, at) : fill(x, at);
+    };
+    if (Array.isArray(v)) return v.map((x, i) => child(String(i), x));
     if (!isObject(v)) return v;
     if ("@result" in v) return ref(v as ResultRef, where);
     if ("@calc" in v) {
@@ -784,7 +907,8 @@ export function resolveView(
         return list.map((item, i) => {
           if (!isObject(item)) return refuse(`${where}/of/${i}`, "each 的每一項要是物件");
           const added: Record<string, unknown> = { ...item };
-          for (const [name, s] of Object.entries(c.set ?? {}))
+          for (const [name, s] of Object.entries(c.set ?? {})) {
+            const at = `${where}/set/${name}（第 ${i} 項）`;
             added[name] = applyCalc(
               s.calc,
               fieldOf(item, s.of),
@@ -793,11 +917,33 @@ export function resolveView(
                 ...(s.back === undefined ? {} : { back: s.back }),
                 ...(s.days === undefined ? {} : { days: s.days }),
                 ...(s.dates === undefined ? {} : { dates: fieldOf(item, s.dates) as unknown[] }),
+                ...(s.maxGapDays === undefined ? {} : { maxGapDays: s.maxGapDays }),
               },
-              `${where}/set/${name}（第 ${i} 項）`,
+              at,
             );
+            spend(added[name], at);
+          }
           return added;
         });
+      }
+      if (c["@calc"] === "pivot") {
+        if (!Array.isArray(list)) return refuse(where, "pivot 的 of 要是陣列");
+        const columns = c.columns === undefined ? undefined : listOf(c.columns, `${where}/columns`);
+        if (columns !== undefined && !Array.isArray(columns))
+          return refuse(`${where}/columns`, "columns 要是欄位名稱的陣列");
+        const out = pivotRows(
+          list,
+          {
+            columns,
+            key: c.key ?? "",
+            by: c.by ?? "",
+            value: c.value ?? "",
+            groups: c.groups,
+          },
+          (why) => refuse(where, why),
+        );
+        spend(out, where);
+        return out;
       }
       const dates =
         c.dates === undefined
@@ -813,11 +959,12 @@ export function resolveView(
           ...(c.back === undefined ? {} : { back: c.back }),
           ...(c.days === undefined ? {} : { days: c.days }),
           ...(dates === undefined ? {} : { dates: dates as unknown[] }),
+          ...(c.maxGapDays === undefined ? {} : { maxGapDays: c.maxGapDays }),
         },
         where,
       );
     }
-    return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, fill(x, `${where}/${k}`)]));
+    return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, child(k, x)]));
   };
 
   try {

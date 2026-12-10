@@ -35,6 +35,7 @@ import type { Verdict } from "../../../src/features/serve/access.ts";
 import { tarsCall, text, toolUse } from "../../fakes/anthropic.ts";
 import sample from "../../../apps/web/src/components/ledger-form.sample.json";
 import {
+  INVESTOR_GROUPS,
   institutionalResult,
   institutionalScreen,
   stockResult,
@@ -1902,17 +1903,18 @@ describe("ui_show screens: the page draws the screen with its data filled in", (
     await s.ready(CONN_A);
     const size = { stocks: 24, points: 260, news: 3 };
     const data = stockResult(size);
+    const screen = stockScreen({ price: "tu-p", quotes: "tu-p" }, data.picks);
     addScript(s.h, "holdings", "read-only");
     s.h.runTars = async () => ({
       exit: 0,
-      stdout: JSON.stringify(data),
+      stdout: JSON.stringify({ ...data.price, ...data.quotes }),
       stderr: "",
       truncated: false,
       ms: 1,
     });
     s.h.fake.reply(
       toolUse("tu-p", "tars", { argv: ["script", "run", "holdings", "--", "query"] }),
-      toolUse("tu1", "ui_show", stockScreen("tu-p")),
+      toolUse("tu1", "ui_show", screen),
       text("畫好了"),
     );
     const { conv, items, call } = await shown(s);
@@ -1920,17 +1922,16 @@ describe("ui_show screens: the page draws the screen with its data filled in", (
     expect(call.truncated).toBe(true);
     expect(items.find((i) => i.kind === "tool_result" && i.callId === call.callId)).toMatchObject({
       status: "done",
-      text: `已在網頁顯示畫面，共 ${stockScreen("tu-p").components.length} 個元件。`,
+      text: `已在網頁顯示畫面，共 ${screen.components.length} 個元件。`,
     });
     const read = readDrawnView(JSON.parse(await filledIn(s, conv, call.callId)));
     if (!read.ok) throw new Error(read.problem);
     const stocks = read.view.dataModel.stocks as {
-      code: string;
-      closes: number[];
+      p: { id: string; closes: number[] };
       last?: number;
     }[];
-    expect(stocks.map((st) => [st.code, st.closes, st.last])).toEqual(
-      data.stocks.map((st) => [st.code, st.closes, st.closes.at(-1)]),
+    expect(stocks.map((st) => [st.p.id, st.p.closes, st.last])).toEqual(
+      data.price.stocks.map((st) => [st.id, st.closes, st.closes.at(-1)]),
     );
     expect(s.hub.to(CONN_A, "text.part")).toEqual([]);
 
@@ -1965,14 +1966,15 @@ describe("ui_show screens: the page draws the screen with its data filled in", (
     const { conv, call } = await shown(s);
     const read = readDrawnView(JSON.parse(await filledIn(s, conv, call.callId)));
     if (!read.ok) throw new Error(read.problem);
-    const sum = (f: "foreign" | "trust" | "dealer") =>
-      data.days.reduce((t, d) => t + (d[f] ?? 0), 0);
+    const sum = (names: readonly string[]) =>
+      data.rows.reduce((t, r) => t + (names.includes(String(r[1])) ? Number(r[5]) : 0), 0);
     expect(read.view.dataModel.sum).toEqual({
-      foreign: sum("foreign"),
-      trust: sum("trust"),
-      dealer: sum("dealer"),
+      foreign: sum(INVESTOR_GROUPS.foreign),
+      trust: sum(INVESTOR_GROUPS.trust),
+      dealer: sum(INVESTOR_GROUPS.dealer),
     });
-    expect(read.view.dataModel.days).toEqual(data.days);
+    const days = read.view.dataModel.days as { date: string }[];
+    expect(days.map((d) => d.date)).toEqual([...new Set(data.rows.map((r) => String(r[0])))]);
     allValid(s);
   });
 

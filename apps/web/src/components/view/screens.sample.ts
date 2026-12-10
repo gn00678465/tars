@@ -14,61 +14,89 @@ export function tradingDays(n: number): string[] {
 const NAMES = ["台積電", "聯發科", "鴻海", "台達電", "元大台灣50", "國泰永續高股息"];
 const US = ["Apple", "Microsoft", "NVIDIA", "Vanguard S&P 500"];
 
-/** What a holdings script prints: each stock with its closes, tags, news and dated events. */
+/** What the model learned outside any data tool: the ledger's text says which stocks it holds. */
+export interface StockPick {
+  readonly id: string;
+  readonly kind: "stock" | "etf";
+  readonly held: boolean;
+  /** The ledger account, as the ledger writes it. */
+  readonly account?: string;
+}
+
+/**
+ * Two data tools' results for `o.stocks` stocks: finmind-market `query --dataset price` (ids,
+ * names, markets, dates and closes, dividend events) and a quote script's (52-week range, dated
+ * calendar, news); and what the ledger says of each.
+ */
 export function stockResult(o: { stocks: number; points: number; news: number }) {
   const dates = tradingDays(o.points);
+  const picks: StockPick[] = [];
+  const stocks = [];
+  const quotes = [];
+  for (let i = 0; i < o.stocks; i++) {
+    const us = i % 4 === 3;
+    const id = us ? `US${i}` : `${2300 + i}`;
+    const closes = dates.map(
+      (_, j) => Math.round((100 + i * 7 + 20 * Math.sin(j / 9 + i)) * 100) / 100,
+    );
+    picks.push({
+      id,
+      kind: i % 5 === 4 ? "etf" : "stock",
+      held: i % 2 === 0,
+      ...(i % 4 === 0 ? { account: `Assets:Broker:${us ? "US" : "TW"}` } : {}),
+    });
+    stocks.push({
+      id,
+      name: us ? (US[i % US.length] as string) : (NAMES[i % NAMES.length] as string),
+      market: us ? "us" : "tw",
+      currency: us ? "USD" : "TWD",
+      last_date: dates.at(-1),
+      dates,
+      closes,
+      ...(i % 3 === 0 && !us
+        ? { events: [{ date: "2026-11-20", kind: "息", dividend: 2.5 }] }
+        : {}),
+    });
+    quotes.push({
+      id,
+      range52w: { low: Math.min(...closes) - 5, high: Math.max(...closes) + 5 },
+      calendar: [
+        { kind: "財報", date: "2026-12-10", label: "公布營收" },
+        ...(i % 3 === 0 ? [{ kind: "除息", date: "2026-11-20", label: "除息" }] : []),
+      ],
+      news: Array.from({ length: o.news }, (_, j) => ({
+        title: `${id} 第 ${j + 1} 則新聞`,
+        url: `https://news.example.com/${id}/${j}`,
+        source: "範例新聞",
+        date: dates.at(-1 - j) as string,
+      })),
+    });
+  }
   return {
-    as_of: dates.at(-1),
-    stocks: Array.from({ length: o.stocks }, (_, i) => {
-      const us = i % 4 === 3;
-      const etf = i % 5 === 4;
-      const held = i % 2 === 0;
-      const code = us ? `US${i}` : `${2300 + i}`;
-      const closes = dates.map(
-        (_, j) => Math.round((100 + i * 7 + 20 * Math.sin(j / 9 + i)) * 100) / 100,
-      );
-      return {
-        code,
-        name: us ? (US[i % US.length] as string) : (NAMES[i % NAMES.length] as string),
-        market: us ? "US" : "TW",
-        kind: etf ? "etf" : "stock",
-        tags: [us ? "美股" : "台股", etf ? "ETF" : "個股", held ? "持有" : "關注"],
-        currency: us ? "USD" : "TWD",
-        price_prefix: us ? "US$" : "NT$",
-        dates,
-        closes,
-        range52w: { low: Math.min(...closes) - 5, high: Math.max(...closes) + 5 },
-        ...(held
-          ? {
-              holding: {
-                shares: 1000 + i,
-                avg_cost: 95.5 + i,
-                ...(i % 4 === 0 ? { note: `帳本 Assets:Broker:${us ? "US" : "TW"}` } : {}),
-              },
-            }
-          : {}),
-        news: Array.from({ length: o.news }, (_, j) => ({
-          title: `${code} 第 ${j + 1} 則新聞`,
-          url: `https://news.example.com/${code}/${j}`,
-          source: "範例新聞",
-          date: dates.at(-1 - j) as string,
-        })),
-        events: [
-          { kind: "財報", date: "2026-12-10", label: "公布營收" },
-          ...(i % 3 === 0 ? [{ kind: "除息", date: "2026-11-20", label: "除息" }] : []),
-        ],
-      };
-    }),
+    price: {
+      dataset: "price",
+      query: { ids: picks.map((x) => x.id), start: dates[0], end: null },
+      stocks,
+      missing: [],
+    },
+    quotes: { quotes },
+    picks,
   };
 }
 
 const at = (p: string) => ({ "@path": p });
 
+const WORDS = { tw: "台股", us: "美股", stock: "個股", etf: "ETF" } as const;
+
 /**
- * The stock dashboard as a model writes it: every number named from the call `from`, derived
- * ones by @calc, and the layout from the catalog.
+ * The stock dashboard as a model writes it: a row per stock joining the price run `from.price`
+ * and the quote run `from.quotes` by id, the ledger's word on it as text, every number named
+ * from a result or derived by @calc, and the layout from the catalog.
  */
-export function stockScreen(from: string) {
+export function stockScreen(
+  from: { readonly price: string; readonly quotes: string },
+  picks: readonly StockPick[],
+) {
   return {
     components: [
       {
@@ -105,19 +133,19 @@ export function stockScreen(from: string) {
         component: "Ranking",
         items: at("/stocks"),
         field: at("/view/metric"),
-        nameField: "name",
-        codeField: "code",
+        nameField: "p/name",
+        codeField: "p/id",
       },
       { id: "agenda", component: "Section", title: "即將發布的財報與日程", children: ["upcoming"] },
       {
         id: "upcoming",
         component: "Timeline",
         items: at("/stocks"),
-        within: "events",
+        within: "q/calendar",
         show: "upcoming",
         textField: "label",
         tagField: "kind",
-        codeField: "code",
+        codeField: "p/id",
         limit: 6,
         empty: "工具結果裡沒有今天以後的日程",
       },
@@ -135,11 +163,11 @@ export function stockScreen(from: string) {
         variant: "radio",
         value: at("/view/market"),
         items: at("/stocks"),
-        countBy: "market",
+        countBy: "p/market",
         options: [
           { value: "all", label: "全部" },
-          { value: "TW", label: "台股" },
-          { value: "US", label: "美股" },
+          { value: "tw", label: "台股" },
+          { value: "us", label: "美股" },
         ],
       },
       {
@@ -168,7 +196,7 @@ export function stockScreen(from: string) {
           { value: "m1:asc", label: "近 1 月跌幅：大到小" },
           { value: "d1:desc", label: "單日漲幅：高到低" },
           { value: "d1:asc", label: "單日跌幅：大到小" },
-          { value: "code:asc", label: "代號" },
+          { value: "p/id:asc", label: "代號" },
         ],
       },
       {
@@ -188,7 +216,7 @@ export function stockScreen(from: string) {
         items: at("/stocks"),
         children: { componentId: "card", path: "/stocks" },
         filters: [
-          { field: "market", value: at("/view/market") },
+          { field: "p/market", value: at("/view/market") },
           { field: "kind", value: at("/view/kind") },
         ],
         sort: at("/view/sort"),
@@ -198,10 +226,10 @@ export function stockScreen(from: string) {
       {
         id: "card",
         component: "Tile",
-        title: at("name"),
-        code: at("code"),
+        title: at("p/name"),
+        code: at("p/id"),
         tags: at("tags"),
-        prefix: at("price_prefix"),
+        prefix: at("prefix"),
         value: at("last"),
         changes: [
           { label: "單日", value: at("d1") },
@@ -213,27 +241,33 @@ export function stockScreen(from: string) {
       {
         id: "spark",
         component: "Sparkline",
-        values: at("closes"),
-        dates: at("dates"),
+        values: at("p/closes"),
+        dates: at("p/dates"),
         trend: [at("m1"), at("d1")],
-        label: [at("code"), " ", at("name"), " 收盤價"],
+        label: [at("p/id"), " ", at("p/name"), " 收盤價"],
       },
       {
         id: "closed",
         component: "Note",
         parts: [
           { text: "收盤 " },
-          { value: at("lastDate"), format: "date" },
+          { value: at("p/last_date"), format: "date" },
           { text: "，" },
           { value: at("days") },
           { text: " 個交易日" },
         ],
       },
-      { id: "news", component: "Links", items: at("news"), closedLimit: 1, empty: "沒有找到新聞" },
+      {
+        id: "news",
+        component: "Links",
+        items: at("q/news"),
+        closedLimit: 1,
+        empty: "沒有找到新聞",
+      },
       {
         id: "next",
         component: "Timeline",
-        items: at("events"),
+        items: at("q/calendar"),
         show: "next",
         textField: "label",
         tagField: "kind",
@@ -243,9 +277,9 @@ export function stockScreen(from: string) {
         id: "big",
         component: "Sparkline",
         size: "large",
-        values: at("closes"),
-        dates: at("dates"),
-        label: [at("code"), " ", at("name"), " 收盤價（", at("currency"), "）"],
+        values: at("p/closes"),
+        dates: at("p/dates"),
+        label: [at("p/id"), " ", at("p/name"), " 收盤價（", at("p/currency"), "）"],
         valueLabel: "收盤價",
       },
       {
@@ -255,8 +289,8 @@ export function stockScreen(from: string) {
           {
             label: "52 週區間",
             range: {
-              low: at("range52w/low"),
-              high: at("range52w/high"),
+              low: at("q/range52w/low"),
+              high: at("q/range52w/high"),
               value: at("last"),
               format: "raw",
             },
@@ -264,12 +298,7 @@ export function stockScreen(from: string) {
           },
           {
             label: "持股紀錄",
-            parts: [
-              { value: at("holding/shares") },
-              { text: " 股，平均成本 " },
-              { value: at("holding/avg_cost"), prefix: at("price_prefix") },
-              { value: at("holding/note"), optional: true, before: "（", suffix: "）" },
-            ],
+            parts: [{ value: at("holding") }],
             empty: "帳本沒有持股（關注）",
           },
         ],
@@ -277,7 +306,7 @@ export function stockScreen(from: string) {
       {
         id: "events",
         component: "Timeline",
-        items: at("events"),
+        items: at("q/calendar"),
         show: "all",
         textField: "label",
         tagField: "kind",
@@ -285,39 +314,103 @@ export function stockScreen(from: string) {
     ],
     dataModel: {
       view: { market: "all", kind: "all", sort: "default", palette: "tw", metric: "m1" },
+      rows: picks.map((x) => ({
+        p: { "@result": from.price, path: "/stocks", where: { id: x.id } },
+        q: { "@result": from.quotes, path: "/quotes", where: { id: x.id } },
+        kind: x.kind,
+        tags: [WORDS[/^\d/.test(x.id) ? "tw" : "us"], WORDS[x.kind], x.held ? "持有" : "關注"],
+        prefix: /^\d/.test(x.id) ? "NT$" : "US$",
+        ...(x.held ? { holding: x.account === undefined ? "帳本持有" : `帳本 ${x.account}` } : {}),
+      })),
       stocks: {
         "@calc": "each",
-        of: { "@result": from, path: "/stocks" },
+        of: at("/rows"),
         set: {
-          last: { calc: "last", of: "closes" },
-          d1: { calc: "changePercent", of: "closes", back: 1 },
-          m1: { calc: "changePercent", of: "closes", days: 30, dates: "dates" },
-          lastDate: { calc: "last", of: "dates" },
-          days: { calc: "count", of: "closes" },
+          last: { calc: "last", of: "p/closes" },
+          d1: { calc: "changePercent", of: "p/closes", back: 1, dates: "p/dates", maxGapDays: 14 },
+          m1: { calc: "changePercent", of: "p/closes", days: 30, dates: "p/dates" },
+          days: { calc: "count", of: "p/closes" },
         },
       },
-      asOf: { "@calc": "max", of: at("/stocks"), field: "lastDate" },
-      asOfFrom: { "@calc": "min", of: at("/stocks"), field: "lastDate" },
+      asOf: { "@calc": "max", of: at("/stocks"), field: "p/last_date" },
+      asOfFrom: { "@calc": "min", of: at("/stocks"), field: "p/last_date" },
     },
   };
 }
 
-/** What an institutional-investors script prints: daily net buys by kind, in NT$. */
-export function institutionalResult(days = 20) {
-  const dates = tradingDays(days);
-  const wave = (k: number, amp: number) =>
-    dates.map((_, j) => Math.round(amp * Math.sin(j / 3 + k)) * 1_000_000);
+/** The investor kinds finmind-market names, and the three the screens add them up into. */
+export const INVESTOR_GROUPS = {
+  foreign: ["Foreign_Investor", "Foreign_Dealer_Self"],
+  trust: ["Investment_Trust"],
+  dealer: ["Dealer_self", "Dealer_Hedging"],
+};
+const LABELS: Record<string, string> = {
+  Foreign_Investor: "外資及陸資(不含外資自營商)",
+  Foreign_Dealer_Self: "外資自營商",
+  Investment_Trust: "投信",
+  Dealer_self: "自營商(自行買賣)",
+  Dealer_Hedging: "自營商(避險)",
+};
+
+/**
+ * finmind-market `query --dataset institutional` for days given as the three kinds' daily net
+ * buys: one row per day per investor kind, a column list naming each row's places. The dealers'
+ * net splits between their own trading and hedging, the foreign one is all Foreign_Investor.
+ */
+export function institutionalRows(
+  days: readonly { date: string; foreign: number; trust: number; dealer: number }[],
+) {
+  const rows: (string | number)[][] = [];
+  for (const d of days) {
+    const self = Math.round((d.dealer * 0.6) / 1_000_000) * 1_000_000;
+    for (const [name, net] of [
+      ["Dealer_Hedging", d.dealer - self],
+      ["Dealer_self", self],
+      ["Foreign_Dealer_Self", 0],
+      ["Foreign_Investor", d.foreign],
+      ["Investment_Trust", d.trust],
+    ] as const) {
+      const buy = Math.abs(net) * 3 + 5_000_000_000;
+      rows.push([d.date, name, LABELS[name] as string, buy, buy - net, net]);
+    }
+  }
   return {
-    unit: "NT$",
-    days: dates.map((d, j) => ({
-      date: d,
-      label: d.slice(5),
-      foreign: wave(0, 60_000)[j],
-      trust: wave(1, 8_000)[j],
-      dealer: wave(2, 12_000)[j],
-    })),
+    dataset: "institutional",
+    table: "TaiwanStockTotalInstitutionalInvestors",
+    unit: "元",
+    query: { start: days[0]?.date, end: days.at(-1)?.date },
+    start: days[0]?.date,
+    end: days.at(-1)?.date,
+    columns: ["date", "name", "label", "buy", "sell", "net"],
+    rows,
   };
 }
+
+/** finmind-market's institutional result for the last `days` trading days. */
+export function institutionalResult(days = 20) {
+  const dates = tradingDays(days);
+  const wave = (k: number, amp: number, j: number) =>
+    Math.round(amp * Math.sin(j / 3 + k)) * 1_000_000;
+  return institutionalRows(
+    dates.map((date, j) => ({
+      date,
+      foreign: wave(0, 60_000, j),
+      trust: wave(1, 8_000, j),
+      dealer: wave(2, 12_000, j),
+    })),
+  );
+}
+
+/** finmind-market's rows as one item per day, a field for each of the three kinds. */
+export const institutionalDays = (from: string) => ({
+  "@calc": "pivot",
+  of: { "@result": from, path: "/rows" },
+  columns: { "@result": from, path: "/columns" },
+  key: "date",
+  by: "name",
+  value: "net",
+  groups: INVESTOR_GROUPS,
+});
 
 /** A screen that is no stock board: a bar chart of the same days, and the table under it. */
 export function institutionalScreen(from: string) {
@@ -353,7 +446,8 @@ export function institutionalScreen(from: string) {
         type: "bar",
         title: "三大法人買賣超（近 20 個交易日）",
         items: at("/days"),
-        labelField: "label",
+        labelField: "date",
+        labelFormat: "monthDay",
         unit: "元",
         series: [
           { name: "外資", field: "foreign" },
@@ -375,7 +469,7 @@ export function institutionalScreen(from: string) {
       },
     ],
     dataModel: {
-      days: { "@result": from, path: "/days" },
+      days: institutionalDays(from),
       sum: { foreign: col("foreign"), trust: col("trust"), dealer: col("dealer") },
     },
   };

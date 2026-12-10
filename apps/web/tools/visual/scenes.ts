@@ -21,7 +21,12 @@ import form from "../../src/components/ledger-form.sample.json" with { type: "js
 import { splitParts } from "@tars/protocol";
 import { readViewInput, resolveView } from "@tars/protocol/ui-view";
 import stocks from "../../src/components/stock-dashboard.sample.json" with { type: "json" };
-import { stockScreen } from "../../src/components/view/screens.sample.ts";
+import {
+  institutionalDays,
+  institutionalRows,
+  type StockPick,
+  stockScreen,
+} from "../../src/components/view/screens.sample.ts";
 import { LIST, PAGE, SEARCH, STATUS as WIKI } from "../../src/wiki/fixtures.ts";
 
 /** The page's clock in every scene: 2026-11-23 12:00 in Taipei. */
@@ -868,50 +873,57 @@ const HOME_FORM: Talk = {
 
 export const DASHBOARD_CONV = "我的股票儀表板";
 const DASH0 = NOW - 2 * HOUR;
-const WORDS = {
-  market: { TW: "台股", US: "美股" },
-  kind: { stock: "個股", etf: "ETF" },
-  relation: { held: "持有", watched: "關注" },
-  event: { earnings: "財報", dividend: "除息", other: "事件" },
-} as const;
+const EVENT_WORDS = { earnings: "財報", dividend: "除息", other: "事件" } as const;
 
-/** stock-dashboard.sample.json's stocks as a holdings script prints them, words for its codes. */
-export const HOLDINGS = {
+/**
+ * stock-dashboard.sample.json's stocks as the data tools give them: finmind-market `query
+ * --dataset price` (ids, names, markets, closes) and a quote script (52-week range, calendar,
+ * news); which are held, and in which account, is the ledger's text.
+ */
+export const PRICES = {
+  dataset: "price",
+  query: { ids: stocks.stocks.map((st) => st.symbol), start: "2026-11-05", end: null },
   stocks: stocks.stocks.map((st) => ({
-    code: st.symbol,
+    id: st.symbol,
     name: st.name,
-    market: st.market,
-    kind: st.kind,
-    tags: [
-      WORDS.market[st.market as "TW" | "US"],
-      WORDS.kind[st.kind as "stock" | "etf"],
-      WORDS.relation[st.relation as "held" | "watched"],
-    ],
+    market: st.market.toLowerCase(),
     currency: st.market === "US" ? "USD" : "TWD",
-    price_prefix: st.market === "US" ? "US$" : "NT$",
+    last_date: st.dates.at(-1),
     dates: st.dates,
     closes: st.closes,
+  })),
+  missing: [],
+};
+export const QUOTES = {
+  quotes: stocks.stocks.map((st) => ({
+    id: st.symbol,
     ...(st.range52w === undefined ? {} : { range52w: st.range52w }),
-    ...(st.holding === undefined
-      ? {}
-      : {
-          holding: {
-            shares: st.holding.shares,
-            avg_cost: st.holding.avgCost,
-            ...("note" in st.holding ? { note: st.holding.note } : {}),
-          },
-        }),
+    calendar: st.events.map((e) => ({
+      ...e,
+      kind: EVENT_WORDS[e.kind as keyof typeof EVENT_WORDS],
+    })),
     news: st.news,
-    events: st.events.map((e) => ({ ...e, kind: WORDS.event[e.kind as "earnings"] })),
   })),
 };
+const PICKS: StockPick[] = stocks.stocks.map((st) => {
+  const note = st.holding !== undefined && "note" in st.holding ? st.holding.note : undefined;
+  return {
+    id: st.symbol,
+    kind: st.kind as "stock" | "etf",
+    held: st.relation === "held",
+    ...(note === undefined ? {} : { account: note.replace(/^帳本 /, "") }),
+  };
+});
 
-const SCREEN = stockScreen("call-src");
-/** The screen the local end sends through tool.input, filled from HOLDINGS. */
+const SCREEN = stockScreen({ price: "call-price", quotes: "call-quotes" }, PICKS);
+/** The screen the local end sends through tool.input, filled from PRICES and QUOTES. */
 const FILLED = (() => {
   const read = readViewInput(SCREEN, { kind: "accepted" });
   if (!read.ok) throw new Error(read.problem);
-  const done = resolveView(read.view, () => ({ ok: true, json: HOLDINGS }));
+  const done = resolveView(read.view, (id) => ({
+    ok: true,
+    json: id === "call-price" ? PRICES : QUOTES,
+  }));
   if (!done.ok) throw new Error(done.problem);
   return JSON.stringify(done.view);
 })();
@@ -920,14 +932,25 @@ const STOCK_DASHBOARD: Talk = {
   turns: [done("k-1", DASH0, 41)],
   items: [
     user(901, "k-1", DASH0, "幫我做一份持股與關注股票的儀表板"),
-    call(902, "k-1", DASH0 + 20 * SEC, "call-src", "tars", {
-      argv: ["script", "run", "holdings"],
+    call(902, "k-1", DASH0 + 20 * SEC, "call-price", "tars", {
+      argv: ["script", "run", "finmind-market", "--", "query", "--dataset", "price"],
     }),
-    result(903, "k-1", DASH0 + 29 * SEC, "call-src", "done", "（已截斷）"),
-    { ...call(904, "k-1", DASH0 + 30 * SEC, "call-dash", "ui_show", SCREEN), truncated: true },
-    result(905, "k-1", DASH0 + 31 * SEC, "call-dash", "done", "已在網頁顯示畫面，共 24 個元件。"),
+    result(903, "k-1", DASH0 + 26 * SEC, "call-price", "done", "（已截斷）"),
+    call(904, "k-1", DASH0 + 27 * SEC, "call-quotes", "tars", {
+      argv: ["script", "run", "quotes"],
+    }),
+    result(905, "k-1", DASH0 + 29 * SEC, "call-quotes", "done", "（已截斷）"),
+    { ...call(906, "k-1", DASH0 + 30 * SEC, "call-dash", "ui_show", SCREEN), truncated: true },
+    result(
+      907,
+      "k-1",
+      DASH0 + 31 * SEC,
+      "call-dash",
+      "done",
+      `已在網頁顯示畫面，共 ${SCREEN.components.length} 個元件。`,
+    ),
     reply(
-      906,
+      908,
       "k-1",
       DASH0 + 41 * SEC,
       "儀表板放了 11 檔：帳本持有 2330、0050、00878、2886、NVDA、QQQ，帳本有價格紀錄的 2317、2454、6669、AAPL、LLY。收盤價截至 2026-12-08，新聞與事件來自搜尋。要新增或移除哪幾檔嗎？",
@@ -936,7 +959,18 @@ const STOCK_DASHBOARD: Talk = {
 };
 
 export const CHART_CONV = "三大法人買賣超";
-/** institutional-chart.sample.json as a script prints it, drawn as a screen whose root is a Chart. */
+/**
+ * institutional-chart.sample.json's days as finmind-market `query --dataset institutional`
+ * prints them, drawn as a screen whose root is a Chart.
+ */
+const FLOWS = institutionalRows(
+  flows.labels.map((label, j) => ({
+    date: `2026-${label}`,
+    foreign: flows.series[0]?.values[j] as number,
+    trust: flows.series[1]?.values[j] as number,
+    dealer: flows.series[2]?.values[j] as number,
+  })),
+);
 const CHART_SCREEN = {
   components: [
     {
@@ -945,19 +979,22 @@ const CHART_SCREEN = {
       type: "line",
       title: flows.title,
       unit: flows.unit,
-      labels: { "@path": "/labels" },
-      series: flows.series.map((x, i) => ({ name: x.name, values: { "@path": `/series/${i}` } })),
+      items: { "@path": "/days" },
+      labelField: "date",
+      labelFormat: "monthDay",
+      series: [
+        { name: "外資", field: "foreign" },
+        { name: "投信", field: "trust" },
+        { name: "自營商", field: "dealer" },
+      ],
     },
   ],
-  dataModel: {
-    labels: { "@result": "call-flows", path: "/labels" },
-    series: flows.series.map((_, i) => ({ "@result": "call-flows", path: `/series/${i}/values` })),
-  },
+  dataModel: { days: institutionalDays("call-flows") },
 };
 const CHART_FILLED = (() => {
   const read = readViewInput(CHART_SCREEN, { kind: "accepted" });
   if (!read.ok) throw new Error(read.problem);
-  const done = resolveView(read.view, () => ({ ok: true, json: flows }));
+  const done = resolveView(read.view, () => ({ ok: true, json: FLOWS }));
   if (!done.ok) throw new Error(done.problem);
   return JSON.stringify(done.view);
 })();
@@ -966,7 +1003,9 @@ const FLOWS_CHART: Talk = {
   turns: [done("f-1", CHART0, 12)],
   items: [
     user(951, "f-1", CHART0, "畫出近期三大法人的買賣金額走勢"),
-    call(952, "f-1", CHART0 + 5 * SEC, "call-flows", "tars", { argv: ["script", "run", "flows"] }),
+    call(952, "f-1", CHART0 + 5 * SEC, "call-flows", "tars", {
+      argv: ["script", "run", "finmind-market", "--", "query", "--dataset", "institutional"],
+    }),
     result(953, "f-1", CHART0 + 9 * SEC, "call-flows", "done", "（已截斷）"),
     {
       ...call(954, "f-1", CHART0 + 10 * SEC, "call-chart", "ui_show", CHART_SCREEN),

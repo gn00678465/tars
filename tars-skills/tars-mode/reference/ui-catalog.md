@@ -39,26 +39,39 @@
 
 - 加 `"field": "欄位"` 先取每一項的欄位再算。
 - `change`、`changePercent` 加 `"days": 30, "dates": <日期清單>` 時，比的是日期最接近 30 天前（28 到 35 天）的那一筆，取不到時是空值，網頁顯示資料不足。
+- `change`、`changePercent` 加 `"maxGapDays": 14` 與 `dates` 時，基準那一筆的日期比最後一筆早超過 14 天就是空值。用 `back: 1` 算單日漲跌時一定要加，否則停牌或缺資料會把跨月的變動算成一天。
 - **`each`**：`{"@calc": "each", "of": <物件清單>, "set": {"新欄位": {"calc": "<運算>", "of": "欄位", ...}}}`，替清單的每一項加上算好的欄位，其他欄位照留。`set` 裡的 `of`、`dates`、`field` 都是那一項底下的欄位。
 
-每檔一項、資料來自不同結果時，在 `dataModel` 寫一個物件陣列，每項用引用接起來，再用 `each` 加上算好的欄位：
+- **`pivot`**：把一張表的列整理成「每個 key 一項」。`{"@calc": "pivot", "of": <列>, "columns": <欄名清單>, "key": "欄位", "by": "欄位", "value": "欄位", "groups"?: {"新欄位": ["by 的值", ...]}}`。列是陣列時用 `columns` 指出每個位置的欄名，通常引用同一份結果的 `columns`；列是物件時不給 `columns`。每一項有 `key` 欄位，加上 `by` 的每個值一欄（給了 `groups` 時改成每組一欄，組內各值相加），欄裡是 `value` 的合計。項目照 key 第一次出現的順序。
+
+每檔一項、資料來自不同結果時，在 `dataModel` 寫一個物件陣列，每項用引用接起來，再用 `each` 加上算好的欄位。元件用 `p/name` 這種路徑讀接進來的欄位：
 
 ```json
 "rows": [
-  { "p": { "@result": "p1", "path": "/stocks", "where": { "id": "2330" } }, "tags": ["台股", "持有"], "market": "TW" }
+  { "p": { "@result": "p1", "path": "/stocks", "where": { "id": "2330" } },
+    "q": { "@result": "q1", "path": "/quotes", "where": { "id": "2330" } },
+    "tags": ["台股", "個股", "持有"], "kind": "stock" }
 ],
 "stocks": { "@calc": "each", "of": { "@path": "/rows" }, "set": {
   "last": { "calc": "last", "of": "p/closes" },
-  "d1": { "calc": "changePercent", "of": "p/closes", "back": 1 },
+  "d1": { "calc": "changePercent", "of": "p/closes", "back": 1, "dates": "p/dates", "maxGapDays": 14 },
   "m1": { "calc": "changePercent", "of": "p/closes", "days": 30, "dates": "p/dates" }
 } }
+```
+
+一列一天一類、像 `{"columns": ["date", "name", "label", "buy", "sell", "net"], "rows": [["2026-12-01", "Foreign_Investor", ...], ...]}` 這樣的結果，用 `pivot` 整理成每天一項，再給 `Chart`、`Table` 或 `sum`：
+
+```json
+"days": { "@calc": "pivot", "of": { "@result": "f1", "path": "/rows" }, "columns": { "@result": "f1", "path": "/columns" },
+  "key": "date", "by": "name", "value": "net",
+  "groups": { "foreign": ["Foreign_Investor", "Foreign_Dealer_Self"], "trust": ["Investment_Trust"], "dealer": ["Dealer_self", "Dealer_Hedging"] } }
 ```
 
 篩選、排序、配色與切換的狀態也放在 `dataModel`，寫文字，例如 `"view": { "market": "all", "sort": "default", "palette": "tw" }`。選擇元件改的是這裡，不會傳回本機端。
 
 ## 連結
 
-只有 `Links` 會開連結。網址要是這個對話裡 `tars script run`、`file_read` 或 `mcp_call` 結果裡原樣出現過的 https 網址，可以引用，也可以完整照抄（結尾的標點也照抄）。網頁在新分頁開，旁邊標出網站。其他元件裡的網址只是文字。
+只有 `Links` 會開連結。網址要是這個對話裡 `tars script run`、`file_read` 或 `mcp_call` 結果裡原樣出現過的 https 網址，可以引用，也可以完整照抄（結尾的標點也照抄）。tars 照瀏覽器的解讀檢查每一個會變成網址的字串（含 `https:x.y`、夾 tab 或反斜線的寫法），引用進來的也一樣。網頁在新分頁開，旁邊標出網站。其他元件裡的網址只是文字。
 
 ## 元件
 
@@ -86,7 +99,7 @@ A2UI 基本元件（照官方 basic catalog）：
 | `Timeline` | 有日期的事項 | `items`，`show`：`upcoming`（今天以後）、`all`（已過的標示）、`next`（下一件，卡片展開時不顯示），`within`（每項底下的事項清單欄位），`dateField`、`textField`、`tagField`、`codeField`，`limit`，`empty` |
 | `Tile` | 一張可展開的卡片：名稱、標籤、數值、漲跌 | `title`，`code`，`tags`，`value`，`prefix`（例如幣別），`changes`：`[{ "label", "value" }]`（百分比），`children`，`detail`（展開後的元件 id） |
 | `Sparkline` | 走勢線；`size: large` 加上座標軸與數值表 | `values`，`dates`，`label`（1 到 6 段，照原樣接成圖的說明，空白自己寫），`valueLabel`，`trend`（決定顏色的漲跌值，1 到 3 個，用第一個有漲跌的，例如 `[近 1 月, 單日]`），`size` |
-| `Chart` | 折線圖或長條圖，最多 4 個數列 | `type`：`line`、`bar`，`title`，`labels` 與每個數列的 `values`；或 `items` 加 `labelField` 與每個數列的 `field`，`series`：`[{ "name", ... }]`，`unit` |
+| `Chart` | 折線圖或長條圖，最多 4 個數列 | `type`：`line`、`bar`，`title`，`labels` 與每個數列的 `values`；或 `items` 加 `labelField` 與每個數列的 `field`，`labelFormat`（例如 `monthDay`），`series`：`[{ "name", ... }]`，`unit` |
 | `Table` | 表格 | `rows`，`columns`：`[{ "field", "label", "format" }]`，`caption`，`limit` |
 | `Links` | 外部連結 | `items`，`titleField`、`urlField`、`sourceField`、`dateField`（預設 `title`、`url`、`source`、`date`），`closedLimit`（卡片收合時顯示幾則），`empty` |
 | `Facts` | 幾組標籤與數值 | `items`：`[{ "label", "parts" 或 "range", "empty" }]`，`range` 是 `{ "low", "high", "value", "format" }` |
@@ -94,9 +107,9 @@ A2UI 基本元件（照官方 basic catalog）：
 | `Metric` | 一個數字與它的變動 | `label`，`value`，`format`，`prefix`，`suffix`，`change`，`changeLabel` |
 | `Badge` | 一個短標籤 | `text` |
 
-`format`：`text`、`number`（千分位）、`raw`（數字照原樣，不加千分位）、`signed`（帶正負號）、`percent`（帶正負號的百分比）、`date`。漲跌除了顏色，也用正負號與文字表示。
+`format`：`text`、`number`（千分位）、`raw`（數字照原樣，不加千分位）、`signed`（帶正負號）、`percent`（帶正負號的百分比）、`date`、`monthDay`（`YYYY-MM-DD` 寫成 `MM-DD`）。漲跌除了顏色，也用正負號與文字表示。
 
 ## 檢查與上限
 
-- 輸入上限 64 KiB、300 個元件、16 層；填好資料後的畫面上限 1 MiB。超過時少放幾項、縮短期間或只引用需要的路徑。
+- 輸入上限 64 KiB、300 個元件、16 層；填好資料後的畫面上限 1 MiB，引用與計算填入的資料邊填邊算。同一份結果不要整份引用好幾次，要用時寫一次再用 `@path` 讀。超過時少放幾項、縮短期間或只引用需要的路徑。
 - 工具回錯時，錯誤會指出哪個欄位、為什麼。照錯誤改好再呼叫一次，不要改抄數字。

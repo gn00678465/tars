@@ -23,8 +23,10 @@ export const UI_DAYS_AFTER = 5;
 export interface CalcArgs {
   readonly back?: number;
   readonly days?: number;
-  /** For `days`: the dates, YYYY-MM-DD, one to a value. */
+  /** For `days` and `maxGapDays`: the dates, YYYY-MM-DD, one to a value. */
   readonly dates?: readonly unknown[];
+  /** A change whose base is dated more than this many days before the last value has none. */
+  readonly maxGapDays?: number;
 }
 
 const isNumber = (v: unknown): v is number => typeof v === "number" && Number.isFinite(v);
@@ -32,11 +34,11 @@ const isNumber = (v: unknown): v is number => typeof v === "number" && Number.is
 const daysBetween = (from: string, to: string) =>
   (Date.parse(`${to}T00:00:00Z`) - Date.parse(`${from}T00:00:00Z`)) / 86_400_000;
 
-/** The value `days` back from the last, within [days − UI_DAYS_BEFORE, days + UI_DAYS_AFTER]. */
+/** The index `days` back from the last, within [days − UI_DAYS_BEFORE, days + UI_DAYS_AFTER]. */
 function baseByDays(values: readonly unknown[], dates: readonly unknown[], days: number) {
   const last = dates[values.length - 1];
   if (typeof last !== "string") return undefined;
-  let base: unknown;
+  let base: number | undefined;
   let off = Infinity;
   for (let i = 0; i < values.length - 1; i++) {
     const d = dates[i];
@@ -45,7 +47,7 @@ function baseByDays(values: readonly unknown[], dates: readonly unknown[], days:
     if (back < days - UI_DAYS_BEFORE || back > days + UI_DAYS_AFTER) continue;
     if (Math.abs(back - days) < off) {
       off = Math.abs(back - days);
-      base = values[i];
+      base = i;
     }
   }
   return base;
@@ -83,10 +85,18 @@ export function calc(op: UiCalc, values: readonly unknown[], args: CalcArgs = {}
     case "change":
     case "changePercent": {
       const now = values.at(-1);
-      const base =
+      const at =
         args.days !== undefined && args.dates !== undefined
           ? baseByDays(values, args.dates, args.days)
-          : values[values.length - 1 - (args.back ?? 1)];
+          : values.length - 1 - (args.back ?? 1);
+      if (at === undefined || at < 0) return null;
+      if (args.maxGapDays !== undefined) {
+        const from = args.dates?.[at];
+        const to = args.dates?.[values.length - 1];
+        if (typeof from !== "string" || typeof to !== "string") return null;
+        if (!(daysBetween(from, to) <= args.maxGapDays)) return null;
+      }
+      const base = values[at];
       if (!isNumber(now) || !isNumber(base)) return null;
       if (op === "change") return now - base;
       return base === 0 ? null : ((now - base) / Math.abs(base)) * 100;
@@ -104,7 +114,15 @@ export function trendOf(v: unknown): Trend {
 }
 
 /** raw writes a number as it came, no grouping: a year, a code, a range as the result gave it. */
-export const UI_FORMATS = ["text", "number", "raw", "signed", "percent", "date"] as const;
+export const UI_FORMATS = [
+  "text",
+  "number",
+  "raw",
+  "signed",
+  "percent",
+  "date",
+  "monthDay",
+] as const;
 export type UiFormat = (typeof UI_FORMATS)[number];
 
 const plain = (v: number) => v.toLocaleString("zh-TW", { maximumFractionDigits: 4 });
@@ -115,6 +133,8 @@ const plain = (v: number) => v.toLocaleString("zh-TW", { maximumFractionDigits: 
  */
 export function formatValue(v: unknown, format: UiFormat = "text"): string {
   if (v === null || v === undefined) return "—";
+  if (format === "monthDay")
+    return typeof v === "string" && /^\d{4}-\d{2}-\d{2}$/.test(v) ? v.slice(5) : formatValue(v);
   if (format === "text" || format === "date") return isNumber(v) ? plain(v) : String(v);
   if (!isNumber(v)) return "—";
   if (format === "number") return plain(v);
@@ -129,8 +149,9 @@ export function formatValue(v: unknown, format: UiFormat = "text"): string {
 export function fieldOf(item: unknown, field: string): unknown {
   let v: unknown = item;
   for (const key of field === "" ? [] : field.split("/")) {
-    if (typeof v !== "object" || v === null) return undefined;
-    v = Array.isArray(v) ? v[Number(key)] : (v as Record<string, unknown>)[key];
+    if (typeof v !== "object" || v === null || !Object.hasOwn(v, key)) return undefined;
+    if (Array.isArray(v) && !/^\d+$/.test(key)) return undefined;
+    v = (v as Record<string, unknown>)[key];
   }
   return v;
 }
