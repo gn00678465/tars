@@ -103,7 +103,7 @@ const MARKET = `# /// script
 # name = "market"
 # summary = "e2e: finmind-market price and institutional output, and quotes with news"
 # effects = "read-only"
-# args = "query --dataset price | query --dataset institutional | quotes"
+# args = "query --dataset price | query --dataset institutional | quotes; e2e is the trial"
 # outputs = "one line of JSON, in finmind-market's formats for query"
 # exit = { 0 = "ok", 2 = "usage" }
 # ///
@@ -120,6 +120,8 @@ if args[:2] == ["query", "--dataset"] and len(args) == 3 and args[2] in ("price"
     print(json.dumps(DATA[args[2]], ensure_ascii=False))
 elif args == ["quotes"]:
     print(json.dumps(DATA["quotes"], ensure_ascii=False))
+elif args == ["e2e"]:
+    print("trial: price, institutional and quotes ready")
 else:
     print("usage: query --dataset price|institutional, or quotes", file=sys.stderr)
     sys.exit(2)
