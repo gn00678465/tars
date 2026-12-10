@@ -6,7 +6,7 @@
 const POSES = {
   /** Working: a step, a turn, a compaction running. */
   rolling: "tars-sprite wheel sm",
-  /** Waiting on the owner: the empty page, a turn waiting on an approval or an answer. */
+  /** Waiting on the owner: the empty page, a turn waiting on an approval. */
   standing: "tars-sprite idle",
   /** The idle sprite's first frame, still: the sidebar's brand, a turn that ended. */
   still: "tars-mark",

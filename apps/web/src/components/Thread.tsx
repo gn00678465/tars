@@ -543,7 +543,7 @@ function TurnRow({
   const took = turnElapsed(status, time, now);
   const inner = (
     <>
-      {/* TARS rolls while the turn runs, stands while it waits on the owner, is still once it ends. */}
+      {/* TARS rolls while the turn runs, stands while it waits on an approval, is still once it ends. */}
       <TarsMark pose={status !== "started" ? "still" : waiting ? "standing" : "rolling"} />
       <span className="turn-text">
         {TURN_TEXT[status]}
@@ -640,7 +640,9 @@ function TurnView({
       {status === undefined ? null : (
         <TurnRow
           status={status}
-          waiting={phase === "waiting_approval"}
+          // The local end says waiting_approval for a question too; the owner asked TARS to stand
+          // for an approval only.
+          waiting={phase === "waiting_approval" && wait?.kind !== "question"}
           time={time}
           localNow={ctx.localNow}
           open={open}

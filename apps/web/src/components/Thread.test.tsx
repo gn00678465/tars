@@ -1344,6 +1344,18 @@ test("TARS is drawn in each state that shows it, in its pose", async () => {
       ".turn",
       "standing",
     ],
+    [
+      "等待提問回答",
+      started(
+        "waiting_approval",
+        [user(1), call(2, "c1", "ask_owner", '{"title":"選哪一個方案"}')],
+        {
+          questions: [{ question: question(), arrived: 0 }],
+        },
+      ),
+      ".turn",
+      "rolling",
+    ],
     ["工具執行中", steps([undefined]), ".tool-step-summary", "rolling"],
     ["回合結束", turnState({ state: "completed", turn: T }, [user(1), reply(2)]), ".turn", "still"],
     ["壓縮中", { ...compacted(), compacting: true }, ".turn-status", "rolling"],
