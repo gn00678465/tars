@@ -1,3 +1,5 @@
+import { PROTOCOL_VERSION } from "../src/index.ts";
+
 export const ID = "01a1fd71-be41-71e7-809a-4bb1e568ad68";
 export const CONN = "3f2b8c1e-9a4d-4e2f-8b6a-1c2d3e4f5a6b";
 export const HASH = "a".repeat(64);
@@ -29,7 +31,7 @@ export const wikiOkPage = {
 };
 
 export const msg = (kind: string, p: object, extra: object = {}) => ({
-  v: 1,
+  v: PROTOCOL_VERSION,
   id: ID,
   kind,
   ...extra,

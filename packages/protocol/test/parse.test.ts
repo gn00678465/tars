@@ -13,7 +13,9 @@ import {
   parseFrame,
   parseRelayFrame,
   parseServer,
+  parseVersionNack,
   PRICE_WARNS,
+  PROTOCOL_VERSION,
   SKILL_TEXT,
   SKILLS,
   skillInvocationText,
@@ -264,8 +266,13 @@ describe("not a message", () => {
       expect(reason(parse(raw))).toBe("bad_message");
   });
 
-  test("v that is not 1 is a version mismatch, for either side", () => {
-    for (const v of [2, 0, "1", undefined]) {
+  test("v that is not this version is a version mismatch, for either side", () => {
+    for (const v of [
+      PROTOCOL_VERSION + 1,
+      PROTOCOL_VERSION - 1,
+      String(PROTOCOL_VERSION),
+      undefined,
+    ]) {
       expect(reason(parseClient(JSON.stringify({ ...CLIENT.hello, v })))).toBe("version");
       expect(reason(parseServer(JSON.stringify({ ...SERVER.ack, v })))).toBe("version");
     }
@@ -296,9 +303,25 @@ test("no parse function throws, whatever it is given", () => {
   expect(reason(checkClient(BigInt(1)))).toBe("bad_message");
 });
 
+test("a hello refused as another version is read in any version; nothing else is", () => {
+  const refusal = (v: unknown, p: object = { reason: "version", need: "local" }) =>
+    JSON.stringify({ v, id: ID, kind: "nack", re: CONN, p });
+  for (const v of [1, PROTOCOL_VERSION, PROTOCOL_VERSION + 1]) {
+    expect(parseVersionNack(refusal(v))).toEqual({ re: CONN, need: "local" });
+  }
+  expect(reason(parseServer(refusal(1)))).toBe("version");
+  expect(parseVersionNack(refusal(1, { reason: "version" }))).toEqual({ re: CONN, need: "client" });
+  expect(parseVersionNack(refusal(1, { reason: "busy" }))).toBeUndefined();
+  expect(parseVersionNack(refusal("1"))).toBeUndefined();
+  expect(
+    parseVersionNack(JSON.stringify({ v: 1, id: ID, kind: "ack", re: CONN, p: {} })),
+  ).toBeUndefined();
+  expect(parseVersionNack("{")).toBeUndefined();
+});
+
 test("checkClient: a frame's m checked like a raw message", () => {
   expect(reason(checkClient(CLIENT.hello))).toBe("ok");
-  expect(reason(checkClient({ ...CLIENT.hello, v: 2 }))).toBe("version");
+  expect(reason(checkClient({ ...CLIENT.hello, v: PROTOCOL_VERSION + 1 }))).toBe("version");
   expect(reason(checkClient({ ...CLIENT.hello, extra: 1 }))).toBe("bad_message");
 });
 

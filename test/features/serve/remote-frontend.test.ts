@@ -197,7 +197,7 @@ describe("RemoteFrontend: approvals", () => {
     hash = "a".repeat(64),
     approvalId = APPROVAL_ID,
   ) => ({
-    v: PROTOCOL_VERSION as 1,
+    v: PROTOCOL_VERSION as typeof PROTOCOL_VERSION,
     id: `d-${decision}-${hash.slice(0, 2)}`,
     kind: "approval.decide" as const,
     p: { approvalId, decision, hash },

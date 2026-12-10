@@ -1,5 +1,6 @@
 import {
   parseServer,
+  parseVersionNack,
   PENDING_IDS,
   PROTOCOL_VERSION,
   type ClientKind,
@@ -254,7 +255,13 @@ export class Socket {
         return;
       }
       const parsed = parseServer(e.data);
-      if (!parsed.ok) return;
+      if (!parsed.ok) {
+        // A local end of another version refuses hello in its own version.
+        const refused = parsed.reason === "version" ? parseVersionNack(e.data) : undefined;
+        if (refused !== undefined && refused.re === this.helloId)
+          this.state("version", { need: refused.need });
+        return;
+      }
       const m = parsed.value;
       if (m.kind === "hello" && m.re !== undefined && m.re === this.helloId) {
         this.open = true;

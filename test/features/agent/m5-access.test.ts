@@ -1,7 +1,7 @@
 // M5-D2–D4: full access and allow-for-this-conversation on the page, and the danger list that
 // asks in every mode (T100, T102, T104, T106, T138).
 import { afterEach, describe, expect, test } from "bun:test";
-import { parseClient } from "@tars/protocol";
+import { parseClient, PROTOCOL_VERSION } from "@tars/protocol";
 import * as approvals from "../../../src/features/agent/approvals.ts";
 import { ruleFor } from "../../../src/features/agent/core/grants.ts";
 import { REUSED_NOTE } from "../../../src/features/agent/idempotency.ts";
@@ -397,7 +397,7 @@ describe("T104 scope 的決定", () => {
   test("T104(a) 協定：denied 加 scope 不合法", () => {
     const m = (decision: string) =>
       JSON.stringify({
-        v: 1,
+        v: PROTOCOL_VERSION,
         id: "m1",
         kind: "approval.decide",
         p: { approvalId: "a1", decision, hash: "a".repeat(64), scope: "conversation" },

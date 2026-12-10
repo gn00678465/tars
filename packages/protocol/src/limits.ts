@@ -1,4 +1,5 @@
-export const PROTOCOL_VERSION = 1;
+/** 2: WireContext has no stopRatio (stage 23). */
+export const PROTOCOL_VERSION = 2;
 /** One message; the DO, the local end and the page all take it from here. */
 export const MESSAGE_BYTES = 262_144;
 /**

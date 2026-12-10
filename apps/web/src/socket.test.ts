@@ -190,6 +190,41 @@ describe("Socket: which reconnect, and a version the local end does not speak", 
       expect(h.socket.send("conv.list")).toBeUndefined();
     },
   );
+
+  test.each([
+    ["an older local end, in its version", PROTOCOL_VERSION - 1, "local"],
+    ["a newer local end, in its version", PROTOCOL_VERSION + 1, "client"],
+  ] as const)("hello refused by %s: says which side", (_, v, need) => {
+    const h = socketHarness();
+    h.socket.start();
+    h.last().onopen?.();
+    const hello = h.last().messages()[0];
+    h.last().receive({ v, id: "s-1", kind: "nack", re: hello?.id, p: { reason: "version", need } });
+    expect(h.events.at(-1)).toEqual({ type: "connection", connection: "version", need });
+  });
+
+  test("another version's message that is not hello's refusal is still dropped", () => {
+    const h = socketHarness();
+    h.socket.start();
+    h.last().onopen?.();
+    const hello = h.last().messages()[0];
+    const before = h.events.length;
+    h.last().receive({
+      v: PROTOCOL_VERSION - 1,
+      id: "s-1",
+      kind: "nack",
+      re: "other",
+      p: { reason: "version" },
+    });
+    h.last().receive({
+      v: PROTOCOL_VERSION - 1,
+      id: "s-2",
+      kind: "hello",
+      re: hello?.id,
+      p: { epoch: "e", tars: "0" },
+    });
+    expect(h.events.slice(before)).toEqual([]);
+  });
 });
 
 describe("Socket: telling an expired login from a dead network", () => {

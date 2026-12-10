@@ -355,14 +355,19 @@ export class Dispatch {
     }
     const parsed = checkClient(raw);
     if (!parsed.ok) {
+      if (parsed.reason !== "version") return this.reply(conn, "nack", parsed.reason, re);
       const v = (raw as { v?: unknown } | null)?.v;
       const need = typeof v === "number" && v > PROTOCOL_VERSION ? "local" : "client";
-      return this.reply(
-        conn,
+      const refusal = message(
+        this.d.hub,
         "nack",
-        parsed.reason,
-        re,
-        parsed.reason === "version" ? need : undefined,
+        { reason: "version", need },
+        re === undefined ? {} : { re },
+      );
+      // In the page's own version: a page older than this end reads no other.
+      return this.d.hub.send(
+        conn,
+        Number.isInteger(v) ? ({ ...refusal, v } as ServerMessage) : refusal,
       );
     }
     const m = parsed.value;

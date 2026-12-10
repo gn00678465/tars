@@ -4,6 +4,7 @@ import { cpSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import {
   parseServer,
+  parseVersionNack,
   PROTOCOL_VERSION,
   skillInvocationText,
   SKILL_TEXT,
@@ -277,6 +278,22 @@ describe("Dispatch: connections", () => {
       m: { v: PROTOCOL_VERSION + 1, id: "v-1", kind: "hello", p: {} },
     });
     expect(reply(s, CONN_A, "v-1")?.p).toEqual({ reason: "version", need: "local" });
+  });
+
+  test("an older page's hello is refused in its own version, asking for a newer page", async () => {
+    const s = await setup();
+    await s.open(CONN_A);
+    const old = PROTOCOL_VERSION - 1;
+    await s.d.onFrame({ t: "msg", conn: CONN_A, m: { v: old, id: "v-0", kind: "hello", p: {} } });
+    expect(reply(s, CONN_A, "v-0")).toMatchObject({
+      v: old,
+      kind: "nack",
+      p: { reason: "version", need: "client" },
+    });
+    expect(parseVersionNack(JSON.stringify(reply(s, CONN_A, "v-0")))).toEqual({
+      re: "v-0",
+      need: "client",
+    });
   });
 
   test("SIGINT's stop aborts the turn and waits for its cleanup", async () => {
