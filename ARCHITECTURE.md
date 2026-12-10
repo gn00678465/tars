@@ -4,7 +4,7 @@
 
 ## 系統拓樸與信任邊界
 
-tars 刻意將所有個人資料、對話紀錄、金鑰與執行環境留在擁有者的電腦上；雲端只承擔無狀態轉送，不儲存任何內容。
+tars 刻意將所有個人資料、對話紀錄、金鑰與執行環境留在擁有者的電腦上。雲端只負責轉送：Durable Object 保存連線狀態（每條 WebSocket 的角色標記、`lastSeenAt`、`localSince` 與已退役的連線 id），讓休眠喚醒後能重建，不保存對話內容。
 
 ```mermaid
 flowchart TB
@@ -13,8 +13,8 @@ flowchart TB
   end
 
   subgraph Edge["轉送層（apps/web/worker）"]
-    W["Cloudflare Worker（index / route / identity）"]
-    DO["Durable Object（relay.ts，僅轉送）"]
+    W["Cloudflare Worker（index.ts + identity.ts：驗證後轉交）"]
+    DO["Durable Object（relay.ts + route.ts：轉送訊框，只存連線狀態）"]
     W --> DO
   end
 
@@ -32,8 +32,8 @@ flowchart TB
     Core --> DB
   end
 
-  UI -- "Cloudflare Access JWT + WSS" --> W
-  Link -- "用戶端憑證 mTLS + WSS" --> DO
+  UI -- "/ws：Cloudflare Access JWT + WSS" --> W
+  Link -- "/link：用戶端憑證 mTLS + WSS" --> W
 ```
 
 - **信任邊界 1（瀏覽器 → 轉送層）**：Worker 驗證 Cloudflare Access JWT 與 `Origin`；未通過直接拒絕。
@@ -43,7 +43,7 @@ flowchart TB
 
 ## 啟動流程與單一實例鎖
 
-`tars chat` 與 `tars serve` 共用同一套引擎啟動流程（`src/features/agent/host.ts` 的 `openEngine`），並透過 `<TARS_DATA_DIR>/agent/lock.db`（`PRAGMA locking_mode=EXCLUSIVE`）保證整個資料目錄同時只有一個寫入行程，因此 `tars chat` 與 `tars serve` 不能同時執行。
+`tars chat` 與 `tars serve` 共用同一套引擎啟動流程（`src/features/agent/host.ts` 的 `openEngine`），並透過 `<TARS_DATA_DIR>/agent/lock.db`（`PRAGMA locking_mode=EXCLUSIVE`）保證 `agent.db` 同時只有一個寫入行程。持有這把鎖的是 `tars chat`、`tars serve` 與封存、刪除指令，因此 `tars chat` 與 `tars serve` 不能同時執行；`tars cost adjust` 不拿鎖，靠 SQLite 的 `IMMEDIATE` 交易與 guard 的預約排隊。`tars wiki sync` 寫的是 `wiki/` 與 `wiki.db`，另用 `wiki-lock.db` 互斥，可以和 `tars serve` 同時執行。
 
 1. **取得獨佔鎖**：鎖住 `lock.db` 並寫入行程資訊至 `lock.json`。
 2. **開啟資料庫與遷移**：開啟 `agent.db`（WAL 模式、`foreign_keys=ON`、`secure_delete=ON`），依序執行 `src/features/agent/db.ts` 的 `MIGRATIONS` 並更新 `meta.schema_version`。
@@ -61,15 +61,16 @@ flowchart TB
 | --- | --- |
 | `host.ts`、`chat.ts`、`start.ts` | 組合 `EngineHost`、管理終端對話入口與啟動流程 |
 | `frontend.ts`、`tty-frontend.ts` | 定義前端抽象介面與終端實作（網頁端對應 `serve/remote-frontend.ts`） |
-| `core/engine.ts` | 回合主控迴圈，整合 `@earendil-works/pi-durable`、`pi-ai`、`chord`，單一對話一次只跑一個工具呼叫，並處理溢位壓縮重試 |
-| `core/guard.ts` | 模型請求前的預算（每日上限、回合上限、配額停止線）與 `max_requests_per_turn` 守門 |
+| `core/engine.ts` | 回合主控迴圈，整合 `@earendil-works/pi-durable`、`pi-ai`、`chord`，單一對話一次只跑一個工具呼叫。對話壓縮交給 Pi：用量超過 `context_compact_ratio` 門檻，或 provider 回報溢位時由 Pi 壓縮；Pi 一次 run 只處理一次溢位，引擎再以 `continue` 重開一次 run（結束原因 `context_overflow`） |
+| `core/guard.ts` | 每一次模型請求前（含重試與 Pi 的壓縮摘要請求）的預算預約（每日上限、回合上限、配額停止線）與 `max_requests_per_turn` 守門。provider 額度把 `wiki.db` 記下的 wiki sync 花費一併計入，讀不到時拒絕送出（`budget_unreadable`）；請求在送出前被拒時，回合以 guard 的原因結束 |
 | `core/gate.ts`、`core/grants.ts` | 動作核准決策中心：實作核准模式（Manual / Auto / 全面放行）、此對話皆允許、六條免核准路徑與硬編碼危險清單 |
 | `core/harness.ts`、`core/extension.ts`、`core/mcp-plugin.ts` | 銜接 Pi Durable runtime、載入內建 Plugin 與掛載 Remote MCP 工具 |
 | `core/models.ts`、`core/cache-point.ts`、`core/project.ts` | 模型解析、prompt cache 切點與狀態投影 |
 | `tars-tool.ts` | 內建 `tars` 工具的嚴格白名單分類器（`SUBCOMMANDS`），回傳 `allow`、`approve` 或 `refuse` |
 | `tools.ts`、`ui-form.ts`、`ui-view.ts`、`question.ts`、`questions.ts` | 工具派發、唯一對模型公開的顯示類工具 `ui_show`、以及 `ask_owner` 提問卡管理 |
 | `approvals.ts`、`idempotency.ts` | 核准卡生命週期與 `TARS_IDEMPOTENCY_KEY` 去重鍵管理（僅 `external-write` 沿用，擁有者拒絕後結束沿用） |
-| `db.ts`、`store.ts`、`ledger.ts`、`compaction.ts`、`reconcile.ts` | SQLite 遷移、對話讀寫、花費帳本、自動壓縮與重啟對帳 |
+| `db.ts`、`store.ts`、`ledger.ts`、`reconcile.ts` | SQLite 遷移、對話讀寫、花費帳本與重啟對帳 |
+| `compaction.ts` | 文字中段截斷（`clipMiddle`）與標籤跳脫（`escTags`），供 wiki 證據與頁面共用；檔名與對話壓縮無關 |
 | `config.ts`、`catalog.ts`、`models-command.ts`、`cost-command.ts`、`setup-command.ts` | `config.toml` 解析與範本、`models.json` 價目與 CLI 管理指令 |
 
 ### 2. 一次回合與工具呼叫的資料流
@@ -85,20 +86,24 @@ sequenceDiagram
 
   User->>FE: 送出訊息
   FE->>Engine: 開始回合（turn）
-  Engine->>Guard: 檢查預算、價目時效與請求上限
-  Guard-->>Engine: 放行（或拒絕並結束回合）
-  Engine->>Engine: 呼叫模型提供者（串流 delta）
-  Engine->>Gate: 分類工具呼叫（白名單 / 影響等級 / 危險清單）
-  alt 免核准
-    Gate-->>Engine: 直接放行
-  else 需要動作核准
-    Gate->>FE: 推送核准卡（含本次動作與影響）
-    User->>FE: 核准（單次 / 此對話皆允許）或拒絕
-    FE-->>Gate: 回傳決定
+  loop 每一次模型請求（含重試與 Pi 的壓縮摘要）
+    Engine->>Guard: 預約預算（含 wiki sync 花費）、檢查價目時效與請求上限
+    Guard-->>Engine: 放行（拒絕時回合以 guard 的原因結束）
+    Engine->>Engine: 呼叫模型提供者（串流 delta）；超過門檻或溢位時由 Pi 壓縮
+    opt 模型要求工具呼叫（一次一個）
+      Engine->>Gate: 分類工具呼叫（白名單 / 影響等級 / 危險清單）
+      alt 免核准
+        Gate-->>Engine: 直接放行
+      else 需要動作核准
+        Gate->>FE: 推送核准卡（含本次動作與影響）
+        User->>FE: 核准（單次 / 此對話皆允許）或拒絕
+        FE-->>Gate: 回傳決定（拒絕則不執行）
+      end
+      Gate->>Exec: 沙盒執行腳本（附去重鍵）或呼叫 MCP 工具
+      Exec-->>Engine: 回傳經遮罩與截斷（tool_result_bytes）的結果
+    end
   end
-  Gate->>Exec: 沙盒執行腳本（附去重鍵）或呼叫 MCP 工具
-  Exec-->>Engine: 回傳經遮罩與截斷（tool_result_bytes）的結果
-  Engine-->>FE: 續跑模型並推送最終回覆
+  Engine-->>FE: 推送最終回覆
 ```
 
 ### 3. 沙盒腳本庫（`src/features/script/`）
@@ -140,6 +145,13 @@ sequenceDiagram
 | `questions` | 提問卡（`ask_owner`）狀態與擁有者回覆 |
 | `usage`、`adjustments`、`deletions` | 模型用量與花費帳本、手動校正與封存刪除紀錄（刪除對話內容後仍保留花費） |
 | `mcp_servers`、`mcp_tool_policies` | Remote MCP server 設定、釘選雜湊與工具層級核准策略 |
+
+### `wiki.db` 與兩庫之間的依賴
+
+`wiki.db`（`src/features/wiki/db.ts`）存放 sync 進度、wiki 自己的用量與兩套搜尋索引。它的 `turns`、`usage` 沿用 `agent.db` 的表名與欄位，讓 `ledger.ts` 不改就能用；這裡的一個 turn 是一批 sync 工作。兩庫各有一個寫入者，互相只讀：
+
+- `tars wiki sync` 讀 `agent.db` 的對話回合當作來源，只寫 `wiki.db` 與 `wiki/`。
+- 對話引擎的 guard 讀 `wiki.db` 的用量，把 wiki sync 的花費計入同一個 provider 額度，只寫 `agent.db`。
 
 ### `config.toml` 區段總覽
 
