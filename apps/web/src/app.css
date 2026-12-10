@@ -299,9 +299,10 @@
     background-position: -256px 0;
   }
 }
+/* !important: each pose's rule (.idle's duration, .sm, .turn, .empty-state) outranks this one. */
 @media (prefers-reduced-motion: reduce) {
   .tars-sprite {
-    animation: none;
+    animation: none !important;
     background-position: 0 0;
   }
 }

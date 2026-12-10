@@ -13,7 +13,7 @@ const ui = readdirSync(join(dir, "ui"))
 /** The reduced-motion block that stops the overlays: its selectors, each on its own. */
 function stopped(): string[] {
   const blocks = css.split("@media (prefers-reduced-motion: reduce)").slice(1);
-  const block = blocks.find((b) => b.includes("animation: none !important"));
+  const block = blocks.find((b) => b.includes(".voice-halo"));
   if (block === undefined) return [];
   const head = block.slice(block.indexOf("{") + 1, block.indexOf("{", block.indexOf("{") + 1));
   return head
@@ -41,4 +41,10 @@ test("T125 (a): app.css stops the overlays and the voice halo under reduced moti
   expect(selectors).toEqual(expect.arrayContaining([".voice-halo", ".voice-bars i"]));
   for (const slot of slots) expect(ui, slot).toContain(`data-slot="${slot}"`);
   expect(css).toMatch(/animation: none !important;\s*transition: none !important;/);
+});
+
+test("app.css stops every TARS sprite under reduced motion, over each pose's own animation", () => {
+  expect(css).toMatch(
+    /@media \(prefers-reduced-motion: reduce\) \{\s*\.tars-sprite \{\s*animation: none !important;/,
+  );
 });

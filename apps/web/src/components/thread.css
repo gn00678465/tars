@@ -98,6 +98,13 @@
   height: 16px;
   background-size: 64px 16px;
 }
+/* Standing while the turn waits on an approval: the row's 16 px, like the wheel it replaces. */
+.turn .tars-sprite.idle {
+  width: 16px;
+  height: 16px;
+  background-size: 64px 16px;
+  animation-name: tars-sprite-play-sm;
+}
 .turn .turn-text {
   flex: 1;
   min-width: 0;

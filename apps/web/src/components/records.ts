@@ -374,17 +374,20 @@ export function waitingText(
   questions: readonly QuestionCard[],
   conv: string | undefined,
   running: boolean,
-): { text: string; icon: IconName } | undefined {
+): { kind: "question" | "approval"; text: string; icon: IconName } | undefined {
   const ids = new Set(calls.map((c) => c.callId));
   const q = questions.find(
     (x) => x.question.conv === conv && x.resolved === undefined && ids.has(x.question.callId),
   );
-  if (q !== undefined) return { text: `等待回覆：${q.question.title}`, icon: "message" };
+  if (q !== undefined)
+    return { kind: "question", text: `等待回覆：${q.question.title}`, icon: "message" };
   const c = cards.find(
     (x) =>
       x.approval.conv === conv &&
       x.resolved === undefined &&
       (x.approval.callId === undefined ? running : ids.has(x.approval.callId)),
   );
-  return c === undefined ? undefined : { text: `${toolOf(c.approval)}：等待核准`, icon: "note" };
+  return c === undefined
+    ? undefined
+    : { kind: "approval", text: `${toolOf(c.approval)}：等待核准`, icon: "note" };
 }

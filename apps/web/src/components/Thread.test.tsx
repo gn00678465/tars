@@ -11,6 +11,7 @@ import { afterEach, expect, test, vi } from "vite-plus/test";
 import { render } from "../render.ts";
 import { type Card, initial, type QuestionCard, type State } from "../state.ts";
 import { effortName } from "./RunSetup.tsx";
+import { type TarsPose, tarsMarkSelector } from "./TarsMark.tsx";
 import { forkTarget, Thread as Rows } from "./Thread.tsx";
 import { inScroller, noticeTone } from "../testing.ts";
 
@@ -96,8 +97,8 @@ const openSteps = (root: HTMLElement) => click(root.querySelector("button.proc.s
 /** A tool step's line: who, its result in words, the words' tone, its leading icon. */
 /** A step's icon: lucide's name for it, or the rolling TARS while it runs. */
 const stepIcon = (e: Element) =>
-  e.querySelector(".tool-step-summary .tars-sprite.wheel") !== null
-    ? "tars-sprite"
+  e.querySelector(`.tool-step-summary ${tarsMarkSelector("rolling")}`) !== null
+    ? "TarsMark rolling"
     : e
         .querySelector(".tool-step-summary svg")
         ?.getAttribute("class")
@@ -138,7 +139,7 @@ test("T121 (a): each end state of a tool call in words; an interrupted call is �
     ["執行 tars 指令", "已略過", "", "lucide-square-terminal"],
     ["已擋下", "沒有執行", "warn", "lucide-square-terminal"],
     ["執行 tars 指令", "結果不明", "warn", "lucide-square-terminal"],
-    ["正在執行 tars 指令", "執行中", "", "tars-sprite"],
+    ["正在執行 tars 指令", "執行中", "", "TarsMark rolling"],
   ]);
   expect(root.textContent).not.toContain("中斷");
 });
@@ -344,7 +345,7 @@ test("mobile-02: a running turn's timeline has its steps, the loader on the one 
     "思考:DIV",
     "已呼叫 MCP search/web:lucide-globe",
     "思考:DIV",
-    "正在呼叫 MCP calendar/list_events:tars-sprite",
+    "正在呼叫 MCP calendar/list_events:TarsMark rolling",
   ]);
   expect(root.querySelector(".thought svg")?.getAttribute("class")).toContain("lucide-lightbulb");
 });
@@ -375,8 +376,8 @@ test("T115: the turn row: 已完成 · 42s, 處理中 counting each second on th
     />,
   );
   expect(turnText(done.root)).toBe("已完成 · 42s");
-  expect(done.root.querySelector(".turn .tars-mark")).not.toBeNull();
-  expect(done.root.querySelector(".turn .tars-sprite")).toBeNull();
+  expect(done.root.querySelector(`.turn ${tarsMarkSelector("still")}`)).not.toBeNull();
+  expect(done.root.querySelector(`.turn ${tarsMarkSelector("rolling")}`)).toBeNull();
   done.unmount();
 
   vi.useFakeTimers({ toFake: ["setInterval", "clearInterval", "Date"] });
@@ -392,7 +393,7 @@ test("T115: the turn row: 已完成 · 42s, 處理中 counting each second on th
     />,
   );
   expect(turnText(running.root)).toBe("處理中 · 12s");
-  expect(running.root.querySelector(".turn .tars-sprite.wheel")).not.toBeNull();
+  expect(running.root.querySelector(`.turn ${tarsMarkSelector("rolling")}`)).not.toBeNull();
   await act(async () => void vi.advanceTimersByTime(1_000));
   expect(turnText(running.root)).toBe("處理中 · 13s");
   running.unmount();
@@ -1186,7 +1187,7 @@ test("E3: 壓縮中 while it runs; its end, when not a summary, is a card saying
   const line = await render(<Thread state={{ ...compacted(), compacting: true }} />);
   const status = line.root.querySelector(".turn-status");
   expect([status?.textContent, status?.getAttribute("role")]).toEqual(["壓縮中…", "status"]);
-  expect(status?.querySelector(".tars-sprite.wheel")).not.toBeNull();
+  expect(status?.querySelector(tarsMarkSelector("rolling"))).not.toBeNull();
   const ends: [NonNullable<State["compactEnd"]>, string, string][] = [
     [
       { state: "skipped" },
@@ -1320,8 +1321,53 @@ test("a reply's own usage sits above its buttons; a tool-only step's stays where
 
 test("the empty page keeps its sprite and has no style", async () => {
   const { root } = await render(<Thread state={{ ...initial, connection: "open" }} />);
-  expect(root.querySelector(".empty-state .tars-sprite")?.className).toBe("tars-sprite idle");
+  expect(root.querySelector(`.empty-state ${tarsMarkSelector("standing")}`)).not.toBeNull();
   expect(root.querySelector("[style], style")).toBeNull();
+});
+
+// a566be3, b568841, 82467ac: redesigns dropped TARS from these places one by one. Each draws it
+// through TarsMark, in the pose the state calls for; the sidebar's is App.test.tsx's.
+test("TARS is drawn in each state that shows it, in its pose", async () => {
+  type Phase = NonNullable<State["turn"]>["phase"];
+  const started = (phase: Phase, items = [user(1)], over: Partial<State> = {}) =>
+    turnState({ state: "started", turn: T, phase }, items, over);
+  const cases: [string, State, string, TarsPose][] = [
+    ["空對話", { ...initial, connection: "open" }, ".empty-state", "standing"],
+    ["思考中", started("thinking"), ".turn", "rolling"],
+    ["回覆中", started("replying"), ".turn", "rolling"],
+    ["執行腳本", started("running_script"), ".turn", "rolling"],
+    [
+      "等待核准",
+      started("waiting_approval", [user(1), call(2, "c1")], {
+        cards: [decided(scriptCard(), undefined)],
+      }),
+      ".turn",
+      "standing",
+    ],
+    [
+      "等待提問回答",
+      started(
+        "waiting_approval",
+        [user(1), call(2, "c1", "ask_owner", '{"title":"選哪一個方案"}')],
+        {
+          questions: [{ question: question(), arrived: 0 }],
+        },
+      ),
+      ".turn",
+      "rolling",
+    ],
+    ["工具執行中", steps([undefined]), ".tool-step-summary", "rolling"],
+    ["回合結束", turnState({ state: "completed", turn: T }, [user(1), reply(2)]), ".turn", "still"],
+    ["壓縮中", { ...compacted(), compacting: true }, ".turn-status", "rolling"],
+  ];
+  const drawn: [string, boolean][] = [];
+  for (const [name, state, where, pose] of cases) {
+    const { root, unmount } = await render(<Thread state={state} />);
+    if (root.querySelector("button.proc.summary") !== null) await openSteps(root);
+    drawn.push([name, root.querySelector(`${where} ${tarsMarkSelector(pose)}`) !== null]);
+    unmount();
+  }
+  expect(drawn).toEqual(cases.map(([name]) => [name, true]));
 });
 
 test("a skill's message shows as typed; a sentence typed to look like one, as it is", async () => {

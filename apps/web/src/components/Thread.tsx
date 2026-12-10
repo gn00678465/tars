@@ -38,6 +38,7 @@ import {
   waitingText,
 } from "./records.ts";
 import { effortName } from "./RunSetup.tsx";
+import { TarsMark } from "./TarsMark.tsx";
 import { clock, duration, hhmm } from "./time.ts";
 import { LEGACY_DRAWN, Screen } from "./view/Screen.tsx";
 import { type FormHooks, UI_SHOW, UiForm } from "./UiForm.tsx";
@@ -168,11 +169,7 @@ function ToolStep({ call, result }: { call: ToolCall; result: ToolResult | undef
         {...(open ? { "aria-controls": body } : {})}
         onClick={() => setOpen(!open)}
       >
-        {result === undefined ? (
-          <span className="tars-sprite wheel sm" aria-hidden="true" />
-        ) : (
-          <Icon name={toolIcon(call.name)} />
-        )}
+        {result === undefined ? <TarsMark pose="rolling" /> : <Icon name={toolIcon(call.name)} />}
         <span className="what">
           <span className="tool-step-name">{name}</span>{" "}
           <span className="tool-step-target">{toolTarget(call)}</span>
@@ -527,6 +524,7 @@ function useTicking(on: boolean, localNow: () => number): number {
 /** The turn row (D7): T, how the turn stands and how long it took; it opens the timeline. */
 function TurnRow({
   status,
+  waiting,
   time,
   localNow,
   open,
@@ -534,6 +532,7 @@ function TurnRow({
   onToggle,
 }: {
   status: TurnStatus;
+  waiting: boolean;
   time: State["turnTimes"][string] | undefined;
   localNow: () => number;
   open: boolean;
@@ -544,11 +543,8 @@ function TurnRow({
   const took = turnElapsed(status, time, now);
   const inner = (
     <>
-      {/* TARS stands by a turn, and rolls while it runs. */}
-      <span
-        className={status === "started" ? "tars-sprite wheel sm" : "tars-mark"}
-        aria-hidden="true"
-      />
+      {/* TARS rolls while the turn runs, stands while it waits on an approval, is still once it ends. */}
+      <TarsMark pose={status !== "started" ? "still" : waiting ? "standing" : "rolling"} />
       <span className="turn-text">
         {TURN_TEXT[status]}
         {took === undefined ? null : (
@@ -644,6 +640,9 @@ function TurnView({
       {status === undefined ? null : (
         <TurnRow
           status={status}
+          // The local end says waiting_approval for a question too; the owner asked TARS to stand
+          // for an approval only.
+          waiting={phase === "waiting_approval" && wait?.kind !== "question"}
           time={time}
           localNow={ctx.localNow}
           open={open}
@@ -923,7 +922,7 @@ function CompactingLine() {
   return (
     <MessageScrollerItem className="turn-status" role="status">
       <div className="proc">
-        <span className="tars-sprite wheel sm" aria-hidden="true" />
+        <TarsMark pose="rolling" />
         <span className="what">壓縮中…</span>
       </div>
     </MessageScrollerItem>
@@ -1031,7 +1030,7 @@ export function Thread(props: ThreadProps) {
   if (conv === undefined && items.length === 0)
     return (
       <MessageScrollerItem className="empty-state">
-        <span className="tars-sprite idle" aria-hidden="true" />
+        <TarsMark pose="standing" />
         {props.welcome === true ? (
           <>
             <h2>已連線至本機 TARS</h2>
