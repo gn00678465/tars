@@ -202,20 +202,18 @@ export type Reservation<X extends string = never> =
       readonly inputUsd: number;
       readonly capped: boolean;
     }
-  | { readonly ok: false; readonly reason: BudgetReason | "conv_too_long" | X };
+  | { readonly ok: false; readonly reason: BudgetReason | X };
 
 /**
  * Prices the next request before it is sent. Input still in a warm cache is priced at the read
  * rate; the rest at the dearer of input and cache write. The output limit shrinks to what the
- * tightest of the three budgets can pay, instead of refusing outright. A compaction turn is not
- * held to the per-turn cap: it happens when the context is nearly full, and refusing it would
- * leave the conversation too long to continue and too dear to shorten; a sync job is not held
- * to it either, as each is one request.
+ * tightest of the three budgets can pay, instead of refusing outright. A compaction request, in
+ * its own turn or inside a chat turn, is not held to the per-turn cap: it happens when the context
+ * is nearly full, and refusing it would leave the conversation too long to continue and too dear
+ * to shorten; a sync job is not held to it either, as each is one request.
  */
 export function reserve<X extends string = never>(r: ReserveInput<X>): Reservation<X> {
   const { limits, model, provider: cfg, now } = r;
-  if (r.estInput > effectiveWindow(model, limits) * limits.context_stop_ratio)
-    return { ok: false, reason: "conv_too_long" };
   const price = model.price;
   const inputUsd =
     (r.estInput * Math.max(price.input, cacheWritePrice(price, limits.cache_ttl))) / 1e6;

@@ -13,7 +13,6 @@ const context = {
   contextLimit: 200_000,
   warnRatio: 0.6,
   compactRatio: 0.75,
-  stopRatio: 0.85,
   autoCompact: false,
 };
 
@@ -91,7 +90,7 @@ test("E2, E3: the figures kept; a blocked or too long request cannot go, and say
   expect([...root.querySelectorAll("dd")].map((d) => d.textContent)).toEqual([
     "還沒有回合",
     "還沒有壓縮過",
-    "自動壓縮關閉 · 85% 硬停",
+    "自動壓縮關閉",
   ]);
   unmountAll();
   await sheet("回合進行中");
@@ -127,7 +126,8 @@ test("the bar caps at 100 and says a state past the lines in warn, as the ring",
     ];
   };
   expect(await bar(48_200)).toEqual(["Context 用量", "24", "fill"]);
-  expect(await bar(150_000)).toEqual(["Context 用量", "75", "fill warn"]);
+  expect(await bar(140_000)).toEqual(["Context 用量", "70", "fill warn"]);
+  expect(await bar(150_000)).toEqual(["Context 用量", "75", "fill error"]);
   expect(await bar(260_000)).toEqual(["Context 用量", "100", "fill error"]);
 });
 

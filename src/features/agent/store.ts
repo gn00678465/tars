@@ -1006,9 +1006,21 @@ export const turnState = (db: Database, id: string) => turnRow(db, id).state;
 /** The turn's model requests so far: its usage rows of a first attempt. */
 export function requestSteps(db: Database, turnId: string): number {
   return (
-    db.query("SELECT COUNT(*) AS n FROM usage WHERE turn_id = ? AND attempt = 1").get(turnId) as {
-      n: number;
-    }
+    db
+      .query("SELECT COUNT(*) AS n FROM usage WHERE turn_id = ? AND attempt = 1 AND step > 0")
+      .get(turnId) as { n: number }
+  ).n;
+}
+
+/**
+ * Pi's summary requests inside a chat turn take steps -1, -2, …: the turn's model requests keep
+ * counting 1, 2, … as the projection numbers its answers.
+ */
+export function summarySteps(db: Database, turnId: string): number {
+  return (
+    db
+      .query("SELECT COUNT(*) AS n FROM usage WHERE turn_id = ? AND attempt = 1 AND step < 0")
+      .get(turnId) as { n: number }
   ).n;
 }
 
@@ -1064,39 +1076,59 @@ export function unplacedTurns(
 }
 
 /**
- * Contract 12, in beforeCompact: the conversation's one running compaction turn takes Pi's task,
- * before Pi writes the summary. A rerun after a restart writes the same value.
+ * Contract 12, in beforeCompact: the conversation's one running turn takes Pi's compaction before
+ * Pi writes the summary. A compaction turn (/compact) takes Pi's task; a rerun after a restart
+ * writes the same value. A chat turn is Pi compacting before one of its requests: each such
+ * compaction appends its figures to the turn's list, in the order Pi places the summaries, since
+ * a failed one ends the turn.
  */
 export function bindCompaction(
   db: Database,
   piConvId: number,
   taskId: number,
   info: { replacedCount: number; replacedTokens: number },
-): boolean {
+): TurnKind | undefined {
   return db
     .transaction(() => {
       const turns = db
         .query(
-          `SELECT t.id, t.compaction FROM turns t JOIN conversations c ON c.id = t.conv_id
-           WHERE c.pi_conv_id = ? AND c.content_deleted_at IS NULL
-             AND t.state = 'running' AND t.kind = 'compaction'`,
+          `SELECT t.id, t.kind, t.compaction, c.last_total_input_tokens AS measured
+           FROM turns t JOIN conversations c ON c.id = t.conv_id
+           WHERE c.pi_conv_id = ? AND c.content_deleted_at IS NULL AND t.state = 'running'`,
         )
-        .all(piConvId) as { id: string; compaction: string | null }[];
+        .all(piConvId) as {
+        id: string;
+        kind: TurnKind;
+        compaction: string | null;
+        measured: number;
+      }[];
       const turn = turns[0];
-      if (turns.length !== 1 || turn === undefined) return false;
+      if (turns.length !== 1 || turn === undefined) return undefined;
+      if (turn.kind === "chat") {
+        // The measured figure, which the bytes estimate of what Pi replaces does not subtract
+        // from: no keptTokens.
+        const list = JSON.parse(turn.compaction ?? "[]") as object[];
+        const entry = {
+          trigger: "auto",
+          tokensBefore: turn.measured,
+          replacedCount: info.replacedCount,
+        };
+        setTurnCompaction(db, turn.id, [...list, entry]);
+        return "chat";
+      }
       const before = JSON.parse(turn.compaction ?? "{}") as { tokensBefore?: number };
       const merged = {
         ...before,
         replacedCount: info.replacedCount,
         keptTokens: Math.max(0, (before.tokensBefore ?? 0) - info.replacedTokens),
       };
-      return (
-        db.run(
-          `UPDATE turns SET pi_task_id = ?, compaction = ?
-           WHERE id = ? AND (pi_task_id IS NULL OR pi_task_id = ?)`,
-          [taskId, JSON.stringify(merged), turn.id, taskId],
-        ).changes === 1
-      );
+      return db.run(
+        `UPDATE turns SET pi_task_id = ?, compaction = ?
+         WHERE id = ? AND (pi_task_id IS NULL OR pi_task_id = ?)`,
+        [taskId, JSON.stringify(merged), turn.id, taskId],
+      ).changes === 1
+        ? "compaction"
+        : undefined;
     })
     .immediate();
 }

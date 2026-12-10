@@ -12,7 +12,13 @@ import { refuseInSession } from "../agent/cli.ts";
 import { usd } from "../agent/cost-command.ts";
 import { loadConfig, WIKI_NO_OPENROUTER, type TarsConfig } from "../agent/config.ts";
 import { acquireLockAt, openDb } from "../agent/db.ts";
-import { estimateInput, insertReserved, reconcileLedger, reserve } from "../agent/ledger.ts";
+import {
+  effectiveWindow,
+  estimateInput,
+  insertReserved,
+  reconcileLedger,
+  reserve,
+} from "../agent/ledger.ts";
 import type { AdapterFor } from "../agent/provider.ts";
 import {
   consume,
@@ -984,6 +990,9 @@ async function runModel(
       newBytes: 0,
       lastTotal: 0,
     });
+    // A batch the window cannot hold with its answer is split, not sent.
+    if (estInput + maxOutput > effectiveWindow(setup.model, setup.limits))
+      return { kind: "too_large" };
     let jobId: string | undefined;
     const halt = (h: Halt, state = "failed"): JobOutcome => {
       if (jobId !== undefined) endJob(jobId, state, h.reason);
@@ -1012,10 +1021,7 @@ async function runModel(
         ],
         exactOutput: true,
       });
-      if (!r.ok) {
-        if (r.reason === "conv_too_long") return { kind: "too_large" };
-        return halt({ state: "stopped", reason: r.reason });
-      }
+      if (!r.ok) return halt({ state: "stopped", reason: r.reason });
       const usageId = wiki.transaction(() => {
         if (jobId === undefined) {
           jobId = newId();

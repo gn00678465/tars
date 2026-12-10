@@ -15,7 +15,6 @@ const CONTEXT = {
   cacheHitPct: 92,
   warnRatio: 0.6,
   compactRatio: 0.75,
-  stopRatio: 0.85,
   autoCompact: true,
 };
 
@@ -109,7 +108,7 @@ test("E2, E3: the sheet says the local end's figures and starts a compaction; bu
   expect(sheet.querySelector(".used")?.textContent).toBe("48k ／ 200k · 24%");
   const values = [...sheet.querySelectorAll("dd")].map((d) => d.textContent);
   expect(values[0]).toBe("92%");
-  expect(values[2]).toBe("75% 自動壓縮 · 85% 硬停");
+  expect(values[2]).toBe("75% 自動壓縮");
   await act(async () => button(document.body, "壓縮對話").click());
   expect(document.querySelector(".sheet-panel")).toBeNull();
   expect(ring.getAttribute("aria-expanded")).toBe("false");
@@ -122,13 +121,13 @@ test("E2, E3: the sheet says the local end's figures and starts a compaction; bu
   unmount();
 });
 
-test("E5, auto compaction on: past the stop line the hint offers compaction, and the send goes", async () => {
+test("E5, auto compaction on: past the compaction line the hint offers compaction, and the send goes", async () => {
   const { root, type, key, sent, unmount } = await opened({ ...CONTEXT, contextUsed: 174_000 });
   expect(root.querySelector(".composer .reason")).toBeNull();
   const hint = root.querySelector(".task-notice.warn") as HTMLElement;
   expect(hint.querySelector(".task-notice-title")?.textContent).toBe("這個對話太長（87%）");
   expect(hint.querySelector(".task-notice-desc")?.textContent).toBe(
-    "已超過 85% 硬停門檻。送出時本機端會先自動壓縮較早的部分；也可以先手動壓縮。",
+    "已超過 75% 自動壓縮門檻。下一次送給模型前，本機端會先自動壓縮較早的部分；也可以先手動壓縮。",
   );
   await act(async () => button(root, "開啟壓縮").click());
   expect(document.getElementById("context-title")?.textContent).toBe("Context");
@@ -142,28 +141,19 @@ test("E5, auto compaction on: past the stop line the hint offers compaction, and
   unmount();
 });
 
-test("E5, auto compaction off: past the stop line the send is off with the reason, and /compact still goes", async () => {
+test("E5, auto compaction off: past the compaction line the hint says so, and the send goes", async () => {
   const { root, type, key, sent, unmount } = await opened({
     ...CONTEXT,
     contextUsed: 174_000,
     autoCompact: false,
   });
-  expect(root.querySelector(".composer .reason")?.textContent).toBe(
-    "這個對話太長（87%），超過硬停門檻。請先執行 /compact，或開新對話接續",
-  );
+  expect(root.querySelector(".composer .reason")).toBeNull();
   expect(root.querySelector(".task-notice.warn .task-notice-title")?.textContent).toBe(
     "這個對話太長（87%），請先壓縮或開新對話接續",
   );
   await type("你好");
   await key("Enter");
-  expect(sent("turn.submit")).toHaveLength(0);
-  // From the menu it stays in the box for what to keep, as /wiki; the next Enter sends it.
-  await type("/compact");
-  await key("Enter");
-  expect((root.querySelector("textarea") as HTMLTextAreaElement).value).toBe("/compact ");
-  expect(sent("conv.compact")).toHaveLength(0);
-  await key("Enter");
-  expect(sent("conv.compact")).toHaveLength(1);
+  expect(sent("turn.submit")).toHaveLength(1);
   unmount();
 });
 

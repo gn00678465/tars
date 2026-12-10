@@ -42,6 +42,8 @@ export interface GuardTurn {
   readonly thinkingKey: string;
   /** The conversation's last request was made under another key, read when the turn started. */
   readonly keyChanged: boolean;
+  /** Pi compacts inside this chat turn: its next request is the summary (contract 12). */
+  summarizing?: boolean;
 }
 
 export interface GuardHost {
@@ -294,16 +296,18 @@ async function guarded(
     return fail("budget_unreadable");
   }
   turnId = t.turnId;
+  // Pi's summary inside a chat turn is a compaction request, kept off the chat's steps.
+  const summary = t.summarizing === true;
+  t.summarizing = false;
+  const kind: TurnKind = summary ? "compaction" : t.kind;
   const s = t.setup;
   const limits = s.limits;
   const messages =
-    t.kind === "chat"
-      ? stripThinking(context.messages, !t.keyChanged, model)
-      : [...context.messages];
+    kind === "chat" ? stripThinking(context.messages, !t.keyChanged, model) : [...context.messages];
   const sent: PiContext = { ...context, messages };
   const estInput = estimateInput({ fullBytes: messageBytes(sent), newBytes: 0, lastTotal: 0 });
   const maxOutput =
-    t.kind === "compaction"
+    kind === "compaction"
       ? Math.min(limits.compact_max_output_tokens, s.model.maxOutput)
       : Math.min(limits.max_output_tokens, s.model.maxOutput);
 
@@ -320,7 +324,10 @@ async function guarded(
     // writes with IMMEDIATE too, so SQLite puts the two in line (invariant 2).
     const reserved = db
       .transaction(() => {
-        if (attempt === 1) step = store.requestSteps(db, t.turnId) + 1;
+        if (attempt === 1)
+          step = summary
+            ? -(store.summarySteps(db, t.turnId) + 1)
+            : store.requestSteps(db, t.turnId) + 1;
         const r = reserve({
           other,
           db,
@@ -329,7 +336,7 @@ async function guarded(
           model: s.model,
           estInput,
           turnId: t.turnId,
-          turnKind: t.kind,
+          turnKind: kind,
           maxOutput,
           now: deps.now(),
         });
@@ -350,7 +357,7 @@ async function guarded(
       })
       .immediate();
     if (!reserved.ok) return fail(reserved.reason);
-    if (reserved.capped && t.kind === "chat")
+    if (reserved.capped && kind === "chat")
       t.frontend.emit({
         type: "notice",
         code: "output_capped",
@@ -396,11 +403,11 @@ async function guarded(
         content = true;
         if (ev.type === "text_delta") {
           textBytes += utf8Bytes(ev.delta);
-          if (t.kind === "chat") t.frontend.emit({ type: "delta", text: ev.delta });
+          if (kind === "chat") t.frontend.emit({ type: "delta", text: ev.delta });
         }
         if (ev.type === "thinking_start") {
           sawThinking = true;
-          if (t.kind === "chat") t.frontend.emit({ type: "thinking" });
+          if (kind === "chat") t.frontend.emit({ type: "thinking" });
         }
         out.push(ev);
         continue;
@@ -427,9 +434,9 @@ async function guarded(
             usageId: reserved.usageId,
             usage: settled.usage,
             ...(settled.costUsd === undefined ? {} : { costUsd: settled.costUsd }),
-            turnKind: t.kind,
+            turnKind: kind,
           });
-        if (t.kind === "chat") store.setThinkingKey(db, t.convId, t.thinkingKey);
+        if (kind === "chat") store.setThinkingKey(db, t.convId, t.thinkingKey);
       })();
       deps.log.log("request_end", {
         turn: t.turnId,
@@ -438,7 +445,7 @@ async function guarded(
       });
       if (settled === undefined) t.frontend.emit({ type: "notice", code: "usage_missing" });
       // The output limit went on thinking: not a word of answer.
-      if (t.kind === "chat" && ended.message.stopReason === "length" && textBytes === 0)
+      if (kind === "chat" && ended.message.stopReason === "length" && textBytes === 0)
         t.frontend.emit({ type: "notice", code: "effort_truncated" });
       if (tap !== undefined) {
         keepSignatures(ended.message, tap.signatures);

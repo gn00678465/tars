@@ -48,7 +48,6 @@ export const REASONS: Record<string, Reason> = {
     tone: "warn",
     fix: (p) => `tars models confirm-prices --provider ${p}`,
   },
-  conv_too_long: { text: "對話太長，超過硬停線。請開新對話", tone: "warn" },
   fork_point_invalid: {
     text: "這個對話還沒有可以分叉的完整回覆，例如最後的回合都失敗或中斷。回原對話再送一次，有完整的回覆後再換模型",
     tone: "warn",

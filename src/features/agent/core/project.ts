@@ -204,10 +204,10 @@ export function applyEntries(
         written.push({ ...it, seq: r.seq, turnId, step } as Item);
         hooks.afterRow?.(written.length);
       };
-      const usageRows = (turnId: string, step: number, entry: number) => {
+      const usageRows = (turnId: string, step: number, entry: number, usageStep = step) => {
         const usage = db
           .query("SELECT id, attempt FROM usage WHERE turn_id = ? AND step = ? ORDER BY attempt")
-          .all(turnId, step) as { id: number; attempt: number }[];
+          .all(turnId, usageStep) as { id: number; attempt: number }[];
         for (const u of usage)
           row(turnId, step, entry, USAGE_SUB + u.attempt, {
             kind: "usage",
@@ -218,10 +218,13 @@ export function applyEntries(
       for (const e of entries) {
         const id = Number(e.id);
         if (id <= cursor) continue;
-        const starts = e.kind === "tars.user" || e.kind === "pi.compaction";
-        const turn = starts
-          ? turns.find((t) => t.start === id)
-          : turns.findLast((t) => t.start <= id);
+        // /compact's summary starts its own turn; Pi's automatic one is inside the chat turn
+        // whose request it came before.
+        const manual = (e.data as { reason?: string } | undefined)?.reason === "manual";
+        const turn =
+          e.kind === "tars.user" || (e.kind === "pi.compaction" && manual)
+            ? turns.find((t) => t.start === id)
+            : turns.findLast((t) => t.start <= id);
         if (turn === undefined) {
           log.log("projection_unattributed", { conv: convId, entry: id, entryKind: e.kind });
           break;
@@ -323,11 +326,39 @@ export function applyEntries(
           const kept = db
             .query("SELECT MIN(seq) AS seq FROM items WHERE conv_id = ? AND pi_entry >= ?")
             .get(convId, head) as { seq: number | null };
-          const info = JSON.parse(turn.compaction ?? "{}") as Partial<CompactionBody>;
+          // In a chat turn: the k-th summary is the k-th in the turn's list, its request step -k
+          // (store.summarySteps), shown after the answer it follows.
+          const inChat = turn.kind === "chat";
+          const nth = inChat
+            ? (
+                db
+                  .query(
+                    "SELECT COUNT(*) AS n FROM items WHERE turn_id = ? AND kind = 'compaction' AND sub = 0",
+                  )
+                  .get(turn.id) as { n: number }
+              ).n
+            : 0;
+          const info = (
+            inChat
+              ? ((JSON.parse(turn.compaction ?? "[]") as Partial<CompactionBody>[])[nth] ?? {})
+              : JSON.parse(turn.compaction ?? "{}")
+          ) as Partial<CompactionBody>;
+          const step = inChat
+            ? (
+                db
+                  .query(
+                    "SELECT COALESCE(MAX(step), 0) AS s FROM items WHERE turn_id = ? AND kind = 'assistant'",
+                  )
+                  .get(turn.id) as { s: number }
+              ).s
+            : 1;
+          const usageStep = inChat ? -(nth + 1) : 1;
           const last = db
-            .query("SELECT id FROM usage WHERE turn_id = ? ORDER BY id DESC LIMIT 1")
-            .get(turn.id) as { id: number } | null;
-          row(turn.id, 1, id, 0, {
+            .query(
+              "SELECT id FROM usage WHERE turn_id = ? AND step = ? ORDER BY attempt DESC LIMIT 1",
+            )
+            .get(turn.id, usageStep) as { id: number } | null;
+          row(turn.id, step, id, 0, {
             kind: "compaction",
             body: {
               firstKeptSeq: kept.seq ?? 0,
@@ -339,7 +370,7 @@ export function applyEntries(
               ...(info.keptTokens === undefined ? {} : { keptTokens: info.keptTokens }),
             },
           });
-          usageRows(turn.id, 1, id);
+          usageRows(turn.id, step, id, usageStep);
         }
         cursor = id;
       }

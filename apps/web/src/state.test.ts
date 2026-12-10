@@ -7,7 +7,6 @@ import {
   localNow,
   reduce,
   runBusy,
-  sendBusy,
   waitingApprovals,
   type Event,
   type State,
@@ -174,7 +173,7 @@ describe("state: a conversation", () => {
       { type: "open_conv", conv: undefined },
       { type: "submitted", requestId: "r1" },
     ]);
-    expect([composerBlocked(s), sendBusy(s)]).toEqual([undefined, "送出中"]);
+    expect([composerBlocked(s), runBusy(s)]).toEqual([undefined, "送出中"]);
     const started = run(
       [server("turn", { turn: TURN, requestId: "r1", state: "started" }, { conv: "conv-new" })],
       s,
@@ -196,7 +195,7 @@ describe("state: a conversation", () => {
       { type: "submitted", requestId: "r1" },
     ]);
     const plain = run([{ type: "submit_result", requestId: "r1", ok: true }], s);
-    expect(sendBusy(plain)).toBe("送出中");
+    expect(runBusy(plain)).toBe("送出中");
     // The turn's started message was missed: the resend's ack is all the page hears.
     const known = run(
       [{ type: "submit_result", requestId: "r1", ok: true, turn: TURN, conv: "conv-new" }],
@@ -548,7 +547,7 @@ describe("state: approvals", () => {
       server("approval.request", { approval }),
     ]);
     expect(s.cards).toHaveLength(1);
-    expect([composerBlocked(s), sendBusy(s)]).toEqual([undefined, "回合進行中"]);
+    expect([composerBlocked(s), runBusy(s)]).toEqual([undefined, "回合進行中"]);
   });
 
   test("the reconnect try and a version mismatch are kept until the connection opens", () => {
@@ -668,14 +667,13 @@ describe("state: compaction (E)", () => {
     contextLimit: 10_000,
     warnRatio: 0.6,
     compactRatio: 0.75,
-    stopRatio: 0.85,
     autoCompact: true,
   };
 
   test("the owner's: sent, acked, started, then each end; a nack is a failure that ran nothing", () => {
     const sent = run([...open, { type: "compact_sent", id: "c1" }]);
     expect(sent.compactReq).toBe("c1");
-    expect(sendBusy(sent)).toBe("壓縮中");
+    expect(runBusy(sent)).toBe("壓縮中");
     const started = run(
       [server("ack", {}, { re: "c1" }), server("compact", { state: "started" }, { conv: CONV })],
       sent,
@@ -749,20 +747,14 @@ describe("state: compaction (E)", () => {
     expect([away.compacting, away.context]).toEqual([undefined, undefined]);
   });
 
-  test("E5: auto compaction off, past the stop line (on the ratio itself) the send waits", () => {
-    const at = (used: number, autoCompact = false) =>
+  test("E5: past the compaction line, auto compaction on or off, nothing holds the send", () => {
+    const at = (used: number, autoCompact: boolean) =>
       run([
         ...open,
         server("conv.context", { ...ctx, contextUsed: used, autoCompact }, { conv: CONV }),
       ]);
-    // On, the local end compacts before the message goes: nothing waits.
-    expect(sendBusy(at(9_000, true))).toBeUndefined();
-    // 84.96% rounds to 85% but is under the line.
-    expect(sendBusy(at(8_496))).toBeUndefined();
-    expect(sendBusy(at(8_500))).toBe(
-      "這個對話太長（85%），超過硬停門檻。請先執行 /compact，或開新對話接續",
-    );
-    expect(runBusy(at(8_500))).toBeUndefined();
+    expect(runBusy(at(9_900, true))).toBeUndefined();
+    expect(runBusy(at(9_900, false))).toBeUndefined();
   });
 });
 
@@ -971,7 +963,7 @@ describe("an A2UI form's ui.submit", () => {
 
   test("it is a submit: the page is busy, and the form is the one on its way", () => {
     const s = sending();
-    expect(sendBusy(s)).toBe("送出中");
+    expect(runBusy(s)).toBe("送出中");
     expect(s.form).toEqual({ callId: "call-1", requestId: "f1" });
   });
 

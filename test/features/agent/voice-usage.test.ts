@@ -39,7 +39,6 @@ const LIMITS = {
   price_refuse_days: 90,
   context_warn_ratio: 0.6,
   context_compact_ratio: 0.75,
-  context_stop_ratio: 0.85,
   auto_compact: true,
   compact_keep_recent_tokens: 20000,
   compact_max_output_tokens: 4096,

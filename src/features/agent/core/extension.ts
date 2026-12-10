@@ -13,7 +13,6 @@ import {
   type ToolExecutionResult,
   type ToolHookCall,
 } from "@earendil-works/pi-durable";
-import type { Message } from "@earendil-works/pi-ai";
 import * as approvals from "../approvals.ts";
 import { answerText } from "../question.ts";
 import * as questions from "../questions.ts";
@@ -49,18 +48,6 @@ import {
 export interface ExtensionHost extends GateHost {
   /** The system blocks of the turn being prepared: buildSystem's, in its order (contract 11). */
   system(): readonly SystemBlock[];
-}
-
-/** tars's own summary (compaction.ts); only used with summary: "tars". */
-export type Summarizer = (
-  messages: readonly Message[],
-  instructions: string | undefined,
-) => Promise<string>;
-
-export interface ExtensionOptions {
-  /** Contract 12: Pi's model summary, or tars's. */
-  readonly summary: "pi" | "tars";
-  readonly summarize?: Summarizer;
 }
 
 export const EXTENSION = "tars";
@@ -142,7 +129,7 @@ export function toolKit(host: GateHost) {
 }
 export type ToolKit = ReturnType<typeof toolKit>;
 
-export function createTarsExtension(host: ExtensionHost, opts: ExtensionOptions) {
+export function createTarsExtension(host: ExtensionHost) {
   const { deps } = host;
   const { db } = deps;
   const { now, liveOf, placeOf, settle } = toolKit(host);
@@ -456,20 +443,23 @@ export function createTarsExtension(host: ExtensionHost, opts: ExtensionOptions)
     try {
       const replaced = compaction.entries.length;
       const replacedTokens = estimateTokens(utf8Bytes(JSON.stringify(compaction.messages)));
-      const bound = store.bindCompaction(db, Number(api.conversationId), Number(api.taskId), {
+      const piConv = Number(api.conversationId);
+      const bound = store.bindCompaction(db, piConv, Number(api.taskId), {
         replacedCount: replaced,
         replacedTokens,
       });
-      if (!bound) {
-        deps.log.log("compaction_unattributed", { piConv: Number(api.conversationId) });
+      if (bound === undefined) {
+        deps.log.log("compaction_unattributed", { piConv });
         return { kind: "decline" };
       }
+      const turn = bound === "chat" ? host.liveTurn(piConv) : undefined;
+      if (turn !== undefined) {
+        turn.compacting = true;
+        turn.summarizing = true;
+        turn.frontend.emit({ type: "notice", code: "compact_start", data: { trigger: "auto" } });
+      }
       await host.faults?.("bound");
-      if (opts.summary === "pi" || opts.summarize === undefined) return undefined;
-      return {
-        kind: "summary",
-        summary: await opts.summarize(compaction.messages, compaction.instructions),
-      };
+      return undefined;
     } catch (err) {
       deps.log.log("compaction_unattributed", {
         errorName: err instanceof Error ? err.name : "unknown",

@@ -125,16 +125,13 @@ describe("T41 the tools", () => {
   });
 
   test("T41(g) every tool's Pi output limit is above tool_result_bytes's ceiling", () => {
-    const ext = createTarsExtension(
-      {
-        deps: {} as never,
-        bus: {} as never,
-        grants: {} as never,
-        liveTurn: () => undefined,
-        system: () => [],
-      },
-      { summary: "pi" },
-    );
+    const ext = createTarsExtension({
+      deps: {} as never,
+      bus: {} as never,
+      grants: {} as never,
+      liveTurn: () => undefined,
+      system: () => [],
+    });
     expect(ext.tools?.map((t) => t.name)).toEqual([
       "skill_load",
       "file_read",

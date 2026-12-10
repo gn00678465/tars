@@ -70,6 +70,8 @@ export const EXIT_MEMO = "tars.exit";
 /** A chat turn as the engine holds it while it runs. */
 export interface LiveTurn extends GuardTurn {
   readonly skills: readonly SkillEntry[];
+  /** A chat turn's Pi compaction started and its summary is not projected yet. */
+  compacting?: boolean;
 }
 
 export interface GateHost {

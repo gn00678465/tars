@@ -15,10 +15,10 @@ export const tokens = (n: number) =>
       ? `${Math.round(n / 1000)}k`
       : String(n);
 
-/** The ring's and the bar's state: past the local end's warn or stop line it says so in warn. */
+/** The ring's and the bar's state: past the local end's warn or compaction line it says so. */
 const toneOf = (c: WireContext) => {
   const ratio = c.contextUsed / c.contextLimit;
-  return ratio >= c.stopRatio ? "error" : ratio >= c.warnRatio ? "warn" : "";
+  return ratio >= c.compactRatio ? "error" : ratio >= c.warnRatio ? "warn" : "";
 };
 
 const R = 8;
@@ -160,10 +160,7 @@ export function ContextSheet(props: {
           </div>
           <div>
             <dt>門檻</dt>
-            <dd>
-              {c.autoCompact ? `${share(c.compactRatio)} 自動壓縮` : "自動壓縮關閉"} ·{" "}
-              {share(c.stopRatio)} 硬停
-            </dd>
+            <dd>{c.autoCompact ? `${share(c.compactRatio)} 自動壓縮` : "自動壓縮關閉"}</dd>
           </div>
         </dl>
         <label className="focus-field">

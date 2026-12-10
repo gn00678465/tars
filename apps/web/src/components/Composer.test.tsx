@@ -2,7 +2,7 @@
 import { act } from "react";
 import { afterEach, beforeAll, expect, test, vi } from "vite-plus/test";
 import { button, render } from "../render.ts";
-import { composerBlocked, initial, sendBusy, type State } from "../state.ts";
+import { composerBlocked, initial, runBusy, type State } from "../state.ts";
 import { Composer } from "./Composer.tsx";
 import { skillInvocationText } from "@tars/protocol";
 import type { Builtin, Skill } from "./slash.ts";
@@ -72,7 +72,7 @@ test("a turn running: typing goes on; our own turn's button is 停止, another's
     render(
       <Composer
         blocked={composerBlocked(running)}
-        busy={sendBusy(running)}
+        busy={runBusy(running)}
         canAbort={canAbort}
         error={undefined}
         skills={undefined}

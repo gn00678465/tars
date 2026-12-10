@@ -278,7 +278,6 @@ const CONTEXT: WireContext = {
   cacheHitPct: 76,
   warnRatio: 0.7,
   compactRatio: 0.8,
-  stopRatio: 0.95,
   autoCompact: true,
 };
 

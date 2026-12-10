@@ -29,7 +29,6 @@ export interface Limits {
   readonly price_refuse_days: number;
   readonly context_warn_ratio: number;
   readonly context_compact_ratio: number;
-  readonly context_stop_ratio: number;
   readonly auto_compact: boolean;
   readonly compact_keep_recent_tokens: number;
   readonly compact_max_output_tokens: number;
@@ -114,7 +113,6 @@ export const DEFAULT_LIMITS: Limits = {
   price_refuse_days: 90,
   context_warn_ratio: 0.6,
   context_compact_ratio: 0.75,
-  context_stop_ratio: 0.85,
   auto_compact: true,
   compact_keep_recent_tokens: 20000,
   compact_max_output_tokens: 4096,
@@ -167,7 +165,6 @@ price_warn_days = 30
 price_refuse_days = 90
 context_warn_ratio = 0.60
 context_compact_ratio = 0.75
-context_stop_ratio = 0.85
 auto_compact = true
 compact_keep_recent_tokens = 20000
 compact_max_output_tokens = 4096
@@ -461,7 +458,6 @@ function parseLimits(table: Record<string, unknown>, problems: string[]): Limits
     price_refuse_days: f.int("price_refuse_days", 1, Number.MAX_SAFE_INTEGER, d.price_refuse_days),
     context_warn_ratio: f.ratio("context_warn_ratio", d.context_warn_ratio),
     context_compact_ratio: f.ratio("context_compact_ratio", d.context_compact_ratio),
-    context_stop_ratio: f.ratio("context_stop_ratio", d.context_stop_ratio),
     auto_compact: f.bool("auto_compact", d.auto_compact),
     compact_keep_recent_tokens: f.int(
       "compact_keep_recent_tokens",
@@ -481,13 +477,8 @@ function parseLimits(table: Record<string, unknown>, problems: string[]): Limits
   if (problems.length > before) return limits;
   if (limits.price_warn_days > limits.price_refuse_days)
     problems.push("[limits] needs 1 ≤ price_warn_days ≤ price_refuse_days");
-  if (
-    limits.context_warn_ratio > limits.context_compact_ratio ||
-    limits.context_compact_ratio > limits.context_stop_ratio
-  )
-    problems.push(
-      "[limits] needs 0 < context_warn_ratio ≤ context_compact_ratio ≤ context_stop_ratio ≤ 1",
-    );
+  if (limits.context_warn_ratio > limits.context_compact_ratio)
+    problems.push("[limits] needs 0 < context_warn_ratio ≤ context_compact_ratio ≤ 1");
   return limits;
 }
 

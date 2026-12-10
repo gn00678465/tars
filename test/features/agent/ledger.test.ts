@@ -306,15 +306,11 @@ describe("reserve", () => {
     ).toEqual(reserve(plain));
   });
 
-  test("past the context stop line: conv_too_long", async () => {
+  test("no context line: an input past the window is priced, not refused", async () => {
     const { db } = await agentDb();
     const window = Math.min(MODEL.contextWindow, DEFAULT_LIMITS.max_input_tokens);
-    const line = window * DEFAULT_LIMITS.context_stop_ratio;
-    expect(reserve(base(db, { estInput: line })).ok).toBe(true);
-    expect(reserve(base(db, { estInput: line + 1 }))).toEqual({
-      ok: false,
-      reason: "conv_too_long",
-    });
+    const r = reserve(base(db, { estInput: window + 1, turnKind: "compaction" }));
+    expect(r.ok).toBe(true);
   });
 
   test("the smallest headroom names the refusal", async () => {

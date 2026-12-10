@@ -1110,20 +1110,6 @@ export function composerBlocked(s: State): string | undefined {
 }
 
 /**
- * Why a message cannot go yet, though the composer is on: the owner keeps typing the next one
- * while a turn runs, as the prototype, and only the send waits (the local end runs one turn).
- */
-export function sendBusy(s: State): string | undefined {
-  const busy = runBusy(s);
-  if (busy !== undefined) return busy;
-  // With auto compaction on, the local end compacts before a message past the line goes
-  // (engine.ts autoCompact): only with it off does a send stop here.
-  if (overStop(s.context) && s.context?.autoCompact === false)
-    return `這個對話太長（${contextPct(s.context)}%），超過硬停門檻。請先執行 /compact，或開新對話接續`;
-  return undefined;
-}
-
-/**
  * The local end is running something (a turn, a compaction) or about to: nothing else that runs
  * the model can start, and the conversation's model cannot change.
  */
@@ -1134,9 +1120,9 @@ export function runBusy(s: State): string | undefined {
   return undefined;
 }
 
-/** At or past the local end's stop line, judged on the ratio itself, not the rounded share. */
-export const overStop = (c: WireContext | undefined) =>
-  c !== undefined && c.contextUsed / c.contextLimit >= c.stopRatio;
+/** At or past the local end's compaction line, judged on the ratio itself, not the rounded share. */
+export const overCompact = (c: WireContext | undefined) =>
+  c !== undefined && c.contextUsed / c.contextLimit >= c.compactRatio;
 
 /** Before a figure the local end estimated (after a compaction, until a request measures it). */
 export const about = (c: WireContext | undefined) => (c?.estimated === true ? "約 " : "");

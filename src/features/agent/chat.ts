@@ -72,7 +72,7 @@ interface PendingFork {
 }
 
 /** Rejections another model can get past: these say how to fork to one. */
-const FORK_HINTED: readonly RejectReason[] = ["budget_stopped", "unknown_model", "conv_too_long"];
+const FORK_HINTED: readonly RejectReason[] = ["budget_stopped", "unknown_model"];
 
 const EXIT_SIGTERM = 143;
 const RESUME_ITEMS = 10;

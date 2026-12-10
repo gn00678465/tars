@@ -30,7 +30,6 @@ export const REASON_TEXT: Readonly<Record<ReasonCode, string>> = {
   unknown_model: "模型不在清單上，或沒有啟用",
   price_incomplete: "模型的上限或單價不完整",
   prices_stale: "模型的價目太久沒有確認",
-  conv_too_long: "對話太長，超過硬停線。用 /compact 壓縮，或開新對話",
   budget_stopped: "本期花費已到停用門檻",
   daily_cap: "今日花費已到上限",
   turn_cap: "這個回合的花費已到上限",

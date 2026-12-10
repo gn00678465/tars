@@ -345,7 +345,6 @@ export const wireContext = z.strictObject({
   estimated: z.literal(true).optional(),
   warnRatio: z.number(),
   compactRatio: z.number(),
-  stopRatio: z.number(),
   autoCompact: z.boolean(),
 });
 

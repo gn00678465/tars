@@ -431,7 +431,7 @@ describe("Dispatch: turns", () => {
     expect(s.hub.to(CONN_A, "conv.context")[0]?.p).toMatchObject({
       contextLimit: 200_000,
       warnRatio: 0.6,
-      stopRatio: 0.85,
+      compactRatio: 0.75,
     });
     const items = s.hub
       .to(CONN_A, "item")

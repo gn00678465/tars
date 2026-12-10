@@ -1,8 +1,10 @@
-// Compaction turns from the chat's side (contract 12): when tars compacts, what the turn and the
-// next request see. Pi writes the summary; pi-compaction.test.ts covers its attribution.
+// Compaction from the chat's side (contract 12): Pi compacts before a request past the line, and
+// /compact runs the same compaction in its own turn; pi-compaction.test.ts covers attribution.
 import { afterEach, describe, expect, test } from "bun:test";
 import { writeFileSync } from "node:fs";
+import { join } from "node:path";
 import type { TurnOutcome } from "../../../src/features/agent/core/engine.ts";
+import * as store from "../../../src/features/agent/store.ts";
 import { readItems } from "../../../src/features/agent/store.ts";
 import type { CompactionItem } from "../../../src/features/agent/types.ts";
 import { text, toolUse, type FakeReply, type RecordedRequest } from "../../fakes/anthropic.ts";
@@ -18,19 +20,39 @@ import {
   type HarnessOptions,
 } from "./engine-fixture.ts";
 
-// A 30,750-token window: the system prompt and tools are about 9,000 estimated tokens, the
-// context's first entry carries them again, and a seeded turn is about 1,500, so a few turns stay
-// under the compact line (25,215) and the stop line (26,138). overLine() lowers the line under
-// what two seeded turns hold.
+// A 30,750-token window, its compact line at 25,215. Pi judges a context by the provider's
+// measure of its last request plus an estimate of what came after, so a test puts a context past
+// the line by the usage an answer reports, not by its text.
 const BASE = {
   max_input_tokens: 30750,
   context_warn_ratio: 0.8,
   context_compact_ratio: 0.82,
-  context_stop_ratio: 0.85,
   compact_keep_recent_tokens: 1000,
   compact_max_output_tokens: 1024,
 };
-const LOW_LINE = { context_warn_ratio: 0.1, context_compact_ratio: 0.2 };
+const LINE = Math.floor(30750 * 0.82);
+/** The owner's: a 200k window, compacting at 75%. */
+const OWNER = {
+  max_input_tokens: 200000,
+  context_warn_ratio: 0.6,
+  context_compact_ratio: 0.75,
+  tool_result_bytes: 1048576,
+  turn_cap_usd: 5,
+};
+const OVERFLOW: FakeReply = {
+  kind: "http_error",
+  status: 400,
+  type: "invalid_request_error",
+  message: "prompt is too long: 213462 tokens > 200000 maximum",
+};
+/** Alphanumeric JSON rows, about 100 bytes each. */
+const rows = (n: number) =>
+  Array.from({ length: n }, (_, i) => ({
+    id: `row-${i}`,
+    symbol: "ABCD",
+    close: 123.45 + i,
+    volume: 1000000 + i,
+  }));
 const U = "u".repeat(1200);
 const A = "a".repeat(1200);
 
@@ -44,6 +66,12 @@ const answer = (): FakeReply => ({
   kind: "message",
   blocks: [{ type: "text", text: A }],
   usage: { input: 100 },
+});
+/** An answer whose request the provider measured at `input` tokens. */
+const measured = (input: number): FakeReply => ({
+  kind: "message",
+  blocks: [{ type: "text", text: "ok" }],
+  usage: { input },
 });
 
 const isSummary = (r: RecordedRequest) =>
@@ -77,12 +105,6 @@ async function setup(
   harness = await engineHarness({ ...opts, config: configWith({ ...BASE, ...values }), model });
   return harness;
 }
-
-/** Rewrites config.toml; the next turn reads it. */
-const reconfigure = (h: EngineHarness, values: Record<string, string | number | boolean>) =>
-  writeFileSync(h.paths.configFile, configWith({ ...BASE, ...values }));
-const overLine = (h: EngineHarness, values: Record<string, string | number | boolean> = {}) =>
-  reconfigure(h, { ...LOW_LINE, ...values });
 
 function run(h: EngineHarness, message: string, convId?: string, signal?: AbortSignal) {
   return h.engine.runTurn(
@@ -137,15 +159,18 @@ const turnsOf = (h: EngineHarness, convId: string) =>
     cost_usd: number;
   }[];
 
-const rowCounts = (h: EngineHarness) =>
-  ["turns", "items", "usage", "conversations"].map(
-    (t) => (h.db.query(`SELECT COUNT(*) AS n FROM ${t}`).get() as { n: number }).n,
-  );
-
-const firstUsage = (h: EngineHarness, turnId: string) =>
-  h.db.query("SELECT * FROM usage WHERE turn_id = ? ORDER BY id LIMIT 1").get(turnId) as {
-    state: string;
-  };
+const usageSteps = (h: EngineHarness, turnId: string) =>
+  (
+    h.db.query("SELECT step FROM usage WHERE turn_id = ? ORDER BY id").all(turnId) as {
+      step: number;
+    }[]
+  ).map((r) => r.step);
+const usageIdAt = (h: EngineHarness, turnId: string, step: number) =>
+  (
+    h.db.query("SELECT id FROM usage WHERE turn_id = ? AND step = ?").get(turnId, step) as {
+      id: number;
+    }
+  ).id;
 
 /** Aborts once the server has seen `count` message requests. */
 function abortAt(h: EngineHarness, count: number, ctl: AbortController): void {
@@ -157,142 +182,168 @@ function abortAt(h: EngineHarness, count: number, ctl: AbortController): void {
   }, 2);
 }
 
-describe("automatic compaction", () => {
-  test("crossing the compact line compacts before the next reply", async () => {
+describe("automatic compaction: Pi's, before each request", () => {
+  test("a measured context past the line compacts before the next request, inside the turn", async () => {
     const h = await setup();
-    const convId = await seed(h, 2);
-    overLine(h);
+    const convId = await seed(h, 1);
+    // Little text, but the provider measured the request at the line.
+    h.fake.reply(measured(LINE));
+    ended(await run(h, "short", convId));
     h.fake.reply(summaryReply(), text("reply"));
     const out = ended(await run(h, "next", convId));
     expect(out.state).toBe("completed");
 
     const sent = h.fake.messages();
     expect(sent).toHaveLength(4);
-    expect(isSummary(sent[2] as RecordedRequest)).toBe(true);
-    const turns = turnsOf(h, convId);
-    expect(turns.map((t) => t.kind)).toEqual(["chat", "chat", "compaction", "chat"]);
-    expect(turns[2]?.state).toBe("completed");
+    const summary = sent[2] as RecordedRequest;
+    expect(isSummary(summary)).toBe(true);
+    expect(summary.body.max_tokens).toBe(1024);
+    expect(summary.body.tools).toBeUndefined();
+    expect(turnsOf(h, convId).map((t) => t.kind)).toEqual(["chat", "chat", "chat"]);
 
     const [c] = compactions(h, convId);
-    expect(c?.body.trigger).toBe("auto");
+    expect(c?.turnId).toBe(out.turnId);
+    expect(c?.body).toMatchObject({ trigger: "auto", tokensBefore: LINE });
     expect(c?.body.replacedCount).toBeGreaterThan(0);
-    expect(c?.body.tokensBefore).toBeGreaterThan(0);
-    // Pi may cut inside a turn; the first turn's message is replaced either way.
-    const first = readItems(h.db, convId).find((i) => i.kind === "user");
-    expect(c?.body.firstKeptSeq).toBeGreaterThan(first?.seq as number);
-
-    // The summary opens the next request; the first turn is in it no more.
+    expect(usageSteps(h, out.turnId)).toEqual([-1, 1]);
+    expect(c?.body.usageId).toBe(usageIdAt(h, out.turnId, -1));
+    // The summary opens the turn's own request; the first turn is in it no more.
     const messages = (sent[3] as RecordedRequest).body.messages;
     expect(pairingProblems(messages)).toEqual([]);
     expect(firstText(sent[3] as RecordedRequest)).toStartWith(SUMMARY_PREFIX);
     expect(JSON.stringify(messages)).not.toContain(`${U}0`);
-    expect(h.frontend.notices()).toContain("compact_start");
+    expect(h.frontend.events).toContainEqual({
+      type: "notice",
+      code: "compact_start",
+      data: { trigger: "auto" },
+    });
+    // The context gauge reads the turn's own request, not the summary's.
+    expect(store.getConversation(h.db, convId).lastTotalInputTokens).toBe(100);
   });
 
-  test("auto_compact = false never compacts", async () => {
+  test("the owner's case: 95.6k measured of a 200k window, its bytes mostly JSON, goes out unrefused", async () => {
+    const h = await setup(OWNER);
+    // About 240 KB of tool result and 60 KB of answer: by bytes, far past the old stop line.
+    writeFileSync(join(h.paths.skills, "big.json"), JSON.stringify(rows(2400)));
+    h.fake.reply(toolUse("r1", "file_read", { path: "big.json" }), {
+      kind: "message",
+      blocks: [{ type: "text", text: JSON.stringify(rows(600)) }],
+      usage: { input: 95_600 },
+    });
+    const first = ended(await run(h, "list them"));
+    expect(first.state).toBe("completed");
+    h.fake.reply(text("reply"));
+    const out = await run(h, "next", first.convId);
+    expect(out).toMatchObject({ kind: "ended", state: "completed" });
+    expect(h.fake.messages().some(isSummary)).toBe(false);
+    expect(h.fake.messages()).toHaveLength(3);
+  });
+
+  test("a tool result past the line: Pi compacts before the turn's next request", async () => {
     const h = await setup();
     const convId = await seed(h, 2);
-    overLine(h, { auto_compact: false });
+    h.fake.reply(
+      { ...toolUse("t1", "skill_load", { name: "demo" }), usage: { input: LINE } } as FakeReply,
+      summaryReply(),
+      text("done"),
+    );
+    const out = ended(await run(h, "load it", convId));
+    expect(out.state).toBe("completed");
+    const sent = h.fake.messages();
+    expect(sent.map(isSummary)).toEqual([false, false, false, true, false]);
+    expect(turnsOf(h, convId).map((t) => t.kind)).toEqual(["chat", "chat", "chat"]);
+    expect(usageSteps(h, out.turnId)).toEqual([1, -1, 2]);
+    const items = readItems(h.db, convId).filter((i) => i.turnId === out.turnId);
+    expect(items.map((i) => i.kind)).toEqual([
+      "user",
+      "assistant",
+      "tool_call",
+      "usage",
+      "tool_result",
+      "compaction",
+      "usage",
+      "assistant",
+      "usage",
+    ]);
+    expect(items.find((i) => i.kind === "compaction")?.step).toBe(1);
+    const last = sent[4] as RecordedRequest;
+    expect(firstText(last)).toStartWith(SUMMARY_PREFIX);
+    expect(pairingProblems(last.body.messages)).toEqual([]);
+    // The call and its result are the recent part Pi keeps verbatim.
+    expect(JSON.stringify(last.body.messages)).toContain('"tool_use_id":"t1"');
+  });
+
+  test("the provider says the context overflowed: Pi compacts and sends once more", async () => {
+    const h = await setup();
+    const convId = await seed(h, 2);
+    h.fake.reply(OVERFLOW, summaryReply(), text("reply"));
+    const out = ended(await run(h, "next", convId));
+    expect(out.state).toBe("completed");
+    const sent = h.fake.messages();
+    expect(sent.map(isSummary)).toEqual([false, false, false, true, false]);
+    const [c] = compactions(h, convId);
+    expect(c?.turnId).toBe(out.turnId);
+    expect(c?.body.trigger).toBe("auto");
+    expect(firstText(sent[4] as RecordedRequest)).toStartWith(SUMMARY_PREFIX);
+    expect(pairingProblems((sent[4] as RecordedRequest).body.messages)).toEqual([]);
+  });
+
+  test("an overflow after that compaction ends the turn with the provider's words", async () => {
+    const h = await setup();
+    const convId = await seed(h, 2);
+    h.fake.reply(OVERFLOW, summaryReply(), OVERFLOW);
+    const out = ended(await run(h, "next", convId));
+    expect(out).toMatchObject({ state: "failed", reason: "bad_request" });
+    expect(h.fake.messages().filter(isSummary)).toHaveLength(1);
+    const turnEnd = h.frontend.events.findLast((e) => e.type === "turn_end");
+    expect(JSON.stringify(turnEnd)).toContain("prompt is too long");
+  });
+
+  test("auto_compact = false never compacts, and the request still goes", async () => {
+    const h = await setup({ auto_compact: false });
+    const convId = await seed(h, 1);
+    h.fake.reply(measured(LINE));
+    ended(await run(h, "short", convId));
     h.fake.reply(text("reply"));
     expect(ended(await run(h, "next", convId)).state).toBe("completed");
     expect(h.fake.messages().some(isSummary)).toBe(false);
-    expect(turnsOf(h, convId).map((t) => t.kind)).toEqual(["chat", "chat", "chat"]);
   });
 
-  test("a failed compaction leaves no summary and the turn goes on", async () => {
+  test("a failed summary fails its turn with the reason; the next message compacts and goes on", async () => {
     const h = await setup();
-    const convId = await seed(h, 2);
-    overLine(h);
-    h.fake.reply({ kind: "http_error", status: 400, type: "invalid_request_error" }, text("reply"));
-    expect(ended(await run(h, "next", convId)).state).toBe("completed");
-
+    const convId = await seed(h, 1);
+    h.fake.reply(measured(LINE));
+    ended(await run(h, "short", convId));
+    h.fake.reply({ kind: "http_error", status: 400, type: "invalid_request_error" });
+    const failed = ended(await run(h, "next", convId));
+    expect(failed).toMatchObject({ state: "failed", reason: "bad_request" });
     expect(compactions(h, convId)).toEqual([]);
-    expect(turnsOf(h, convId)[2]).toMatchObject({
-      kind: "compaction",
-      state: "failed",
-      reason: "bad_request",
-    });
     expect(h.frontend.events).toContainEqual({
       type: "notice",
       code: "compact_failed",
       data: { reason: "bad_request" },
     });
-    expect(h.sleeps).toEqual([]);
-    const sent = h.fake.messages();
-    expect(sent).toHaveLength(4);
-    const messages = (sent[3] as RecordedRequest).body.messages;
-    expect(pairingProblems(messages)).toEqual([]);
-    expect(JSON.stringify(messages)).not.toContain("<summary>");
+
+    h.fake.reply(summaryReply(), text("reply"));
+    expect(ended(await run(h, "again", convId)).state).toBe("completed");
+    expect(compactions(h, convId)).toHaveLength(1);
+    const last = h.fake.messages().at(-1) as RecordedRequest;
+    expect(firstText(last)).toStartWith(SUMMARY_PREFIX);
+    expect(pairingProblems(last.body.messages)).toEqual([]);
   });
 
-  test("over the daily cap the compaction is refused and writes nothing", async () => {
+  test("aborting Pi's compaction aborts its turn", async () => {
     const h = await setup();
-    const convId = await seed(h, 2);
-    // The two seeded turns already spent about 0.0009 USD today.
-    overLine(h, { daily_cap_usd: 0.001 });
-    const before = rowCounts(h);
-    const out = await run(h, "next", convId);
-    expect(h.frontend.events).toContainEqual({
-      type: "notice",
-      code: "compact_failed",
-      data: { reason: "daily_cap" },
-    });
-    // The turn went on to its own reservation, which the same cap refuses.
-    expect(out).toMatchObject({ kind: "rejected", reason: "daily_cap" });
-    expect(rowCounts(h)).toEqual(before);
-    expect(h.fake.messages()).toHaveLength(2);
-  });
-
-  test("aborting the automatic compaction drops the message", async () => {
-    const h = await setup();
-    const convId = await seed(h, 2);
-    overLine(h);
+    const convId = await seed(h, 1);
+    h.fake.reply(measured(LINE));
+    ended(await run(h, "short", convId));
     h.fake.reply({ kind: "hang" });
     const ctl = new AbortController();
     abortAt(h, 3, ctl);
-    const out = await run(h, "dropped message", convId, ctl.signal);
-    expect(out).toMatchObject({ kind: "rejected", reason: "aborted" });
-
-    const turns = turnsOf(h, convId);
-    expect(turns.map((t) => [t.kind, t.state])).toEqual([
-      ["chat", "completed"],
-      ["chat", "completed"],
-      ["compaction", "aborted"],
-    ]);
-    expect(firstUsage(h, turns[2]?.id as string).state).toBe("estimated");
+    const out = ended(await run(h, "dropped", convId, ctl.signal));
+    expect(out.state).toBe("aborted");
+    expect(isSummary(h.fake.messages()[2] as RecordedRequest)).toBe(true);
     expect(compactions(h, convId)).toEqual([]);
-    expect(JSON.stringify(readItems(h.db, convId))).not.toContain("dropped message");
-  });
-
-  test("when that compaction fails over the stop line, the message is stopped unsent", async () => {
-    const h = await setup();
-    const convId = await seed(h, 2);
-    // A stop line of about 20,000 tokens: the summary request, without the system, fits; the turn, with
-    // a SOUL.md of about 6,000 tokens, does not.
-    writeFileSync(h.paths.soul, `# Soul\n${"s".repeat(10000)}\n`);
-    overLine(h, { context_stop_ratio: 0.65 });
-    h.fake.reply({ kind: "http_error", status: 400, type: "invalid_request_error" });
-    const out = await run(h, "short", convId);
-    expect(out).toMatchObject({ kind: "rejected", reason: "conv_too_long" });
-    expect(h.frontend.events).toContainEqual({
-      type: "notice",
-      code: "compact_failed",
-      data: { reason: "bad_request" },
-    });
-    expect(h.fake.messages().filter((r) => !isSummary(r))).toHaveLength(2);
-  });
-
-  test("a larger SOUL.md is counted: the turn compacts, then stops instead of going out", async () => {
-    const h = await setup();
-    const convId = await seed(h, 3);
-    // About 18,000 estimated tokens of SOUL.md: with the system and tools, over the stop line
-    // whatever the summary keeps.
-    writeFileSync(h.paths.soul, `# Soul\n${"s".repeat(30000)}\n`);
-    h.fake.reply(summaryReply());
-    const out = await run(h, "short", convId);
-    expect(out).toMatchObject({ kind: "rejected", reason: "conv_too_long" });
-    expect(h.fake.messages().filter(isSummary)).toHaveLength(1);
-    expect(h.fake.messages().filter((r) => !isSummary(r))).toHaveLength(3);
   });
 });
 
@@ -461,19 +512,20 @@ describe("the wiki index across a compaction", () => {
     expect(indexCount(h.fake.messages().at(-1) as RecordedRequest)).toBe(1);
   });
 
-  test("an automatic compaction stores one new index in the same turn, sent once", async () => {
+  test("after Pi's automatic compaction the next turn brings a new index", async () => {
     const h = await setup();
     writeWikiIndex(h.paths, ["王小明"]);
-    const convId = await seed(h, 2);
-    overLine(h);
+    const convId = await seed(h, 1);
+    h.fake.reply(measured(LINE));
+    ended(await run(h, "short", convId));
     h.fake.reply(summaryReply(), text("reply"));
-    const out = ended(await run(h, "next", convId));
+    ended(await run(h, "next", convId));
+    h.fake.reply(text("ok"));
+    const out = ended(await run(h, "after", convId));
     const all = indexes(h, convId);
     expect(all).toHaveLength(2);
     expect(all[1]?.turnId).toBe(out.turnId);
-    const sent = h.fake.messages();
-    expect(isSummary(sent[2] as RecordedRequest)).toBe(true);
-    expect(indexCount(sent[3] as RecordedRequest)).toBe(1);
+    expect(indexCount(h.fake.messages().at(-1) as RecordedRequest)).toBe(1);
   });
 });
 

@@ -9,7 +9,14 @@ import { CONFIG_TEMPLATE } from "../../src/features/agent/config.ts";
 import { E2E_BASE_URL_VAR } from "../../src/features/agent/provider.ts";
 import { INTERRUPTED } from "../../src/features/agent/reconcile.ts";
 import { abortRunning } from "../../src/features/agent/store.ts";
-import { capabilities, startFakeAnthropic, tarsCall, text, toolUse } from "../fakes/anthropic.ts";
+import {
+  capabilities,
+  startFakeAnthropic,
+  tarsCall,
+  text,
+  toolUse,
+  type FakeReply,
+} from "../fakes/anthropic.ts";
 import { historyProblems } from "../features/agent/engine-fixture.ts";
 import { runDialog } from "./pty.ts";
 import { finishChecks, printChecks, type Check } from "./sandbox.ts";
@@ -959,20 +966,19 @@ async function inner(): Promise<number> {
       `${brief(q5)}; calls ${JSON.stringify(q5Calls)}; tool result ${JSON.stringify(q5Result.slice(0, 300))}`,
     );
 
-    // --- 13. Compaction. The engine judges a conversation's size by its own estimate of the
-    // whole request (0.6 token a byte), not by the usage a reply reports. A unit is about 20000
-    // tokens, so the line at 2.5 units plus 4500 holds for a system prompt and tools of 0 to
-    // 14500 tokens: below it with two units, above it with three.
+    // --- 13. Compaction. Pi judges a conversation's size by the usage its last request reported
+    // plus an estimate of what came after: a reply that reports the line puts the next request
+    // past it, whatever the text holds.
     const UNIT = 20_000;
     const line = 2.5 * UNIT + 4500;
+    const atLine = (t: string): FakeReply => ({ ...text(t), usage: { input: line } }) as FakeReply;
     writeFileSync(
       join(host.fakeHome, ".config/tars/config.toml"),
       CONFIG_TEMPLATE.replace(/^max_input_tokens = .*$/m, `max_input_tokens = ${line * 2}`)
         .replace(/^compact_keep_recent_tokens = .*$/m, "compact_keep_recent_tokens = 1000")
         .replace(/^compact_max_output_tokens = .*$/m, "compact_max_output_tokens = 1024")
         .replace(/^context_warn_ratio = .*$/m, "context_warn_ratio = 0.40")
-        .replace(/^context_compact_ratio = .*$/m, "context_compact_ratio = 0.50")
-        .replace(/^context_stop_ratio = .*$/m, "context_stop_ratio = 0.95"),
+        .replace(/^context_compact_ratio = .*$/m, "context_compact_ratio = 0.50"),
     );
     // 天氣資料 is 12 bytes: 7.2 tokens by the estimate.
     const big = (n: number, units = 1) =>
@@ -982,7 +988,7 @@ async function inner(): Promise<number> {
     const conv = lastConv();
     const resume = (name: string, message: string) =>
       run(name, `tars chat --resume ${conv} --message "${message}"`);
-    fake.reply(tarsCall("cw", ["script", "run", "weather", "--", "c2"]), text("two"));
+    fake.reply(tarsCall("cw", ["script", "run", "weather", "--", "c2"]), atLine("two"));
     const c2 = await resume("compact-2", big(2));
     const itemsBefore = query<{ seq: number; body: string }>(
       "SELECT seq, body FROM items WHERE conv_id = ? ORDER BY seq",
@@ -1003,7 +1009,7 @@ async function inner(): Promise<number> {
     fake.reply(text("four"));
     const c4 = await resume("compact-4", "after compaction one");
     const body4 = lastBody();
-    fake.reply(text("five"));
+    fake.reply(atLine("five"));
     const c5 = await resume("compact-5", big(5));
     const body5 = lastBody();
     // Auto compaction starts on the next message; its summary request never answers.
@@ -1018,8 +1024,9 @@ async function inner(): Promise<number> {
       "SELECT body FROM items WHERE conv_id = ? AND kind = 'compaction' ORDER BY seq",
       conv,
     );
+    // Pi's compaction is inside the chat turn the kill cut off.
     const interruptedCompactions = query<{ id: string }>(
-      "SELECT id FROM turns WHERE conv_id = ? AND kind = 'compaction' AND state = 'interrupted'",
+      "SELECT id FROM turns WHERE conv_id = ? AND kind = 'chat' AND state = 'interrupted'",
       conv,
     );
     const itemsAfter = query<{ seq: number; body: string }>(

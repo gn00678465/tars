@@ -88,14 +88,31 @@ export async function whenPiQuiet<T>(storage: SqliteStorage, write: () => T): Pr
 export interface PiLimits {
   readonly cacheTtl: "5m" | "1h";
   readonly keepRecentTokens: number;
+  readonly autoCompact: boolean;
+  /**
+   * By "provider/modelId": Pi's window less the compaction line, so Pi compacts above
+   * effectiveWindow × context_compact_ratio.
+   */
+  readonly reserveTokens: Readonly<Record<string, number>>;
 }
 
-/** Contract 5: tars retries, tars compacts, and one tool runs at a time. */
+/**
+ * Contract 5: tars retries and one tool runs at a time. Pi compacts automatically before any
+ * request past the line, and once after the provider says the context overflowed; tars only
+ * keeps the books (contract 12).
+ */
 export function tarsSettings(l: PiLimits): HarnessSettings {
   return {
     retry: { enabled: false, maxRetries: 0, baseDelayMs: 0 },
     stream: { maxRetries: 0, cacheRetention: l.cacheTtl === "1h" ? "long" : "short" },
-    compaction: { enabled: false, keepRecentTokens: l.keepRecentTokens },
+    compaction: {
+      enabled: l.autoCompact,
+      keepRecentTokens: l.keepRecentTokens,
+      backgroundTokens: 0,
+      modelOverrides: Object.fromEntries(
+        Object.entries(l.reserveTokens).map(([key, reserveTokens]) => [key, { reserveTokens }]),
+      ),
+    },
     toolExecution: "sequential",
   };
 }

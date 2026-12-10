@@ -285,7 +285,6 @@ export type RejectReason =
   | "no_key"
   | "keyring_unavailable"
   | ModelReason
-  | "conv_too_long"
   | BudgetReason
   | "budget_unreadable"
   /** The conversation has a turn running, or Pi work start() could not end yet (contract 8). */
@@ -297,7 +296,6 @@ export type RejectReason =
 
 /** Why a turn ended as failed. */
 export type FailReason =
-  | "conv_too_long"
   | BudgetReason
   | "budget_unreadable"
   | "request_limit"

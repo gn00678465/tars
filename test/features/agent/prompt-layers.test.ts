@@ -450,16 +450,13 @@ describe("a data result names its call id for ui_show's @result", () => {
 describe("T49 the tool's time is fixed once", () => {
   test("T49 afterTool run twice for one call gives the same time block", async () => {
     let at = TEST_TIME;
-    const ext = createTarsExtension(
-      {
-        deps: { now: () => new Date(at), timeZone: "Asia/Taipei" } as never,
-        bus: {} as never,
-        grants: {} as never,
-        liveTurn: () => undefined,
-        system: () => [],
-      },
-      { summary: "pi" },
-    );
+    const ext = createTarsExtension({
+      deps: { now: () => new Date(at), timeZone: "Asia/Taipei" } as never,
+      bus: {} as never,
+      grants: {} as never,
+      liveTurn: () => undefined,
+      system: () => [],
+    });
     const reg = ext.hooks?.find((x) => x.task === ToolTask.definition.name);
     const { afterTool } = (reg?.handlers ?? {}) as {
       afterTool: (...a: unknown[]) => Promise<{ output: Block[] }>;

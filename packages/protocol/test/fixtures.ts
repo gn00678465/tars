@@ -172,7 +172,6 @@ export const context = {
   lastCompactedAt: 1_800_000_000_000,
   warnRatio: 0.6,
   compactRatio: 0.75,
-  stopRatio: 0.85,
   autoCompact: true,
 };
 

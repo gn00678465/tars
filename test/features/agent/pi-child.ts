@@ -20,7 +20,6 @@ export interface ChildPlan {
   readonly requestId?: string;
   /** The owner approves the card when it is shown. */
   readonly approve?: boolean;
-  readonly summary?: "pi" | "tars";
   /** A message on a new conversation, sent first and left running. */
   readonly parallel?: string;
   /** A fake MCP server's origin: "search" on it is added and signed in before the turn. */
@@ -56,8 +55,6 @@ const h = await piHarness({
     : { extraEnv: { TARS_E2E_MCP_ORIGIN: plan.mcp }, appUrl: "https://app.example.test" }),
   engine: {
     faults: at,
-    ...(plan.summary === undefined ? {} : { summary: plan.summary }),
-    ...(plan.summary === "tars" ? { summarize: async () => "the tars summary" } : {}),
     ...(plan.kill === "watch"
       ? {
           schedule: (run: () => void) => {

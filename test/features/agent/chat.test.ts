@@ -1064,10 +1064,6 @@ describe("forking to another model", () => {
     test.each([
       ["budget_stopped", (h: Home) => adjust95(h)],
       ["unknown_model", (h: Home) => writeCatalog(h.paths, [])],
-      [
-        "conv_too_long",
-        (h: Home) => writeFileSync(h.paths.configFile, configWith({ max_input_tokens: 10000 })),
-      ],
     ])("%s: the hint", async (_, change) => {
       const h = await setup();
       const { deps } = chatDeps(h, {

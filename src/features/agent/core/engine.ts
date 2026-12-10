@@ -61,7 +61,7 @@ import {
 } from "../types.ts";
 import type { Frontend } from "../frontend.ts";
 import type { CancelTimer, CoreDeps } from "./deps.ts";
-import { createTarsExtension, toolKit, type ExtensionHost, type Summarizer } from "./extension.ts";
+import { createTarsExtension, toolKit, type ExtensionHost } from "./extension.ts";
 import { createMcpExtension, MODEL_TOOL_SPECS } from "./mcp-plugin.ts";
 import {
   ApprovalWake,
@@ -161,9 +161,6 @@ export type FaultPoint =
   | HookFault;
 
 export interface EngineOptions {
-  /** Contract 12: Pi's own model summary, or tars's. */
-  readonly summary?: "pi" | "tars";
-  readonly summarize?: Summarizer;
   readonly faults?: (at: FaultPoint) => void | Promise<void>;
   readonly projection?: ProjectionHooks;
   /** How a watch's projection is scheduled; tests delay it (T35). Default: a microtask. */
@@ -196,16 +193,27 @@ export function createEngine(deps: CoreDeps, opts: EngineOptions = {}) {
   const timers = new Set<CancelTimer>();
   /** The guard's own failures, for a compaction whose task keeps no reason. */
   const lastFailure = new Map<string, { reason: FailReason; detail: string | undefined }>();
-  /** compact_skipped and effort_unsupported: once per conversation per process, as engine.ts did. */
-  const skipNoticed = new Set<string>();
+  /** effort_unsupported: once per conversation per process, as engine.ts did. */
   const effortNoticed = new Set<string>();
   let system: readonly SystemBlock[] = [];
-  let limits: PiLimits = { cacheTtl: "5m", keepRecentTokens: 20_000 };
-  const useLimits = (s: ModelSetup) =>
-    void (limits = {
+  let limits: PiLimits = {
+    cacheTtl: "5m",
+    keepRecentTokens: 20_000,
+    autoCompact: true,
+    reserveTokens: {},
+  };
+  const useLimits = (s: ModelSetup) => {
+    const line = Math.floor(effectiveWindow(s.model, s.limits) * s.limits.context_compact_ratio);
+    limits = {
       cacheTtl: s.limits.cache_ttl,
       keepRecentTokens: s.limits.compact_keep_recent_tokens,
-    });
+      autoCompact: s.limits.auto_compact,
+      reserveTokens: {
+        ...limits.reserveTokens,
+        [`${s.model.provider}/${s.model.id}`]: Math.max(0, s.model.contextWindow - line),
+      },
+    };
+  };
   let closed = false;
 
   const H = (): Harness => {
@@ -276,13 +284,7 @@ export function createEngine(deps: CoreDeps, opts: EngineOptions = {}) {
     system: () => system,
     ...(opts.faults === undefined ? {} : { faults: opts.faults }),
   };
-  const extensions = [
-    createTarsExtension(host, {
-      summary: opts.summary ?? "pi",
-      ...(opts.summarize === undefined ? {} : { summarize: opts.summarize }),
-    }),
-    createMcpExtension(host, toolKit(host)),
-  ];
+  const extensions = [createTarsExtension(host), createMcpExtension(host, toolKit(host))];
 
   const projector = createProjector({
     db,
@@ -310,8 +312,11 @@ export function createEngine(deps: CoreDeps, opts: EngineOptions = {}) {
   /** A projection whose rows go to the running turn's frontend. */
   async function project(convId: string): Promise<Item[]> {
     const items = await projector.project(convId);
-    const fe = live.get(convId)?.frontend;
-    for (const item of items) fe?.emit({ type: "item", item });
+    const t = live.get(convId);
+    for (const item of items) {
+      if (item.kind === "compaction" && t !== undefined) t.compacting = false;
+      t?.frontend.emit({ type: "item", item });
+    }
     return items;
   }
   const schedule = opts.schedule ?? ((run: () => void) => queueMicrotask(run));
@@ -481,26 +486,7 @@ export function createEngine(deps: CoreDeps, opts: EngineOptions = {}) {
       if ("kind" in f) return f;
       fork = f;
     }
-    let current = fork === undefined ? await context(existing?.piConvId ?? null) : fork.from;
-    if (existing !== undefined && current !== undefined) {
-      // Judged on the next request with this message, as the reservation will see it.
-      const line = effectiveWindow(s.model, s.limits) * s.limits.context_compact_ratio;
-      const next = [
-        ...current.view.messages,
-        { role: "user" as const, content: input.text, timestamp: 0 },
-      ];
-      if (s.limits.auto_compact && estimateContext(next, sys) >= line) {
-        const r = await compactWith(s, existing, { trigger: "auto" }, frontend, signal);
-        if (r.kind === "aborted") return rejected("aborted");
-        if (r.kind === "skipped" && !skipNoticed.has(existing.id)) {
-          skipNoticed.add(existing.id);
-          frontend.emit({ type: "notice", code: "compact_skipped" });
-        }
-        if (r.kind === "failed")
-          frontend.emit({ type: "notice", code: "compact_failed", data: { reason: r.reason } });
-        current = await context(existing.piConvId);
-      }
-    }
+    const current = fork === undefined ? await context(existing?.piConvId ?? null) : fork.from;
     // index.md is read at most once a turn, and only when this generation has none yet.
     const hasIndex = (current?.view.entries ?? []).some(
       (e) =>
@@ -758,7 +744,12 @@ export function createEngine(deps: CoreDeps, opts: EngineOptions = {}) {
     if (settled.status === "done")
       return finish(convId, turnId, s, frontend, "completed", undefined);
     const detail = typeof settled.detail === "string" ? settled.detail : undefined;
-    const reason = tarsReason(detail);
+    // A compaction Pi ran inside the turn failed: Pi's detail wraps the summary request's, so
+    // the guard's own record of that request says why.
+    const failure = lastFailure.get(turnId);
+    lastFailure.delete(turnId);
+    const own = detail?.startsWith("Compaction failed") === true ? failure : undefined;
+    const reason = tarsReason(detail) ?? own?.reason;
     if (settled.reason === "aborted" || (reason as string | undefined) === "aborted")
       return finish(convId, turnId, s, frontend, "aborted", undefined);
     return finish(
@@ -768,7 +759,7 @@ export function createEngine(deps: CoreDeps, opts: EngineOptions = {}) {
       frontend,
       "failed",
       reason ?? "provider_error",
-      reason === undefined ? undefined : tarsDetail(detail),
+      tarsReason(detail) !== undefined ? tarsDetail(detail) : own?.detail,
     );
   }
 
@@ -803,6 +794,12 @@ export function createEngine(deps: CoreDeps, opts: EngineOptions = {}) {
     });
     const state = changed ? wanted : (store.turnState(db, turnId) as EndState | "interrupted");
     const t = live.get(convId);
+    if (t?.turnId === turnId && t.compacting === true)
+      frontend.emit({
+        type: "notice",
+        code: "compact_failed",
+        data: { reason: reason ?? "provider_error" },
+      });
     if (t?.turnId === turnId) live.delete(convId);
     unwatch(convId);
     endNotices(s, convId, frontend);
@@ -901,9 +898,24 @@ export function createEngine(deps: CoreDeps, opts: EngineOptions = {}) {
 
   // --- Compaction (contract 12).
 
+  const compactFailed = (s: ModelSetup, reason: ReasonCode, detail?: string): CompactOutcome => {
+    const data = reasonData(s, reason);
+    return {
+      kind: "failed",
+      reason,
+      message: REASON_TEXT[reason],
+      ...(detail === undefined ? {} : { detail }),
+      ...(data === undefined ? {} : { data }),
+    };
+  };
+
+  /**
+   * /compact: Pi's own compaction (Conversation.compact), the one Pi also runs before a request
+   * past the line; tars only gives it a turn to keep its books.
+   */
   async function compact(
     convId: string,
-    o: { trigger: "manual" | "auto"; focus?: string },
+    o: { trigger: "manual"; focus?: string },
     frontend: Frontend,
     signal: AbortSignal,
   ): Promise<CompactOutcome> {
@@ -918,27 +930,6 @@ export function createEngine(deps: CoreDeps, opts: EngineOptions = {}) {
         message: s.message,
         ...(s.data === undefined ? {} : { data: s.data }),
       };
-    return compactWith(s, conv, o, frontend, signal);
-  }
-
-  const compactFailed = (s: ModelSetup, reason: ReasonCode, detail?: string): CompactOutcome => {
-    const data = reasonData(s, reason);
-    return {
-      kind: "failed",
-      reason,
-      message: REASON_TEXT[reason],
-      ...(detail === undefined ? {} : { detail }),
-      ...(data === undefined ? {} : { data }),
-    };
-  };
-
-  async function compactWith(
-    s: ModelSetup,
-    conv: store.Conversation,
-    o: { trigger: "manual" | "auto"; focus?: string },
-    frontend: Frontend,
-    signal: AbortSignal,
-  ): Promise<CompactOutcome> {
     const current = await context(conv.piConvId);
     if (current === undefined) return { kind: "skipped" };
     useLimits(s);

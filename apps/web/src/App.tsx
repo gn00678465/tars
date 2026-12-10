@@ -47,7 +47,6 @@ import {
   reduce,
   waitingApprovals,
   runBusy,
-  sendBusy,
 } from "./state.ts";
 import {
   MessageScroller,
@@ -924,9 +923,9 @@ export function App({
                             setSent((n) => n + 1);
                             socket.submit(text, state.conv);
                           }}
-                          {...((composerBlocked(state) ?? sendBusy(state)) === undefined
+                          {...((composerBlocked(state) ?? runBusy(state)) === undefined
                             ? {}
-                            : { sendBlocked: composerBlocked(state) ?? sendBusy(state) })}
+                            : { sendBlocked: composerBlocked(state) ?? runBusy(state) })}
                           forms={{
                             // A form sends as a message does: nothing while a turn runs or
                             // offline.
@@ -934,7 +933,7 @@ export function App({
                               if (state.conv !== undefined)
                                 socket.submitForm(state.conv, callId, context);
                             },
-                            blocked: composerBlocked(state) ?? sendBusy(state),
+                            blocked: composerBlocked(state) ?? runBusy(state),
                             sending: state.form?.callId,
                             error: state.formError,
                           }}
@@ -992,7 +991,7 @@ export function App({
                       draft.current = d;
                     }}
                     blocked={composerBlocked(state)}
-                    busy={sendBusy(state)}
+                    busy={runBusy(state)}
                     canAbort={running && state.connection === "open"}
                     error={state.error}
                     skills={state.status?.skills}

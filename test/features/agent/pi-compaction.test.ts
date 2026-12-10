@@ -98,26 +98,34 @@ describe("T16 compaction turns", () => {
     expect(h.frontend.notices()).toContain("compact_start");
   });
 
-  test("T16 auto: a long context compacts before the message, in its own turn", async () => {
+  test("T16 auto: Pi compacts inside the chat turn; the summary's usage is that turn's step -1", async () => {
     const h = await harness({ config: configWith(KEEP) });
     const convId = await twoTurns(h);
     writeFileSync(
       h.paths.configFile,
-      configWith({ ...KEEP, context_warn_ratio: 0.01, context_compact_ratio: 0.02 }),
+      // A line of 100 tokens: the second turn's request measured 100, and its answer follows.
+      configWith({ ...KEEP, context_warn_ratio: 0.0005, context_compact_ratio: 0.0005 }),
     );
     h.fake.reply(text("the summary"), text("c"));
     const out = ended(await h.turn("three", { convId }));
     expect(out.state).toBe("completed");
-    const turns = compactionTurn(h);
-    const done = turns.filter((t) => t.pi_task_id !== null);
-    expect(done).toHaveLength(1);
-    expect(JSON.parse(done[0]?.compaction ?? "{}")).toMatchObject({ trigger: "auto" });
+    expect(compactionTurn(h)).toEqual([]);
+    const [chat] = all<{ compaction: string }>(
+      h.db,
+      "SELECT compaction FROM turns WHERE id = ?",
+      out.turnId,
+    );
+    expect(JSON.parse(chat?.compaction ?? "[]")).toMatchObject([{ trigger: "auto" }]);
     const item = readItems(h.db, convId).find((i) => i.kind === "compaction");
-    expect(item?.turnId).toBe(done[0]?.id as string);
-    // The summary request is the compaction turn's; the message's request is the chat turn's.
-    const usage = all<{ turn_id: string }>(h.db, "SELECT turn_id FROM usage ORDER BY id");
-    expect(usage.at(-2)?.turn_id).toBe(done[0]?.id as string);
-    expect(usage.at(-1)?.turn_id).toBe(out.turnId);
+    expect(item?.turnId).toBe(out.turnId);
+    const usage = all<{ turn_id: string; step: number }>(
+      h.db,
+      "SELECT turn_id, step FROM usage ORDER BY id",
+    );
+    expect(usage.slice(-2)).toEqual([
+      { turn_id: out.turnId, step: -1 },
+      { turn_id: out.turnId, step: 1 },
+    ]);
   });
 
   test("T16 the turn cap does not apply to a compaction turn", async () => {
@@ -151,7 +159,7 @@ describe("T16 compaction turns", () => {
 
 describe("T16b a kill around the summary", () => {
   /** Two long turns in this process; then a child compacts and dies at `kill`. */
-  async function killedCompaction(summary: "pi" | "tars", kill: ChildPlan["kill"]) {
+  async function killedCompaction(kill: ChildPlan["kill"]) {
     const fake = startFakeAnthropic();
     fakes.push(fake);
     const home = piHome(fake.url, { config: configWith(KEEP) });
@@ -159,81 +167,71 @@ describe("T16b a kill around the summary", () => {
     const convId = await twoTurns(first);
     // Asserted before the kill: the hook's transaction is committed, Pi's summary is not.
     await first.stop();
-    if (summary === "pi") fake.reply(text("the summary"));
-    const before = fake.messages().length;
-    const child = await runChild(home, fake, { action: "compact", convId, kill, summary });
+    fake.reply(text("the summary"));
+    const child = await runChild(home, fake, { action: "compact", convId, kill });
     expect(child).toMatchObject({ signal: "SIGKILL" });
     if (kill === "bound") expect(JSON.parse(child.stderr)).toEqual({ taskBound: 1, summaries: 0 });
     const h = await harness({ home: home.home, fake });
-    return { h, convId, before, childRequests: fake.messages().length - before };
+    return { h, convId };
   }
 
-  for (const summary of ["pi", "tars"] as const) {
-    test(`T16b(1) ${summary}: killed after the hook bound the turn, before the summary`, async () => {
-      const { h, convId } = await killedCompaction(summary, "bound");
-      const [turn] = compactionTurn(h);
-      expect(turn?.pi_task_id).not.toBeNull();
-      expect(turn?.pi_entry_start).toBeNull();
-      expect(turn?.state).toBe("interrupted");
-      expect(compactionEntries(h)).toHaveLength(0);
-      expect(readItems(h.db, convId).some((i) => i.kind === "compaction")).toBe(false);
-      expect(readItems(h.db, convId).at(-1)?.kind).toBe("error");
-    });
+  test(`T16b(1) killed after the hook bound the turn, before the summary`, async () => {
+    const { h, convId } = await killedCompaction("bound");
+    const [turn] = compactionTurn(h);
+    expect(turn?.pi_task_id).not.toBeNull();
+    expect(turn?.pi_entry_start).toBeNull();
+    expect(turn?.state).toBe("interrupted");
+    expect(compactionEntries(h)).toHaveLength(0);
+    expect(readItems(h.db, convId).some((i) => i.kind === "compaction")).toBe(false);
+    expect(readItems(h.db, convId).at(-1)?.kind).toBe("error");
+  });
 
-    for (const kill of ["watch", "compacted"] as const)
-      test(`T16b(${kill === "watch" ? 2 : "3b"}) ${summary}: killed after Pi wrote the summary`, async () => {
-        const { h, convId } = await killedCompaction(summary, kill);
-        const [turn] = compactionTurn(h);
-        const [entry] = compactionEntries(h);
-        expect(entry).toBeDefined();
-        expect(turn?.pi_entry_start).toBe(entry?.id as number);
-        expect(turn?.state).toBe("interrupted");
-        const items = readItems(h.db, convId);
-        const at = items.findIndex((i) => i.kind === "compaction");
-        expect(items[at]?.turnId).toBe(turn?.id as string);
-        expect(items.slice(at + 1).filter((i) => i.kind !== "usage")).toMatchObject([
-          { kind: "error", turnId: turn?.id },
-        ]);
-        // The next message is a new turn's, from the summary on.
-        const requests = h.fake.messages().length;
-        h.fake.reply(text("next"));
-        const out = ended(await h.turn("after", { convId }));
-        expect(out.state).toBe("completed");
-        expect(h.fake.messages()).toHaveLength(requests + 1);
-        const after = readItems(h.db, convId);
-        expect(after.filter((i) => i.kind === "compaction")).toEqual([items[at] as never]);
-        expect(after.at(-1)?.turnId).toBe(out.turnId);
-        expect(JSON.stringify(h.fake.messages().at(-1)?.body.messages)).toContain(
-          summary === "pi" ? "the summary" : "the tars summary",
-        );
-      });
-
-    test(`T16b(3) ${summary}: killed right after compact() returned`, async () => {
-      const { h, convId } = await killedCompaction(summary, "compact");
+  for (const kill of ["watch", "compacted"] as const)
+    test(`T16b(${kill === "watch" ? 2 : "3b"}) killed after Pi wrote the summary`, async () => {
+      const { h, convId } = await killedCompaction(kill);
       const [turn] = compactionTurn(h);
+      const [entry] = compactionEntries(h);
+      expect(entry).toBeDefined();
+      expect(turn?.pi_entry_start).toBe(entry?.id as number);
       expect(turn?.state).toBe("interrupted");
-      const entries = compactionEntries(h);
       const items = readItems(h.db, convId);
-      if (entries.length > 0) {
-        expect(turn?.pi_entry_start).toBe(entries[0]?.id as number);
-        const at = items.findIndex((i) => i.kind === "compaction");
-        expect(items.slice(at + 1).filter((i) => i.kind !== "usage")).toMatchObject([
-          { kind: "error", turnId: turn?.id },
-        ]);
-      } else {
-        expect(turn?.pi_entry_start).toBeNull();
-        expect(items.some((i) => i.kind === "compaction")).toBe(false);
-      }
+      const at = items.findIndex((i) => i.kind === "compaction");
+      expect(items[at]?.turnId).toBe(turn?.id as string);
+      expect(items.slice(at + 1).filter((i) => i.kind !== "usage")).toMatchObject([
+        { kind: "error", turnId: turn?.id },
+      ]);
+      // The next message is a new turn's, from the summary on.
+      const requests = h.fake.messages().length;
       h.fake.reply(text("next"));
       const out = ended(await h.turn("after", { convId }));
       expect(out.state).toBe("completed");
-      expect(readItems(h.db, convId).at(-1)?.turnId).toBe(out.turnId);
+      expect(h.fake.messages()).toHaveLength(requests + 1);
+      const after = readItems(h.db, convId);
+      expect(after.filter((i) => i.kind === "compaction")).toEqual([items[at] as never]);
+      expect(after.at(-1)?.turnId).toBe(out.turnId);
+      expect(JSON.stringify(h.fake.messages().at(-1)?.body.messages)).toContain("the summary");
     });
-  }
 
-  test("T16b tars: the summary needs no HTTP request", async () => {
-    const { childRequests } = await killedCompaction("tars", "compacted");
-    expect(childRequests).toBe(0);
+  test(`T16b(3) killed right after compact() returned`, async () => {
+    const { h, convId } = await killedCompaction("compact");
+    const [turn] = compactionTurn(h);
+    expect(turn?.state).toBe("interrupted");
+    const entries = compactionEntries(h);
+    const items = readItems(h.db, convId);
+    if (entries.length > 0) {
+      expect(turn?.pi_entry_start).toBe(entries[0]?.id as number);
+      const at = items.findIndex((i) => i.kind === "compaction");
+      expect(items.slice(at + 1).filter((i) => i.kind !== "usage")).toMatchObject([
+        { kind: "error", turnId: turn?.id },
+      ]);
+    } else {
+      expect(turn?.pi_entry_start).toBeNull();
+      expect(items.some((i) => i.kind === "compaction")).toBe(false);
+    }
+    h.fake.reply(text("next"));
+    const out = ended(await h.turn("after", { convId }));
+    expect(out.state).toBe("completed");
+    expect(readItems(h.db, convId).at(-1)?.turnId).toBe(out.turnId);
   });
 
   test("T16b(4) Pi's compact() without a tars turn is declined", async () => {
