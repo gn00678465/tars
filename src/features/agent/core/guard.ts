@@ -50,8 +50,16 @@ export interface GuardHost {
   readonly deps: CoreDeps;
   /** options.sessionId → Pi conversation → tars conversation → its one running turn. */
   attribute(sessionId: string | undefined): Promise<GuardTurn | undefined>;
-  /** A request tars itself ended, with why and the provider's redacted words. */
-  onFailure?(turnId: string, reason: FailReason, detail: string | undefined): void;
+  /**
+   * A request tars itself ended, with why and the provider's redacted words; `refused`: the
+   * guard stopped it before it was sent.
+   */
+  onFailure?(
+    turnId: string,
+    reason: FailReason,
+    detail: string | undefined,
+    refused: boolean,
+  ): void;
 }
 
 /** What Pi stores as a failed request's detail: the reason first, so the engine reads it back. */
@@ -278,9 +286,14 @@ async function guarded(
   const signal = options.signal;
   const isAborted = () => signal?.aborted === true;
   let turnId: string | undefined;
-  const fail = (reason: FailReason | "aborted", detail?: string) => {
+  const fail = (reason: FailReason | "aborted", detail?: string, refused = false) => {
     if (turnId !== undefined && reason !== "aborted")
-      host.onFailure?.(turnId, reason, detail === undefined ? undefined : redact(detail, key));
+      host.onFailure?.(
+        turnId,
+        reason,
+        detail === undefined ? undefined : redact(detail, key),
+        refused,
+      );
     const text =
       reason === "aborted"
         ? `${TARS_ERROR}aborted`
@@ -317,9 +330,9 @@ async function guarded(
   for (let attempt = 1; ; attempt++) {
     // A retry is a request too.
     if (store.turnRequests(db, t.turnId) >= limits.max_requests_per_turn)
-      return fail("request_limit");
+      return fail("request_limit", undefined, true);
     const other = deps.otherSpend(s.model.provider, s.cfg, deps.now());
-    if (other === undefined) return fail("budget_unreadable");
+    if (other === undefined) return fail("budget_unreadable", undefined, true);
     // Reading the spend and writing the reservation in one IMMEDIATE transaction: cost adjust
     // writes with IMMEDIATE too, so SQLite puts the two in line (invariant 2).
     const reserved = db
@@ -356,7 +369,7 @@ async function guarded(
         return { ...r, usageId };
       })
       .immediate();
-    if (!reserved.ok) return fail(reserved.reason);
+    if (!reserved.ok) return fail(reserved.reason, undefined, true);
     if (reserved.capped && kind === "chat")
       t.frontend.emit({
         type: "notice",

@@ -181,6 +181,40 @@ interface Live extends LiveTurn {
   readonly effort: Effort | undefined;
 }
 
+/** The guard's record of a request tars ended. */
+export interface GuardFailure {
+  readonly reason: FailReason;
+  readonly detail: string | undefined;
+  /** The guard refused the request before sending it: the turn's request count then. */
+  readonly requests?: number;
+}
+
+/**
+ * Why a failed turn ended, from Pi's detail and the guard's last record; `requests` is the turn's
+ * request count now.
+ */
+export function failedEnd(
+  detail: string | undefined,
+  failure: GuardFailure | undefined,
+  requests: number,
+): { reason: FailReason; detail: string | undefined } {
+  // The guard refused the turn's last request, the summary Pi sends for an overflow included:
+  // Pi then ends on that overflow, but the refusal is what ended the turn. A request sent since
+  // counts in turnRequests, and its own end is the turn's.
+  if (failure?.requests !== undefined && failure.requests === requests)
+    return { reason: failure.reason, detail: failure.detail };
+  // A compaction Pi ran inside the turn failed: Pi's detail wraps the summary request's, so the
+  // guard's own record of that request says why.
+  const own = detail?.startsWith("Compaction failed") === true ? failure : undefined;
+  const tars = tarsReason(detail);
+  return {
+    reason: contextOverflowed(detail)
+      ? "context_overflow"
+      : (tars ?? own?.reason ?? "provider_error"),
+    detail: tars !== undefined ? tarsDetail(detail) : own?.detail,
+  };
+}
+
 export function createEngine(deps: CoreDeps, opts: EngineOptions = {}) {
   const { db, log } = deps;
   const now = () => deps.now().getTime();
@@ -193,7 +227,7 @@ export function createEngine(deps: CoreDeps, opts: EngineOptions = {}) {
   const watches = new Map<string, Observation<unknown>>();
   const timers = new Set<CancelTimer>();
   /** The guard's own failures, for a compaction whose task keeps no reason. */
-  const lastFailure = new Map<string, { reason: FailReason; detail: string | undefined }>();
+  const lastFailure = new Map<string, GuardFailure>();
   /** effort_unsupported: once per conversation per process, as engine.ts did. */
   const effortNoticed = new Set<string>();
   let system: readonly SystemBlock[] = [];
@@ -242,7 +276,12 @@ export function createEngine(deps: CoreDeps, opts: EngineOptions = {}) {
 
   const guardHost: GuardHost = {
     deps,
-    onFailure: (turnId, reason, detail) => void lastFailure.set(turnId, { reason, detail }),
+    onFailure: (turnId, reason, detail, refused) =>
+      void lastFailure.set(turnId, {
+        reason,
+        detail,
+        ...(refused ? { requests: store.turnRequests(db, turnId) } : {}),
+      }),
     async attribute(sessionId) {
       if (sessionId === undefined) return undefined;
       if (!sessions.has(sessionId)) await readSessions();
@@ -758,35 +797,16 @@ export function createEngine(deps: CoreDeps, opts: EngineOptions = {}) {
   ): Promise<TurnOutcome> {
     if (settled.status === "done")
       return finish(convId, turnId, s, frontend, "completed", undefined);
-    const detail = typeof settled.detail === "string" ? settled.detail : undefined;
-    // A compaction Pi ran inside the turn failed: Pi's detail wraps the summary request's, so
-    // the guard's own record of that request says why.
     const failure = lastFailure.get(turnId);
     lastFailure.delete(turnId);
-    const own = detail?.startsWith("Compaction failed") === true ? failure : undefined;
-    // The request limit stops every later request of the turn, the summary Pi sends for an
-    // overflow included; Pi then ends on that overflow, but the limit is what ended the turn.
-    const limited = failure?.reason === "request_limit";
-    const reason = limited
-      ? "request_limit"
-      : contextOverflowed(detail)
-        ? "context_overflow"
-        : (tarsReason(detail) ?? own?.reason);
-    if (settled.reason === "aborted" || (reason as string | undefined) === "aborted")
-      return finish(convId, turnId, s, frontend, "aborted", undefined);
-    return finish(
-      convId,
-      turnId,
-      s,
-      frontend,
-      "failed",
-      reason ?? "provider_error",
-      limited
-        ? failure.detail
-        : tarsReason(detail) !== undefined
-          ? tarsDetail(detail)
-          : own?.detail,
+    const end = failedEnd(
+      typeof settled.detail === "string" ? settled.detail : undefined,
+      failure,
+      store.turnRequests(db, turnId),
     );
+    if (settled.reason === "aborted" || (end.reason as string | undefined) === "aborted")
+      return finish(convId, turnId, s, frontend, "aborted", undefined);
+    return finish(convId, turnId, s, frontend, "failed", end.reason, end.detail);
   }
 
   /** The barrier, then the turn's end in one transaction (contract 3, error rows). */
