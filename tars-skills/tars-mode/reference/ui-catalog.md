@@ -22,7 +22,7 @@
 
 **引用**：`{"@result": "<工具呼叫 id>", "path": "<JSON pointer>"}`。
 
-- 工具呼叫 id 是這個對話裡一次 `tars script run`、`file_read` 或 `mcp_call` 的 id。tars 讀那次的完整結果，給你時被截斷也一樣。結果要是一份完整的 JSON；`tars script run` 讀 stdout。
+- 工具呼叫 id 是這個對話裡一次 `tars script run`、`file_read` 或 `mcp_call` 的 id，寫在那次結果的第一行，例如 `[工具呼叫 id：call_4]` 的 `call_4`，照抄不要猜。tars 讀那次的完整結果，給你時被截斷也一樣。結果要是一份完整的 JSON；`tars script run` 讀 stdout。
 - `path` 是 JSON pointer，例如 `/stocks`、`/stocks/0/closes`；整份結果寫 `""`。
 - 加 `"where": {"欄位": "值"}` 從陣列裡挑出欄位相等的第一項，例如 `{"@result": "p1", "path": "/stocks", "where": {"id": "2330"}}`。`where` 的值是比對用的字串，可以是代號。陣列裡的每一項也是陣列時（例如 fava 查詢結果的列），欄位寫位置，從 0 數起：`"where": {"0": "Assets:Broker:TW", "1": "TW2330"}` 挑第 1 欄是 `Assets:Broker:TW`、第 2 欄是 `TW2330` 的那一列，元件用 `h/2` 讀那一列的第 3 欄。
 

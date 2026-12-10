@@ -12,6 +12,7 @@ import { createLog } from "../../../src/features/agent/log.ts";
 import { PREAMBLE } from "../../../src/features/agent/prompt.ts";
 import * as store from "../../../src/features/agent/store.ts";
 import { toolText } from "../../../src/features/agent/tars-tool.ts";
+import { viewSources } from "../../../src/features/agent/ui-view.ts";
 import { OUTPUT_LIMIT } from "../../../src/features/script/metadata.ts";
 import { composeBootBlock, escapeTarsTags } from "../../../src/features/session/boot.ts";
 import {
@@ -412,10 +413,37 @@ describe("T48 tool results", () => {
     expect(resultItems(h, convId)[0]?.text).toBe(toolText(run(out), false).text);
   });
 
-  test("T48(i) an output without <tars- keeps no viewText", async () => {
+  test("T48(i) a result that fetched no data and has no <tars- keeps no viewText", async () => {
     const h = await harness();
-    await toolTurn(h, run("plain &lt;b&gt;"));
+    h.fake.reply(toolUse("tu1", "skill_load", { name: "demo" }), text("ok"));
+    ended(await h.turn("load"));
+    expect(records(h, "pi.tool-result")).toHaveLength(1);
     expect(records(h, "pi.tool-result")[0]?.model[0]?.details).not.toHaveProperty("viewText");
+    expect(lastResult(body(h, 1))).not.toContain("工具呼叫 id");
+  });
+});
+
+describe("a data result names its call id for ui_show's @result", () => {
+  test("the model's copy starts with the id; that id finds the whole result; items keep no id", async () => {
+    const h = await harness();
+    const out = JSON.stringify({ stocks: [{ id: "2330", closes: [1, 2] }] });
+    const { convId } = await toolTurn(h, run(out));
+    const first = lastResult(body(h, 1)).split("\n")[0] ?? "";
+    const id = /^\[工具呼叫 id：(.+)\]$/.exec(first)?.[1];
+    expect(id).toBe("tu1");
+    const sources = viewSources(items(h, convId), (callId) =>
+      store.readToolText(h.db, callId, "result"),
+    );
+    expect(sources.result(id ?? "")).toEqual({ ok: true, json: JSON.parse(out) });
+    expect(resultItems(h, convId)[0]?.text).toBe(toolText(run(out), false).text);
+  });
+
+  test("the id counts against tool_result_bytes", async () => {
+    const h = await harness({ config: configWith({ tool_result_bytes: 4096 }) });
+    await toolTurn(h, run("y".repeat(10_000)));
+    const [first] = records(h, "pi.tool-result")[0]?.model[0]?.content ?? [];
+    expect(first?.text).toStartWith("[工具呼叫 id：tu1]\n");
+    expect(utf8Bytes(first?.text ?? "")).toBeLessThanOrEqual(4096);
   });
 });
 
@@ -780,6 +808,7 @@ describe("T54 projection", () => {
     };
     const m = rec.model[0] as { content: unknown[]; details: Record<string, unknown> };
     delete m.details.toolDone;
+    delete m.details.viewText;
     m.content = [{ type: "text", text: TIME }];
     h.db.run("UPDATE pi_entries SET record = ? WHERE id = ?", [JSON.stringify(rec), row?.id ?? 0]);
     await h.engine.start();

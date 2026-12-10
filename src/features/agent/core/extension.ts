@@ -407,30 +407,36 @@ export function createTarsExtension(host: ExtensionHost, opts: ExtensionOptions)
     // A screen's @result reads the result as it ran, not as the model's copy is cut;
     // one cut at the capture limit is not whole. file_read's whole file is kept by local().
     const place = await api.memo<{ key: string; step: number }>(CALL_MEMO, ctx);
+    const fetched = fetchesData({ name: call.name, input: call.arguments });
     if (
       live !== undefined &&
       place !== undefined &&
       call.name !== "file_read" &&
       !captured &&
-      fetchesData({ name: call.name, input: call.arguments }) &&
+      fetched &&
       store.toolCallRow(db, place.key)?.state === "done" &&
       keepsWhole(raw)
     )
       store.keepToolText(db, { callId: place.key, convId: live.convId, kind: "result", text: raw });
+    // The model sees no call ids, so a data result names its own for ui_show's @result.
+    const head = fetched ? `[工具呼叫 id：${call.id}]\n` : "";
+    const room = limit === undefined ? undefined : limit - utf8Bytes(head);
     const clip =
-      limit === undefined ? { text: sent, truncated: false } : clipForModel(sent, limit, captured);
+      room === undefined ? { text: sent, truncated: false } : clipForModel(sent, room, captured);
     // The owner sees the original: clipped the same way, never unescaped from the model's copy.
     const view =
       sent === raw
-        ? undefined
-        : limit === undefined
+        ? head === ""
+          ? undefined
+          : clip.text
+        : room === undefined
           ? raw
-          : clipForModel(raw, limit, captured).text;
+          : clipForModel(raw, room, captured).text;
     const at = await api.memo<number>(TOOL_DONE_MEMO, now(), ctx);
     return {
       ...r,
       output: [
-        { type: "text", text: clip.text },
+        { type: "text", text: head + clip.text },
         { type: "text", text: toolTime(new Date(at), deps.timeZone) },
       ],
       details: {

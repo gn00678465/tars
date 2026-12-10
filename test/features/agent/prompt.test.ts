@@ -469,7 +469,7 @@ describe("ui_show screens in the rules", () => {
       "用 ui_show 組一個畫面",
       "file_read 讀 tars-mode/reference/ui-catalog.md",
       "股票儀表板是 tars-mode/playbooks/stock-dashboard.md",
-      "在 dataModel 用 @result 引用那次工具呼叫，衍生的數字用 @calc",
+      "在 dataModel 用 @result 引用那次工具呼叫（id 寫在那次結果的第一行），衍生的數字用 @calc",
       "不自己抄數字、不估算、不補值、不編造",
       "取不到就說取不到，不畫",
       "連結網址要從 tars script run、file_read 或 mcp_call 的結果完整照抄",
