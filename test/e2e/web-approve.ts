@@ -101,7 +101,7 @@ const MARKET = `# /// script
 #
 # [tool.tars]
 # name = "market"
-# summary = "e2e: finmind-market price and institutional output, and quotes with news"
+# summary = "e2e: market data in finmind-market's formats"
 # effects = "read-only"
 # args = "query --dataset price | query --dataset institutional | quotes; e2e is the trial"
 # outputs = "one line of JSON, in finmind-market's formats for query"
@@ -982,14 +982,17 @@ async function inner(): Promise<number> {
     await chat.goto(relay.url);
     await chat.locator("#composer-input").fill("幫我做一份股票儀表板");
     await chat.locator('.composer button.send[type="submit"]').click();
-    // Each of the model's runs waits on its action approval in the dock, as any script run does.
-    const allow = (what: string) =>
-      chat
-        .locator(".dock .approval", { hasText: what })
-        .locator(".btns .split .act")
-        .click({ timeout: 120_000 });
-    await allow("price");
-    await allow("quotes");
+    // Each of the model's runs waits on its action approval in the dock, as any script run does;
+    // the next run's card comes once this one is gone.
+    const allow = async () => {
+      const act = chat.locator(".dock .approval .btns .split .act");
+      await act.waitFor({ timeout: 120_000 });
+      const button = await act.elementHandle();
+      await button?.click();
+      await button?.waitForElementState("hidden", { timeout: 60_000 });
+    };
+    await allow();
+    await allow();
     const cards = chat.locator(".dash-card");
     await cards.nth(STOCKS.stocks - 1).waitFor({ timeout: 120_000 });
     await chat.locator(".dash-spark .dash-vega svg").first().waitFor({ timeout: 60_000 });
@@ -1088,7 +1091,7 @@ async function inner(): Promise<number> {
     );
     await chat.locator("#composer-input").fill("畫出近期三大法人的買賣超");
     await chat.locator('.composer button.send[type="submit"]').click();
-    await allow("institutional");
+    await allow();
     const figure = chat.locator("section.ui-view figure.chart-card");
     await figure.waitFor({ timeout: 120_000 });
     const rows = await chat.locator("section.ui-view .ui-table tbody tr").count();
