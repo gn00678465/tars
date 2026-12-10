@@ -5,12 +5,14 @@ import { act } from "react";
 import { afterEach, beforeAll, expect, test, vi } from "vite-plus/test";
 import { render } from "../../render.ts";
 import { press } from "../../testing.ts";
+import playbook from "../../../../../tars-skills/tars-mode/playbooks/stock-dashboard.md?raw";
 import legacyChart from "../institutional-chart.sample.json";
 import legacyDashboard from "../stock-dashboard.sample.json";
 import { Screen } from "./Screen.tsx";
 import {
   institutionalResult,
   institutionalScreen,
+  playbookBql,
   stockResult,
   stockScreen,
 } from "./screens.sample.ts";
@@ -60,7 +62,7 @@ async function show(name: string, input: unknown, text: string) {
 const until = (f: () => void) => vi.waitFor(f, { timeout: 10_000 });
 
 test("the stock screen: filters, sort, palette and a card's detail all stay in the page", async () => {
-  const data = stockResult({ stocks: 24, points: 60, news: 2 });
+  const data = stockResult({ stocks: 24, points: 60, news: 2 }, playbookBql(playbook));
   const screen = stockScreen({ price: "p", quotes: "q", ledger: "l" }, data.picks);
   const root = await show(
     "ui_show",

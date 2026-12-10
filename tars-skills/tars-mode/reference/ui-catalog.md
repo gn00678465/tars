@@ -24,7 +24,7 @@
 
 - 工具呼叫 id 是這個對話裡一次 `tars script run`、`file_read` 或 `mcp_call` 的 id。tars 讀那次的完整結果，給你時被截斷也一樣。結果要是一份完整的 JSON；`tars script run` 讀 stdout。
 - `path` 是 JSON pointer，例如 `/stocks`、`/stocks/0/closes`；整份結果寫 `""`。
-- 加 `"where": {"欄位": "值"}` 從陣列裡挑出欄位相等的第一項，例如 `{"@result": "p1", "path": "/stocks", "where": {"id": "2330"}}`。`where` 的值是比對用的字串，可以是代號。陣列裡的每一項也是陣列時（例如 fava 查詢結果的列），欄位寫位置，從 0 數起：`"where": {"1": "TW2330"}` 挑第 2 欄是 `TW2330` 的那一列，元件用 `h/2` 讀那一列的第 3 欄。
+- 加 `"where": {"欄位": "值"}` 從陣列裡挑出欄位相等的第一項，例如 `{"@result": "p1", "path": "/stocks", "where": {"id": "2330"}}`。`where` 的值是比對用的字串，可以是代號。陣列裡的每一項也是陣列時（例如 fava 查詢結果的列），欄位寫位置，從 0 數起：`"where": {"0": "Assets:Broker:TW", "1": "TW2330"}` 挑第 1 欄是 `Assets:Broker:TW`、第 2 欄是 `TW2330` 的那一列，元件用 `h/2` 讀那一列的第 3 欄。
 
 **計算**：`{"@calc": "<運算>", "of": <清單>, ...}`。`of` 是引用、`{"@path": "/絕對路徑"}`（讀已填好的 dataModel），或清單。
 
@@ -50,7 +50,7 @@
 "rows": [
   { "p": { "@result": "p1", "path": "/stocks", "where": { "id": "2330" } },
     "q": { "@result": "q1", "path": "/quotes", "where": { "id": "2330" } },
-    "h": { "@result": "l1", "path": "/body/data/rows", "where": { "1": "TW2330" } },
+    "h": { "@result": "l1", "path": "/body/data/rows", "where": { "0": "Assets:Broker:TW", "1": "TW2330" } },
     "tags": ["台股", "個股", "持有"], "kind": "stock" }
 ],
 "stocks": { "@calc": "each", "of": { "@path": "/rows" }, "set": {

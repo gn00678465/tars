@@ -13,6 +13,7 @@ import {
   INVESTOR_GROUPS,
   institutionalResult,
   institutionalScreen,
+  playbookBql,
   stockResult,
   stockScreen,
 } from "../../apps/web/src/components/view/screens.sample.ts";
@@ -90,7 +91,14 @@ print("${name.toUpperCase()}", len(LINES))
 `;
 /** 24 stocks with a year of closes; the quote run adds a range, a calendar and news to each. */
 const STOCKS = { stocks: 24, points: 260, news: 3 };
-const MARKET_DATA = stockResult(STOCKS);
+const MARKET_DATA = stockResult(
+  STOCKS,
+  playbookBql(
+    await Bun.file(
+      join(import.meta.dir, "../../tars-skills/tars-mode/playbooks/stock-dashboard.md"),
+    ).text(),
+  ),
+);
 /**
  * A stand-in for finmind-market and a quote script, printing what they print: `query --dataset
  * price` and `query --dataset institutional` as finmind-market does, `quotes` a quote script's.
@@ -1059,7 +1067,7 @@ async function inner(): Promise<number> {
     const detailTable = await chat.locator(".dash-detail table.sr-only tbody tr").count();
     const holdingFact =
       (await chat.locator(".dash-detail .dash-facts dd").nth(1).textContent()) ?? "";
-    const ledgerRow = MARKET_DATA.ledger.body.data.rows.find(
+    const ledgerRow = MARKET_DATA.held.find(
       (row) => row[1] === (/^\d/.test(expandedId) ? `TW${expandedId}` : expandedId),
     );
     const wantHolding =

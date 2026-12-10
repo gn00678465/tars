@@ -4,7 +4,11 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { readDrawnView } from "@tars/protocol/ui-view";
-import { stockResult, stockScreen } from "../../../apps/web/src/components/view/screens.sample.ts";
+import {
+  playbookBql,
+  stockResult,
+  stockScreen,
+} from "../../../apps/web/src/components/view/screens.sample.ts";
 import { estimateTokens, utf8Bytes } from "../../../src/features/agent/bytes.ts";
 import { uiView, viewSources, WHOLE_RESULT_BYTES } from "../../../src/features/agent/ui-view.ts";
 import { PI_SCHEMA_VERSION, VERIFIED_PI_VERSION } from "../../../src/features/agent/pi-version.ts";
@@ -17,7 +21,12 @@ import { addScript, ended, piHarness, toolResults, type PiHarness } from "./pi-f
 
 const DEFAULT_MAX_OUTPUT_TOKENS = 16_000;
 const BIG = { stocks: 50, points: 260, news: 2 };
-const DATA = stockResult(BIG);
+const BQL = playbookBql(
+  await Bun.file(
+    join(import.meta.dir, "../../../tars-skills/tars-mode/playbooks/stock-dashboard.md"),
+  ).text(),
+);
+const DATA = stockResult(BIG, BQL);
 /** One run that prints all three results the screen names, so one call id serves them all. */
 const priceText = JSON.stringify({ ...DATA.price, ...DATA.quotes, ...DATA.ledger });
 const stockScreenOf = (id: string) =>
@@ -27,12 +36,15 @@ const ran = (stdout: string): SandboxResult =>
 
 type Drawn = { dataModel: { stocks: { p: { id: string; closes: number[] } }[] } };
 const closesOf = (d: Drawn) => d.dataModel.stocks.map((s) => [s.p.id, s.p.closes]);
-const want = (o: typeof BIG) => stockResult(o).price.stocks.map((s) => [s.id, s.closes]);
+const want = (o: typeof BIG) => stockResult(o, BQL).price.stocks.map((s) => [s.id, s.closes]);
 
 /** The stock screen with the result's stocks written into the data model: what copying costs. */
 function copied(o: typeof BIG) {
   const screen = stockScreenOf("x");
-  return { ...screen, dataModel: { ...screen.dataModel, stocks: stockResult(o).price.stocks } };
+  return {
+    ...screen,
+    dataModel: { ...screen.dataModel, stocks: stockResult(o, BQL).price.stocks },
+  };
 }
 
 let seq = 0;
@@ -87,7 +99,7 @@ describe("ui_show: data read from a tool result", () => {
 
   test("an MCP result is read too", () => {
     const items = [call("mcp_call", "m1"), result("m1", "（截斷）")];
-    const one = stockResult({ ...BIG, stocks: 1 });
+    const one = stockResult({ ...BIG, stocks: 1 }, BQL);
     const viaMcp = viewSources(items, () =>
       JSON.stringify({ ...one.price, ...one.quotes, ...one.ledger }),
     );

@@ -38,6 +38,7 @@ import {
   INVESTOR_GROUPS,
   institutionalResult,
   institutionalScreen,
+  playbookBql,
   stockResult,
   stockScreen,
 } from "../../../apps/web/src/components/view/screens.sample.ts";
@@ -1902,7 +1903,11 @@ describe("ui_show screens: the page draws the screen with its data filled in", (
     const s = await setup();
     await s.ready(CONN_A);
     const size = { stocks: 24, points: 260, news: 3 };
-    const data = stockResult(size);
+    const playbook = join(
+      import.meta.dir,
+      "../../../tars-skills/tars-mode/playbooks/stock-dashboard.md",
+    );
+    const data = stockResult(size, playbookBql(await Bun.file(playbook).text()));
     const screen = stockScreen({ price: "tu-p", quotes: "tu-p", ledger: "tu-p" }, data.picks);
     addScript(s.h, "holdings", "read-only");
     s.h.runTars = async () => ({

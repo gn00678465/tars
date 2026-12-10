@@ -17,8 +17,9 @@ const US = ["Apple", "Microsoft", "NVIDIA", "Vanguard S&P 500"];
 export interface StockPick {
   readonly id: string;
   readonly kind: "stock" | "etf";
-  /** The ledger's commodity when the ledger holds it, its row in the holdings query. */
+  /** The ledger's commodity and account when the ledger holds it: its row in the holdings query. */
   readonly commodity?: string;
+  readonly account?: string;
 }
 
 /** The holdings query's columns, as stock-dashboard.md asks for them. */
@@ -28,7 +29,7 @@ export const HOLDING_COLUMNS = ["account", "currency", "units", "average_cost"] 
  * What `tars script run fava-ledger -- query --bql <holdings>` prints: fava's /api/query table
  * in `body`, one row per account and commodity, as `[account, commodity, units, average_cost]`.
  */
-export function ledgerResult(rows: readonly (readonly [string, string, number, number])[]) {
+export function ledgerResult(rows: readonly (readonly [string, string, number, number | null])[]) {
   return {
     status: 200,
     body: {
@@ -42,15 +43,36 @@ export function ledgerResult(rows: readonly (readonly [string, string, number, n
   };
 }
 
+/** The holdings query in stock-dashboard.md's step 1. */
+export function playbookBql(playbook: string): string {
+  const bql = /```sql\n\s*(.+)\n\s*```/.exec(playbook)?.[1];
+  if (bql === undefined) throw new Error("stock-dashboard.md 沒有 BQL");
+  return bql;
+}
+
+/**
+ * The rows fava gives `bql` for these positions: an account that sold all of a commodity keeps a
+ * row of 0 units and no average cost, unless the query drops it with HAVING.
+ */
+export function holdingRows<R extends readonly [string, string, number, number | null]>(
+  positions: readonly R[],
+  bql: string,
+): R[] {
+  return /\bHAVING\s+sum\(number\)\s*!=\s*0\b/i.test(bql)
+    ? positions.filter((r) => r[2] !== 0)
+    : [...positions];
+}
+
 /**
  * Two data tools' results for `o.stocks` stocks: finmind-market `query --dataset price` (ids,
  * names, markets, dates and closes, dividend events) and a quote script's (52-week range, dated
  * calendar, news); and fava-ledger's holdings query for the held ones.
  */
-export function stockResult(o: { stocks: number; points: number; news: number }) {
+export function stockResult(o: { stocks: number; points: number; news: number }, bql: string) {
   const dates = tradingDays(o.points);
-  const picks: StockPick[] = [];
+  const picks: { id: string; kind: StockPick["kind"]; commodity?: string }[] = [];
   const held: [string, string, number, number][] = [];
+  const sold: [string, string, number, number | null][] = [];
   const stocks = [];
   const quotes = [];
   for (let i = 0; i < o.stocks; i++) {
@@ -65,8 +87,10 @@ export function stockResult(o: { stocks: number; points: number; news: number })
       kind: i % 5 === 4 ? "etf" : "stock",
       ...(i % 2 === 0 ? { commodity } : {}),
     });
-    if (i % 2 === 0)
+    if (i % 2 === 0) {
       held.push([`Assets:Broker:${us ? "US" : "TW"}`, commodity, (i + 1) * 10, 100 + i * 7.25]);
+      sold.push(["Assets:Broker:Closed", commodity, 0, null]);
+    }
     stocks.push({
       id,
       name: us ? (US[i % US.length] as string) : (NAMES[i % NAMES.length] as string),
@@ -94,6 +118,8 @@ export function stockResult(o: { stocks: number; points: number; news: number })
       })),
     });
   }
+  // fava orders by account, so the sold-out account's rows come first.
+  const rows = holdingRows([...sold, ...held], bql);
   return {
     price: {
       dataset: "price",
@@ -102,8 +128,13 @@ export function stockResult(o: { stocks: number; points: number; news: number })
       missing: [],
     },
     quotes: { quotes },
-    ledger: ledgerResult(held),
-    picks,
+    ledger: ledgerResult(rows),
+    held,
+    // The model takes a stock's account from the first row the query gave for its commodity.
+    picks: picks.map((x): StockPick => {
+      const row = rows.find((r) => r[1] === x.commodity);
+      return row === undefined ? { id: x.id, kind: x.kind } : { ...x, account: row[0] };
+    }),
   };
 }
 
@@ -113,7 +144,7 @@ const WORDS = { tw: "台股", us: "美股", stock: "個股", etf: "ETF" } as con
 
 /**
  * The stock dashboard as a model writes it: a row per stock joining the price run `from.price`
- * and the quote run `from.quotes` by id and the ledger's holdings query by commodity, every number named
+ * and the quote run `from.quotes` by id and the ledger's holdings query by account and commodity, every number named
  * from a result or derived by @calc, and the layout from the catalog.
  */
 export function stockScreen(
@@ -356,7 +387,11 @@ export function stockScreen(
         ...(x.commodity === undefined
           ? {}
           : {
-              h: { "@result": from.ledger, path: "/body/data/rows", where: { "1": x.commodity } },
+              h: {
+                "@result": from.ledger,
+                path: "/body/data/rows",
+                where: { "0": x.account ?? "", "1": x.commodity },
+              },
             }),
       })),
       stocks: {

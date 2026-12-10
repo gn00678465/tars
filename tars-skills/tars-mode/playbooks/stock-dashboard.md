@@ -13,10 +13,10 @@
 
 ## 步驟
 
-1. 載入 `beancount-ledger` skill，用它的 `query` 執行下面這句 BQL，原樣送出，記下這次 `tars script run` 的工具呼叫 id。每個「帳戶 × 商品」一列，股數與平均成本都是數字。股數是 0 的列已經賣光，不算持有。
+1. 載入 `beancount-ledger` skill，用它的 `query` 執行下面這句 BQL，原樣送出，記下這次 `tars script run` 的工具呼叫 id。每個「帳戶 × 商品」一列，股數與平均成本都是數字。`HAVING` 去掉股數是 0 的列（那個帳戶已經賣光），所以留下的每一列都是持股。
 
    ```sql
-   SELECT account, currency, sum(number) AS units, sum(number * cost_number) / sum(number) AS average_cost WHERE account ~ '^Assets:' AND cost_currency IS NOT NULL GROUP BY account, currency ORDER BY account, currency
+   SELECT account, currency, sum(number) AS units, sum(number * cost_number) / sum(number) AS average_cost WHERE account ~ '^Assets:' AND cost_currency IS NOT NULL GROUP BY account, currency HAVING sum(number) != 0 ORDER BY account, currency
    ```
 
    不要改用 `holdings.md` 的查詢：那句的股數與成本是以商品或幣別為鍵的物件，每檔的鍵不同，畫面的範本讀不到。
@@ -36,7 +36,7 @@
 - 市場篩選用結果的 `p/market`。標籤寫文字：市場（台股、美股）、類別（個股、ETF）、持有或關注。類別篩選的欄位（例如 `kind: "stock"`）也寫文字。
 - 新聞引用步驟 6 的結果，路徑指到那一檔的結果清單；欄位名稱和結果不同時，在 `Links` 用 `titleField`、`urlField`、`sourceField`、`dateField` 指定。
 - 財報、除息等日程只放工具結果寫明日期的，引用那份結果（價格結果的 `events` 或步驟 5 的結果）。已過的也照放，網頁依當天日期判斷。
-- 持股引用步驟 1 的結果。`fava-ledger` 的 stdout 是 `{"status": 200, "body": {"data": {"rows": [...], "t": "table", "types": [...]}, "mtime": ...}}`，每列是 `[帳戶, 商品, 股數, 平均成本]`，例如 `["Assets:Broker:TW", "TW2330", 40, 663.75]`。持有的每檔用 `{"@result": "<步驟 1 的 id>", "path": "/body/data/rows", "where": {"1": "<商品>"}}` 接到同一項（例如 `"h": {...}`），商品照結果寫；元件用 `h/0`（帳戶）、`h/2`（股數）、`h/3`（平均成本）讀。關注的股票不接這一欄。同一個商品在兩個帳戶都有時，`where` 只接到第一列，另一個帳戶的股數寫在聊天文字。
+- 持股引用步驟 1 的結果。`fava-ledger` 的 stdout 是 `{"status": 200, "body": {"data": {"rows": [...], "t": "table", "types": [...]}, "mtime": ...}}`，每列是 `[帳戶, 商品, 股數, 平均成本]`，例如 `["Assets:Broker:TW", "TW2330", 40, 663.75]`。持有的每檔用 `{"@result": "<步驟 1 的 id>", "path": "/body/data/rows", "where": {"0": "<帳戶>", "1": "<商品>"}}` 接到同一項（例如 `"h": {...}`），帳戶與商品照那一列寫；元件用 `h/0`（帳戶）、`h/2`（股數）、`h/3`（平均成本）讀。關注的股票不接這一欄。同一個商品在兩個帳戶都有時，`where` 接第一列的帳戶，另一個帳戶的股數寫在聊天文字。
 - 持有或關注寫成標籤文字。
 
 ## 判斷標準
@@ -61,6 +61,7 @@
 - 帳本查不到任何股票 → 沒有呼叫 `ui_show`；回覆說查了持股與價格紀錄，並問要納入哪些代號。
 - 某檔的新聞網址不在搜尋結果裡 → 工具回錯，改用結果裡的網址或拿掉那則後再呼叫。
 - 20 檔用一次 `tars script run` 查齊收盤價 → `ui_show` 的 `dataModel` 沒有任何數字，每檔用 `@result` 加 `where` 引用那次呼叫；網頁的每張卡片都有完整的收盤價。
-- 帳本在 `Assets:Broker:TW` 持有 `TW2330` 40 股 → 那一項有 `h`，用 `where: {"1": "TW2330"}` 引用步驟 1 的結果；展開卡片顯示 40 股、平均成本與帳戶，`dataModel` 沒有寫任何股數或成本。
+- 帳本在 `Assets:Broker:TW` 持有 `TW2330` 40 股 → 那一項有 `h`，用 `where: {"0": "Assets:Broker:TW", "1": "TW2330"}` 引用步驟 1 的結果；展開卡片顯示 40 股、平均成本與帳戶，`dataModel` 沒有寫任何股數或成本。
+- `Assets:Broker:A` 賣光了 `TW2300`，`Assets:Broker:B` 還有 40 股 → 步驟 1 的結果只有 B 那一列；那一項的 `where` 寫 B 的帳戶，展開卡片顯示 40 股與 `Assets:Broker:B`。
 - 某檔最後兩筆收盤相隔超過 14 天 → 那張卡片的單日漲跌顯示資料不足，不算進單日的漲跌排名。
 - 在終端的 tars chat → `ui_show` 回文字摘要，回覆裡有那份摘要與同樣的三段說明。

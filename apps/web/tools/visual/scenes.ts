@@ -907,18 +907,32 @@ export const QUOTES = {
   })),
 };
 const commodityOf = (symbol: string) => (/^\d/.test(symbol) ? `TW${symbol}` : symbol);
-const LEDGER = ledgerResult(
-  stocks.stocks.flatMap((st) => {
-    const h = st.holding;
-    if (h === undefined) return [];
-    const note = ("note" in h ? h.note : undefined) ?? `帳本 Assets:Broker:${st.market}`;
-    return [[note.replace(/^帳本 /, ""), commodityOf(st.symbol), h.shares, h.avgCost] as const];
-  }),
-);
+const accountOf = (st: (typeof stocks.stocks)[number]) => {
+  const h = st.holding;
+  const note =
+    (h !== undefined && "note" in h ? h.note : undefined) ?? `帳本 Assets:Broker:${st.market}`;
+  return note.replace(/^帳本 /, "");
+};
+const HELD = stocks.stocks.filter((st) => st.holding !== undefined);
+// An account that sold all of a commodity sorts first; the screen names the account it holds in.
+const LEDGER = ledgerResult([
+  ...HELD.map((st) => ["Assets:Broker:Closed", commodityOf(st.symbol), 0, null] as const),
+  ...HELD.map(
+    (st) =>
+      [
+        accountOf(st),
+        commodityOf(st.symbol),
+        st.holding?.shares ?? 0,
+        st.holding?.avgCost ?? 0,
+      ] as const,
+  ),
+]);
 const PICKS: StockPick[] = stocks.stocks.map((st) => ({
   id: st.symbol,
   kind: st.kind as "stock" | "etf",
-  ...(st.holding === undefined ? {} : { commodity: commodityOf(st.symbol) }),
+  ...(st.holding === undefined
+    ? {}
+    : { commodity: commodityOf(st.symbol), account: accountOf(st) }),
 }));
 
 const SCREEN = stockScreen(
