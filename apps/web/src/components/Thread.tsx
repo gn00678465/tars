@@ -524,6 +524,7 @@ function useTicking(on: boolean, localNow: () => number): number {
 /** The turn row (D7): T, how the turn stands and how long it took; it opens the timeline. */
 function TurnRow({
   status,
+  waiting,
   time,
   localNow,
   open,
@@ -531,6 +532,7 @@ function TurnRow({
   onToggle,
 }: {
   status: TurnStatus;
+  waiting: boolean;
   time: State["turnTimes"][string] | undefined;
   localNow: () => number;
   open: boolean;
@@ -541,8 +543,8 @@ function TurnRow({
   const took = turnElapsed(status, time, now);
   const inner = (
     <>
-      {/* TARS stands by a turn, and rolls while it runs. */}
-      <TarsMark pose={status === "started" ? "rolling" : "still"} />
+      {/* TARS rolls while the turn runs, stands while it waits on the owner, is still once it ends. */}
+      <TarsMark pose={status !== "started" ? "still" : waiting ? "standing" : "rolling"} />
       <span className="turn-text">
         {TURN_TEXT[status]}
         {took === undefined ? null : (
@@ -638,6 +640,7 @@ function TurnView({
       {status === undefined ? null : (
         <TurnRow
           status={status}
+          waiting={phase === "waiting_approval"}
           time={time}
           localNow={ctx.localNow}
           open={open}

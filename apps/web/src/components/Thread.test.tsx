@@ -1342,7 +1342,7 @@ test("TARS is drawn in each state that shows it, in its pose", async () => {
         cards: [decided(scriptCard(), undefined)],
       }),
       ".turn",
-      "rolling",
+      "standing",
     ],
     ["工具執行中", steps([undefined]), ".tool-step-summary", "rolling"],
     ["回合結束", turnState({ state: "completed", turn: T }, [user(1), reply(2)]), ".turn", "still"],
