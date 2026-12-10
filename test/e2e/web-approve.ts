@@ -1051,6 +1051,7 @@ async function inner(): Promise<number> {
     await chat.getByRole("radio", { name: /^全部/ }).first().check();
     await chat.locator(".dash-palette").click();
     const intl = await chat.locator(".dash.palette-intl").count();
+    const expandedId = (await cards.first().locator(".dash-sym").textContent()) ?? "";
     await cards.first().locator(".dash-card-head").click();
     await chat
       .locator(".dash-detail .dash-detail-chart .dash-vega svg")
@@ -1058,6 +1059,13 @@ async function inner(): Promise<number> {
     const detailTable = await chat.locator(".dash-detail table.sr-only tbody tr").count();
     const holdingFact =
       (await chat.locator(".dash-detail .dash-facts dd").nth(1).textContent()) ?? "";
+    const ledgerRow = MARKET_DATA.ledger.body.data.rows.find(
+      (row) => row[1] === (/^\d/.test(expandedId) ? `TW${expandedId}` : expandedId),
+    );
+    const wantHolding =
+      ledgerRow === undefined
+        ? "帳本沒有持股（關注）"
+        : `${ledgerRow[2]} 股，平均成本 ${/^\d/.test(expandedId) ? "NT$" : "US$"} ${ledgerRow[3].toLocaleString("zh-TW", { maximumFractionDigits: 4 })}（帳本 ${ledgerRow[0]}）`;
     await full("s1-3-stock-expanded-intl.png");
     await chat.setViewportSize({ width: 390, height: 844 });
     await chat.screenshot({ path: join(shots, "s1-4-stock-mobile.png") });
@@ -1101,7 +1109,8 @@ async function inner(): Promise<number> {
         firstAfterSort !== "" &&
         intl === 1 &&
         detailTable === STOCKS.points &&
-        holdingFact === "10 股，平均成本 NT$ 100（帳本 Assets:Broker:TW）" &&
+        ledgerRow !== undefined &&
+        holdingFact === wantHolding &&
         linkRel === "noopener noreferrer" &&
         linkHost.includes("news.example.com") &&
         linksAfter >= STOCKS.stocks &&
@@ -1113,7 +1122,7 @@ async function inner(): Promise<number> {
         toPages
           .filter((m) => m.kind === "text.part")
           .every((m) => utf8(JSON.stringify(m)) <= MESSAGE_BYTES),
-      `script stdout ${utf8(terminalRun.stdout)} bytes; ui_show input ${utf8(JSON.stringify(screen))} bytes ≈ ${callTokens} tokens, max_tokens ${JSON.stringify(requests.map((r) => r.body.max_tokens))}; cards ${drawn}, US ${us}/${wantUs}, first after sort ${firstAfterSort}, intl ${intl}, detail rows ${detailTable}, holding "${holdingFact}", rel ${linkRel}, source "${linkHost}", mobile overflow ${overflow}; after reload ${redrawn} cards ${linksAfter} links; tool.input asked ${asksBefore} then ${inputAsks()}; drawn ${sentStocks.length} stocks`,
+      `script stdout ${utf8(terminalRun.stdout)} bytes; ui_show input ${utf8(JSON.stringify(screen))} bytes ≈ ${callTokens} tokens, max_tokens ${JSON.stringify(requests.map((r) => r.body.max_tokens))}; cards ${drawn}, US ${us}/${wantUs}, first after sort ${firstAfterSort}, intl ${intl}, detail rows ${detailTable}, expanded ${expandedId} holding "${holdingFact}", rel ${linkRel}, source "${linkHost}", mobile overflow ${overflow}; after reload ${redrawn} cards ${linksAfter} links; tool.input asked ${asksBefore} then ${inputAsks()}; drawn ${sentStocks.length} stocks`,
     );
 
     const flows = institutionalResult();
