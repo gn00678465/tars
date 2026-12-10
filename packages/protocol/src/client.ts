@@ -176,8 +176,9 @@ export const clientMessage = z.discriminatedUnion("kind", [
   envelope("script.decide", scriptDecideRequest),
   envelope("script.state", scriptStateRequest),
   /**
-   * The whole input of a chart_show or dashboard_show call whose tool_call item came cut. A local
-   * end older than it answers bad_message, and the page says it cannot draw that call.
+   * What a drawn call draws: a ui_show screen with its data filled in, or the whole input of a
+   * chart_show or dashboard_show call from before ui_show drew screens. A local end older than it
+   * answers bad_message, and the page says it cannot draw that call.
    */
   inConv("tool.input", toolInputRequest),
 ]);

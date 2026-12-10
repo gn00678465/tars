@@ -1,32 +1,4 @@
-import {
-  approvalProblem,
-  CHART_LABEL_CHARS,
-  CHART_NAME_CHARS,
-  CHART_POINTS,
-  CHART_SERIES,
-  CHART_TITLE_CHARS,
-  CHART_TYPES,
-  CHART_UNIT_CHARS,
-  CHART_VALUE_ABS,
-  CHART_VALUE_MIN,
-} from "@tars/protocol";
-import {
-  DASHBOARD_EVENT_CHARS,
-  DASHBOARD_EVENT_KINDS,
-  DASHBOARD_EVENTS,
-  DASHBOARD_KINDS,
-  DASHBOARD_MARKETS,
-  DASHBOARD_NAME_CHARS,
-  DASHBOARD_NEWS,
-  DASHBOARD_NEWS_TITLE_CHARS,
-  DASHBOARD_NOTE_CHARS,
-  DASHBOARD_POINTS,
-  DASHBOARD_RELATIONS,
-  DASHBOARD_SOURCE_CHARS,
-  DASHBOARD_STOCKS,
-  DASHBOARD_SYMBOL_CHARS,
-  DASHBOARD_TITLE_CHARS,
-} from "@tars/protocol/dashboard";
+import { approvalProblem } from "@tars/protocol";
 import { mkdir } from "node:fs/promises";
 import { relative, resolve, sep } from "node:path";
 import {
@@ -225,14 +197,14 @@ export const TOOL_SPECS: readonly ToolSpec[] = [
   {
     name: "ui_show",
     description:
-      "在遠端網頁顯示一張 A2UI 表單。components 是元件的扁平清單，dataModel 是初始值。寫法照 tars-mode/reference/ledger-form.md。只在遠端網頁能用，這次能不能用看最後一個 <tars-status>。",
+      '在遠端網頁的對話裡顯示一個 A2UI 畫面：表單或顯示資料的畫面。components 是元件的扁平清單（每個有 id 與 component，root 是根），dataModel 是元件用 {"@path": ...} 綁定的資料。有 TextField、DateTimeInput、AccountSelect、Button 的是表單，寫法照 tars-mode/reference/ledger-form.md。沒有這些的是畫面，用來把工具結果排成版面：卡片格線、分頁、摘要、數字與漲跌、走勢圖、折線圖、長條圖、表格、外部連結、在網頁內篩選與排序；元件與寫法照 tars-mode/reference/ui-catalog.md，先讀它再組。畫面的資料不抄：dataModel 裡用 {"@result": 工具呼叫 id, "path": JSON pointer} 引用這個對話中 tars script run、file_read 或 mcp_call 的完整結果，衍生的數字（最後一筆、N 筆前到現在的漲跌、百分比、加總、最大最小）用 {"@calc": ...} 算；dataModel 不能自己寫數字，只能寫標題、說明這類文字。連結網址只能用這個對話取資料工具結果裡原樣出現過的 https 網址。不能給 Vega／Vega-Lite 規格。只在遠端網頁能畫，這次能不能用看最後一個 <tars-status>；終端呼叫畫面會回同樣資料的文字摘要，表單則會失敗。',
     inputSchema: {
       type: "object",
       properties: {
         components: { type: "array", items: { type: "object" } },
         dataModel: { type: "object" },
       },
-      required: ["components", "dataModel"],
+      required: ["components"],
       additionalProperties: false,
     },
   },
@@ -286,164 +258,6 @@ export const TOOL_SPECS: readonly ToolSpec[] = [
         },
       },
       required: ["title", "questions"],
-      additionalProperties: false,
-    },
-  },
-  {
-    name: "chart_show",
-    description:
-      "在遠端網頁的對話裡畫一張折線圖（line，看走勢）或長條圖（bar，比較各期的量），只顯示、不能互動。數字只能取自這個對話裡工具結果出現過的值，原樣填入，不估算、不補值，缺的填 null；單位寫原始數字的單位（例如元），網頁會自己換成萬或億。只在遠端網頁能用，這次能不能用看最後一個 <tars-status>。",
-    inputSchema: {
-      type: "object",
-      properties: {
-        title: { type: "string", maxLength: CHART_TITLE_CHARS },
-        type: { type: "string", enum: CHART_TYPES },
-        labels: {
-          type: "array",
-          minItems: 1,
-          maxItems: CHART_POINTS,
-          items: { type: "string", maxLength: CHART_LABEL_CHARS },
-          description: "X 軸的標籤，例如日期 12-07",
-        },
-        series: {
-          type: "array",
-          minItems: 1,
-          maxItems: CHART_SERIES,
-          items: {
-            type: "object",
-            properties: {
-              name: { type: "string", maxLength: CHART_NAME_CHARS },
-              values: {
-                type: "array",
-                items: { type: ["number", "null"] },
-                description: `和 labels 一一對應，個數相同。不是 0 的值，絕對值在 ${CHART_VALUE_MIN} 到 ${CHART_VALUE_ABS} 之間`,
-              },
-            },
-            required: ["name", "values"],
-            additionalProperties: false,
-          },
-        },
-        unit: { type: "string", maxLength: CHART_UNIT_CHARS },
-      },
-      required: ["title", "type", "labels", "series"],
-      additionalProperties: false,
-    },
-  },
-  {
-    name: "dashboard_show",
-    description:
-      "在遠端網頁的對話裡畫一份股票儀表板：頂端摘要、每檔一張卡片（價格、單日與近 1 月漲跌、走勢圖、新聞、事件），擁有者可在網頁上篩選、排序、展開詳情。只給資料，不給圖表規格：價格、漲跌與走勢由網頁從日期與收盤價算出。每檔的收盤價用 prices 引用這個對話裡一次 tars script run、file_read 或 mcp_call 的結果，寫成 { from: 那次工具呼叫的 id, id: 結果裡的代號 }，tars 從那次結果的完整原文取日期與收盤價（有除權息就一併加進 events），不受結果給你時的截斷或分頁影響（file_read 取整份檔案），你不必抄數字。被引用的結果要是一份 JSON：頂層 stocks 陣列，每項有 id、dates（YYYY-MM-DD，由舊到新）、closes（和 dates 一一對應），可以有 name、events、last_date，就是 finmind-market 的 query --dataset price 印出的格式。只有幾個數字、沒有這種結果時，才改給 dates 與 closes，原樣照抄工具結果，不估算、不補值；prices 與 dates、closes 擇一。新聞的 url 只能用這個對話工具結果裡原樣出現過的 https 網址。終端不能畫，會回同樣資料的文字表格，照它回覆。",
-    inputSchema: {
-      type: "object",
-      properties: {
-        title: { type: "string", maxLength: DASHBOARD_TITLE_CHARS },
-        stocks: {
-          type: "array",
-          minItems: 1,
-          maxItems: DASHBOARD_STOCKS,
-          items: {
-            type: "object",
-            properties: {
-              symbol: {
-                type: "string",
-                maxLength: DASHBOARD_SYMBOL_CHARS,
-                description: "例如 2330、AAPL",
-              },
-              name: { type: "string", maxLength: DASHBOARD_NAME_CHARS },
-              market: { type: "string", enum: DASHBOARD_MARKETS },
-              kind: { type: "string", enum: DASHBOARD_KINDS },
-              relation: {
-                type: "string",
-                enum: DASHBOARD_RELATIONS,
-                description: "held：帳本裡持有；watched：關注",
-              },
-              prices: {
-                type: "object",
-                properties: {
-                  from: {
-                    type: "string",
-                    description:
-                      "取得收盤價的那次 tars script run、file_read 或 mcp_call 的工具呼叫 id",
-                  },
-                  id: {
-                    type: "string",
-                    maxLength: DASHBOARD_SYMBOL_CHARS,
-                    description: "那次結果 stocks 裡這檔的 id",
-                  },
-                },
-                required: ["from", "id"],
-                additionalProperties: false,
-                description: "從工具結果取日期與收盤價；給了就不給 dates、closes",
-              },
-              dates: {
-                type: "array",
-                minItems: 1,
-                maxItems: DASHBOARD_POINTS,
-                items: { type: "string", description: "YYYY-MM-DD" },
-                description:
-                  "沒有 prices 時才給：交易日，由舊到新；近 1 月漲跌要涵蓋一個月前的那天",
-              },
-              closes: {
-                type: "array",
-                minItems: 1,
-                maxItems: DASHBOARD_POINTS,
-                items: { type: "number" },
-                description: "沒有 prices 時才給：和 dates 一一對應的收盤價",
-              },
-              range52w: {
-                type: "object",
-                properties: { low: { type: "number" }, high: { type: "number" } },
-                required: ["low", "high"],
-                additionalProperties: false,
-                description: "工具結果有 52 週高低時才填",
-              },
-              holding: {
-                type: "object",
-                properties: {
-                  shares: { type: "number" },
-                  avgCost: { type: "number" },
-                  note: { type: "string", maxLength: DASHBOARD_NOTE_CHARS },
-                },
-                required: ["shares"],
-                additionalProperties: false,
-                description: "帳本裡的持股數與平均成本",
-              },
-              news: {
-                type: "array",
-                maxItems: DASHBOARD_NEWS,
-                items: {
-                  type: "object",
-                  properties: {
-                    title: { type: "string", maxLength: DASHBOARD_NEWS_TITLE_CHARS },
-                    url: { type: "string" },
-                    source: { type: "string", maxLength: DASHBOARD_SOURCE_CHARS },
-                    date: { type: "string", description: "YYYY-MM-DD" },
-                  },
-                  required: ["title", "url", "source", "date"],
-                  additionalProperties: false,
-                },
-              },
-              events: {
-                type: "array",
-                maxItems: DASHBOARD_EVENTS,
-                items: {
-                  type: "object",
-                  properties: {
-                    kind: { type: "string", enum: DASHBOARD_EVENT_KINDS },
-                    date: { type: "string", description: "YYYY-MM-DD" },
-                    label: { type: "string", maxLength: DASHBOARD_EVENT_CHARS },
-                  },
-                  required: ["kind", "date", "label"],
-                  additionalProperties: false,
-                },
-              },
-            },
-            required: ["symbol", "name", "market", "kind", "relation", "news", "events"],
-            additionalProperties: false,
-          },
-        },
-      },
-      required: ["title", "stocks"],
       additionalProperties: false,
     },
   },

@@ -13,8 +13,6 @@ export const TOOL_NAMES = [
   "tars",
   "ui_show",
   "ask_owner",
-  "chart_show",
-  "dashboard_show",
   "mcp_list",
   "mcp_describe",
   "mcp_call",

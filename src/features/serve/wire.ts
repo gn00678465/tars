@@ -15,8 +15,7 @@ import {
 } from "@tars/protocol";
 import * as approvals from "../agent/approvals.ts";
 import { utf8Bytes } from "../agent/bytes.ts";
-import { DASHBOARD_TOOL } from "@tars/protocol/dashboard";
-import { refersToResults } from "../agent/dashboard.ts";
+import { isFormInput } from "../agent/ui-form.ts";
 import type { QuestionRecord } from "../agent/questions.ts";
 import type { Conversation } from "../agent/store.ts";
 import type { ApprovalFields, ApprovalRecord, Item } from "../agent/types.ts";
@@ -207,6 +206,16 @@ const cut = (text: string, max: number) => {
  * the wiki index included, is not sent, and neither is anything the switch does not copy (the
  * provider's native blocks, thinking keys, call ids, an error's message and detail).
  */
+function drawsFilledIn(name: string, input: unknown): boolean {
+  if (name === "ui_show") return !isFormInput(input);
+  if (name !== "dashboard_show") return false;
+  const stocks = (input as { stocks?: unknown } | null)?.stocks;
+  return (
+    Array.isArray(stocks) &&
+    stocks.some((s) => typeof s === "object" && s !== null && "prices" in s)
+  );
+}
+
 export function toWire(item: Item, lookup: WireLookup, convId: string): WireItem | undefined {
   const at = lookup.itemAt?.(convId, item.seq);
   const base = { seq: item.seq, turn: item.turnId, ...(at === undefined ? {} : { at }) };
@@ -234,11 +243,11 @@ export function toWire(item: Item, lookup: WireLookup, convId: string): WireItem
         kind: "tool_call",
         callId: item.body.callId,
         name: item.body.name.slice(0, 64),
-        // A dashboard that reads its prices from a tool result draws only from tool.input.
+        // A screen, and a dashboard that read its prices from a tool result, draw only from
+        // tool.input: their data is filled in there.
         ...(({ text, truncated }) => ({
           input: text,
-          truncated:
-            truncated || (item.body.name === DASHBOARD_TOOL && refersToResults(item.body.input)),
+          truncated: truncated || drawsFilledIn(item.body.name, item.body.input),
         }))(cut(JSON.stringify(item.body.input) ?? "null", TOOL_TEXT_BYTES)),
       };
     case "tool_result":

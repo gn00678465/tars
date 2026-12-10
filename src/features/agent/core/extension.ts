@@ -28,9 +28,8 @@ import * as store from "../store.ts";
 import { classify, REFUSAL_TEXT, toolText } from "../tars-tool.ts";
 import type { ToolOutcome } from "../tools.ts";
 import type { Refusal, SystemBlock, ToolCallEndState } from "../types.ts";
-import { uiShow } from "../ui-form.ts";
-import { chartShow } from "../chart.ts";
-import { dashboardShow, dashboardSources, fetchesData, keepsWhole } from "../dashboard.ts";
+import { isFormInput, uiShow } from "../ui-form.ts";
+import { fetchesData, keepsWhole, uiView, viewSources } from "../ui-view.ts";
 import { withContextBreakpoint } from "./cache-point.ts";
 import {
   approvalGate,
@@ -162,7 +161,7 @@ export function createTarsExtension(host: ExtensionHost, opts: ExtensionOptions)
       skills: t.skills,
       toolResultBytes: t.setup.limits.tool_result_bytes,
     });
-    // The model gets a page; a dashboard's prices reference reads the file the page came from.
+    // The model gets a page; a screen's @result reads the file the page came from.
     if (name === "file_read" && o.whole !== undefined && keepsWhole(o.whole))
       store.keepToolText(db, {
         callId: place.key,
@@ -269,7 +268,23 @@ export function createTarsExtension(host: ExtensionHost, opts: ExtensionOptions)
         const t = liveOf(api);
         const place = await placeOf(api, ctx);
         if (t === undefined || place === undefined) return result(TEXT.noTurn, "failed");
-        const o = uiShow(args, t.frontend.via);
+        if (isFormInput(args)) {
+          const o = uiShow(args, t.frontend.via);
+          settle(place.key, o);
+          return fromOutcome(o);
+        }
+        const sources = viewSources(store.readItems(db, t.convId), (callId) =>
+          store.readToolText(db, callId, "result"),
+        );
+        const { drawn, ...o } = uiView(args, t.frontend.via, sources);
+        // The page draws what tool.input gives (serve/dispatch.ts), so it is kept before done.
+        if (drawn !== undefined)
+          store.keepToolText(db, {
+            callId: place.key,
+            convId: t.convId,
+            kind: "drawn",
+            text: JSON.stringify(drawn),
+          });
         settle(place.key, o);
         return fromOutcome(o);
       },
@@ -284,41 +299,6 @@ export function createTarsExtension(host: ExtensionHost, opts: ExtensionOptions)
         if (place === undefined || q?.answer == null) return result(TEXT.noTurn, "failed");
         settle(place.key, { status: "done" });
         return result(answerText(q.body, q.answer), "done");
-      },
-    }),
-    defineTool({
-      ...spec("chart_show"),
-      executionMode: "sequential",
-      execute: async (args, api, ctx) => {
-        const t = liveOf(api);
-        const place = await placeOf(api, ctx);
-        if (t === undefined || place === undefined) return result(TEXT.noTurn, "failed");
-        const o = chartShow(args, t.frontend.via);
-        settle(place.key, o);
-        return fromOutcome(o);
-      },
-    }),
-    defineTool({
-      ...spec("dashboard_show"),
-      executionMode: "sequential",
-      execute: async (args, api, ctx) => {
-        const t = liveOf(api);
-        const place = await placeOf(api, ctx);
-        if (t === undefined || place === undefined) return result(TEXT.noTurn, "failed");
-        const sources = dashboardSources(store.readItems(db, t.convId), (callId) =>
-          store.readToolText(db, callId, "result"),
-        );
-        const { drawn, ...o } = dashboardShow(args, t.frontend.via, sources);
-        // The page draws what tool.input gives (serve/dispatch.ts), so it is kept before done.
-        if (drawn !== undefined)
-          store.keepToolText(db, {
-            callId: place.key,
-            convId: t.convId,
-            kind: "drawn",
-            text: JSON.stringify(drawn),
-          });
-        settle(place.key, o);
-        return fromOutcome(o);
       },
     }),
   ];
@@ -424,7 +404,7 @@ export function createTarsExtension(host: ExtensionHost, opts: ExtensionOptions)
     const live = liveOf(api);
     const limit = live?.setup.limits.tool_result_bytes;
     const captured = details.captured === true;
-    // A dashboard's prices reference reads the result as it ran, not as the model's copy is cut;
+    // A screen's @result reads the result as it ran, not as the model's copy is cut;
     // one cut at the capture limit is not whole. file_read's whole file is kept by local().
     const place = await api.memo<{ key: string; step: number }>(CALL_MEMO, ctx);
     if (

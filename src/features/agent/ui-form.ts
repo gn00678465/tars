@@ -1,4 +1,5 @@
 import { TOOL_TEXT_BYTES, type UiContext, UI_EVENT, uiFormProblem } from "@tars/protocol";
+import { isUiForm } from "@tars/protocol/ui-view";
 import { isRecord } from "../script/metadata.ts";
 import { utf8Bytes } from "./bytes.ts";
 import type { ToolOutcome } from "./tools.ts";
@@ -34,6 +35,11 @@ export function uiShow(input: unknown, via: "tty" | "remote"): ToolOutcome {
   return problem === undefined
     ? { status: "done", text: UI_SHOW_DONE, truncated: false }
     : refused(problem);
+}
+
+/** A form takes input; a ui_show call without an input component is a screen (ui-view.ts). */
+export function isFormInput(input: unknown): boolean {
+  return isRecord(input) && Array.isArray(input.components) && isUiForm(input.components);
 }
 
 const FIELDS = ["date", "amount", "target", "source", "narration", "payee"] as const;

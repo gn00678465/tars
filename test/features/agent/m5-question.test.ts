@@ -89,8 +89,6 @@ describe("T107 第 0 層", () => {
       "ui_show",
       "tars",
       "ask_owner",
-      "chart_show",
-      "dashboard_show",
       "mcp_list",
       "mcp_describe",
       "mcp_call",
@@ -123,8 +121,6 @@ describe("T107 第 0 層", () => {
       "tars",
       "ui_show",
       "ask_owner",
-      "chart_show",
-      "dashboard_show",
       "mcp_list",
       "mcp_describe",
       "mcp_call",
@@ -155,14 +151,14 @@ describe("T107 第 0 層", () => {
     expect(h.frontend.asked).toEqual([]);
   });
 
-  test("T107(e) thinkingKey 用的是十個工具", async () => {
+  test("T107(e) thinkingKey 用的是八個工具", async () => {
     const h = await remote();
     h.fake.reply(text("好"));
     const out = ended(await h.turn("嗨"));
     const system = buildSystem(await loadBoot(h.paths));
     const key = (tools: typeof MODEL_TOOL_SPECS) =>
       thinkingKey({ system, tools, compactionId: "" });
-    expect(MODEL_TOOL_SPECS).toHaveLength(10);
+    expect(MODEL_TOOL_SPECS).toHaveLength(8);
     expect(store.getConversation(h.db, out.convId).thinkingKey).toBe(key(MODEL_TOOL_SPECS));
     expect(key(MODEL_TOOL_SPECS.filter((t) => t.name !== "ask_owner"))).not.toBe(
       key(MODEL_TOOL_SPECS),

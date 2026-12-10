@@ -84,7 +84,7 @@ export function toContext(context: Readonly<Record<string, unknown>>): UiContext
  * have refused) is said in a line. The rest of the thread is not touched.
  */
 export class Guard extends Component<
-  { children: ReactNode; step: ReactNode; noun: "表單" | "圖表" | "儀表板" },
+  { children: ReactNode; step: ReactNode; noun: "表單" | "畫面" },
   { error?: unknown }
 > {
   override state: { error?: unknown } = {};

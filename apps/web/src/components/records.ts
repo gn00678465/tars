@@ -66,8 +66,10 @@ const TOOLS: Record<string, { verb: string; icon: IconName }> = {
   mcp_call: { verb: "呼叫 MCP", icon: "globe" },
   mcp_list: { verb: "列出 MCP", icon: "globe" },
   mcp_describe: { verb: "查看 MCP 工具", icon: "globe" },
-  ui_show: { verb: "顯示表單", icon: "pen" },
+  ui_show: { verb: "顯示表單或畫面", icon: "pen" },
+  // Calls in conversations from before ui_show drew screens.
   chart_show: { verb: "顯示圖表", icon: "chart" },
+  dashboard_show: { verb: "顯示儀表板", icon: "chart" },
   ask_owner: { verb: "提問", icon: "message" },
 };
 

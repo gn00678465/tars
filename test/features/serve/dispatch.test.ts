@@ -4,7 +4,6 @@ import { cpSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import {
   parseServer,
-  readChart,
   PROTOCOL_VERSION,
   skillInvocationText,
   SKILL_TEXT,
@@ -16,7 +15,7 @@ import {
   type WireItem,
   type WireStatus,
 } from "@tars/protocol";
-import { readDashboard } from "@tars/protocol/dashboard";
+import { readDrawnView } from "@tars/protocol/ui-view";
 import { utcDay } from "../../../src/features/agent/catalog.ts";
 import type { ProviderConfig } from "../../../src/features/agent/config.ts";
 import { VOICE_RESERVE_USD_PER_MINUTE } from "../../../src/features/serve/voice.ts";
@@ -35,13 +34,14 @@ import { wireLookup } from "../../../src/features/serve/wire.ts";
 import type { Verdict } from "../../../src/features/serve/access.ts";
 import { tarsCall, text, toolUse } from "../../fakes/anthropic.ts";
 import sample from "../../../apps/web/src/components/ledger-form.sample.json";
-import chartSample from "../../../apps/web/src/components/institutional-chart.sample.json";
-import dashboardSample from "../../../apps/web/src/components/stock-dashboard.sample.json";
 import {
-  bigDashboard,
-  bigDashboardRefs,
-  bigPriceResult,
-} from "../../../apps/web/src/components/stock-dashboard.big.ts";
+  INVESTOR_GROUPS,
+  institutionalResult,
+  institutionalScreen,
+  playbookBql,
+  stockResult,
+  stockScreen,
+} from "../../../apps/web/src/components/view/screens.sample.ts";
 import { seedTurn } from "../agent/db-fixture.ts";
 import { tempHome, testDeps } from "../../helpers.ts";
 import {
@@ -1875,110 +1875,77 @@ describe("conv.archive: putting a conversation away from a page", () => {
   });
 });
 
-describe("chart_show: the page draws the chart from the stored call", () => {
-  test("the call reaches the page whole, and a page opening the conversation later gets it again", async () => {
-    const s = await setup();
-    await s.ready(CONN_A);
-    s.h.fake.reply(toolUse("tu1", "chart_show", chartSample), text("畫好了"));
-    await s.msg(CONN_A, "turn.submit", {
-      requestId: "r-1",
-      text: "畫出近期三大法人的買賣金額走勢",
-    });
-    await until(() => ended(s, CONN_A));
-    await s.d.running;
-    const conv = store.findTurnByRequest(s.db, "r-1")!.convId;
-
-    await s.ready(CONN_B);
-    const open = await s.msg(CONN_B, "conv.open", {}, { conv });
-    const items = (reply(s, CONN_B, open)!.p as { items: WireItem[] }).items;
-    const call = items.find((i) => i.kind === "tool_call" && i.name === "chart_show");
-    if (call?.kind !== "tool_call") throw new Error("no chart_show call in the snapshot");
-    expect(call.truncated).toBe(false);
-    expect(readChart(JSON.parse(call.input))).toEqual({ ok: true, chart: chartSample as never });
-    expect(items.find((i) => i.kind === "tool_result" && i.callId === call.callId)).toMatchObject({
-      status: "done",
-      text: "已在網頁顯示圖表「三大法人買賣超（近 20 個交易日）」。",
-    });
-    allValid(s);
-  });
-});
-
-describe("dashboard_show: the page draws the dashboard from the stored call", () => {
-  test("news links a tool result held pass, and a page opening the conversation later gets the call again", async () => {
-    const s = await setup();
-    await s.ready(CONN_A);
-    const links = dashboardSample.stocks.flatMap((st) => st.news.map((n) => n.url));
-    writeFileSync(join(s.h.paths.skills, "news.txt"), `${links.join("\n")}\n`);
-    s.h.fake.reply(
-      toolUse("tu0", "file_read", { path: "news.txt" }),
-      toolUse("tu1", "dashboard_show", dashboardSample),
-      text("畫好了"),
-    );
+describe("ui_show screens: the page draws the screen with its data filled in", () => {
+  async function shown(s: Setup) {
     await s.msg(CONN_A, "turn.submit", { requestId: "r-1", text: "幫我做一份股票儀表板" });
     await until(() => ended(s, CONN_A));
     await s.d.running;
     const conv = store.findTurnByRequest(s.db, "r-1")!.convId;
-
     await s.ready(CONN_B);
     const open = await s.msg(CONN_B, "conv.open", {}, { conv });
     const items = (reply(s, CONN_B, open)!.p as { items: WireItem[] }).items;
-    const call = items.find((i) => i.kind === "tool_call" && i.name === "dashboard_show");
-    if (call?.kind !== "tool_call") throw new Error("no dashboard_show call in the snapshot");
-    expect(call.truncated).toBe(false);
-    expect(readDashboard(JSON.parse(call.input), { kind: "accepted" }).ok).toBe(true);
-    expect(items.find((i) => i.kind === "tool_result" && i.callId === call.callId)).toMatchObject({
-      status: "done",
-      text: "已在網頁顯示儀表板，共 11 檔。",
-    });
-    allValid(s);
-  });
+    const call = items.findLast((i) => i.kind === "tool_call" && i.name === "ui_show");
+    if (call?.kind !== "tool_call") throw new Error("no ui_show call in the snapshot");
+    return { conv, items, call };
+  }
 
-  test("fifty stocks with a year of closes: the item is cut, and tool.input sends the whole input in parts to the page that asked", async () => {
-    const s = await setup();
-    await s.ready(CONN_A);
-    const big = bigDashboard({ stocks: 50, points: 260, news: 2 });
-    const links = big.stocks.flatMap((st) => st.news.map((n) => n.url));
-    writeFileSync(join(s.h.paths.skills, "news.txt"), `${links.join("\n")}\n`);
-    s.h.fake.reply(
-      toolUse("tu0", "file_read", { path: "news.txt" }),
-      toolUse("tu1", "dashboard_show", big),
-      text("畫好了"),
-    );
-    await s.msg(CONN_A, "turn.submit", { requestId: "r-1", text: "幫我做一份股票儀表板" });
-    await until(() => ended(s, CONN_A));
-    await s.d.running;
-    const conv = store.findTurnByRequest(s.db, "r-1")!.convId;
-
-    await s.ready(CONN_B);
-    const open = await s.msg(CONN_B, "conv.open", {}, { conv });
-    const items = (reply(s, CONN_B, open)!.p as { items: WireItem[] }).items;
-    const call = items.find((i) => i.kind === "tool_call" && i.name === "dashboard_show");
-    if (call?.kind !== "tool_call") throw new Error("no dashboard_show call in the snapshot");
-    expect(call.truncated).toBe(true);
-    expect(items.find((i) => i.kind === "tool_result" && i.callId === call.callId)).toMatchObject({
-      status: "done",
-      text: "已在網頁顯示儀表板，共 50 檔。",
-    });
-
-    const asked = await s.msg(CONN_B, "tool.input", { callId: call.callId }, { conv });
+  async function filledIn(s: Setup, conv: string, callId: string) {
+    const asked = await s.msg(CONN_B, "tool.input", { callId }, { conv });
     const head = reply(s, CONN_B, asked);
     if (head?.kind !== "tool.input.result" || head.p.input.kind !== "parts")
       throw new Error(`no parts: ${JSON.stringify(head)}`);
     const parts = s.hub.to(CONN_B, "text.part").filter((m) => m.re === asked);
     expect(parts.length).toBe(head.p.input.parts);
-    expect(parts.length).toBeGreaterThan(1);
-    const json = parts.map((m) => (m.kind === "text.part" ? m.p.text : "")).join("");
-    const read = readDashboard(JSON.parse(json), { kind: "accepted" });
-    expect(read.ok && read.dashboard.stocks.length).toBe(50);
-    expect(json).toBe(JSON.stringify(big));
+    return parts.map((m) => (m.kind === "text.part" ? m.p.text : "")).join("");
+  }
+
+  test("24 stocks read from a script run: the short call goes cut, and tool.input sends the screen with every close filled in", async () => {
+    const s = await setup();
+    await s.ready(CONN_A);
+    const size = { stocks: 24, points: 260, news: 3 };
+    const playbook = join(
+      import.meta.dir,
+      "../../../tars-skills/tars-mode/playbooks/stock-dashboard.md",
+    );
+    const data = stockResult(size, playbookBql(await Bun.file(playbook).text()));
+    const screen = stockScreen({ price: "tu-p", quotes: "tu-p", ledger: "tu-p" }, data.picks);
+    addScript(s.h, "holdings", "read-only");
+    s.h.runTars = async () => ({
+      exit: 0,
+      stdout: JSON.stringify({ ...data.price, ...data.quotes, ...data.ledger }),
+      stderr: "",
+      truncated: false,
+      ms: 1,
+    });
+    s.h.fake.reply(
+      toolUse("tu-p", "tars", { argv: ["script", "run", "holdings", "--", "query"] }),
+      toolUse("tu1", "ui_show", screen),
+      text("畫好了"),
+    );
+    const { conv, items, call } = await shown(s);
+    expect(utf8Bytes(call.input)).toBeLessThan(TOOL_TEXT_BYTES);
+    expect(call.truncated).toBe(true);
+    expect(items.find((i) => i.kind === "tool_result" && i.callId === call.callId)).toMatchObject({
+      status: "done",
+      text: `已在網頁顯示畫面，共 ${screen.components.length} 個元件。`,
+    });
+    const read = readDrawnView(JSON.parse(await filledIn(s, conv, call.callId)));
+    if (!read.ok) throw new Error(read.problem);
+    const stocks = read.view.dataModel.stocks as {
+      p: { id: string; closes: number[] };
+      last?: number;
+    }[];
+    expect(stocks.map((st) => [st.p.id, st.p.closes, st.last])).toEqual(
+      data.price.stocks.map((st) => [st.id, st.closes, st.closes.at(-1)]),
+    );
     expect(s.hub.to(CONN_A, "text.part")).toEqual([]);
 
     const missing = async (callId: string) => {
       const id = await s.msg(CONN_B, "tool.input", { callId }, { conv });
       return reply(s, CONN_B, id)?.p;
     };
-    const fileRead = items.find((i) => i.kind === "tool_call" && i.name === "file_read");
-    for (const other of [fileRead?.kind === "tool_call" ? fileRead.callId : "", "no-such-call"])
+    const run = items.find((i) => i.kind === "tool_call" && i.name === "tars");
+    for (const other of [run?.kind === "tool_call" ? run.callId : "", "no-such-call"])
       expect(await missing(other)).toEqual({ callId: other, input: { kind: "missing" } });
     const elsewhere = await s.msg(CONN_B, "tool.input", { callId: call.callId }, { conv: "nope" });
     expect(reply(s, CONN_B, elsewhere)).toMatchObject({ kind: "nack", p: { reason: "not_found" } });
@@ -1991,85 +1958,54 @@ describe("dashboard_show: the page draws the dashboard from the stored call", ()
     allValid(s);
   });
 
-  test("prices read from a script run: the short call goes cut, and tool.input sends the dashboard with every close filled in", async () => {
+  test("a chart and a table read from a file: sums come from the whole result", async () => {
     const s = await setup();
     await s.ready(CONN_A);
-    const size = { stocks: 50, points: 260, news: 2 };
-    const big = bigDashboard(size);
-    const links = big.stocks.flatMap((st) => st.news.map((n) => n.url));
-    writeFileSync(join(s.h.paths.skills, "news.txt"), `${links.join("\n")}\n`);
-    addScript(s.h, "finmind-market", "read-only");
-    s.h.runTars = async () => ({
-      exit: 0,
-      stdout: JSON.stringify(bigPriceResult(size)),
-      stderr: "",
-      truncated: false,
-      ms: 1,
-    });
+    const data = institutionalResult();
+    writeFileSync(join(s.h.paths.skills, "flows.json"), JSON.stringify(data));
     s.h.fake.reply(
-      toolUse("tu-p", "tars", { argv: ["script", "run", "finmind-market", "--", "query"] }),
-      toolUse("tu0", "file_read", { path: "news.txt" }),
-      toolUse("tu1", "dashboard_show", bigDashboardRefs(size, "tu-p")),
+      toolUse("tu0", "file_read", { path: "flows.json" }),
+      toolUse("tu1", "ui_show", institutionalScreen("tu0")),
       text("畫好了"),
     );
-    await s.msg(CONN_A, "turn.submit", { requestId: "r-1", text: "幫我做一份股票儀表板" });
-    await until(() => ended(s, CONN_A));
-    await s.d.running;
-    const conv = store.findTurnByRequest(s.db, "r-1")!.convId;
-
-    await s.ready(CONN_B);
-    const open = await s.msg(CONN_B, "conv.open", {}, { conv });
-    const items = (reply(s, CONN_B, open)!.p as { items: WireItem[] }).items;
-    const call = items.find((i) => i.kind === "tool_call" && i.name === "dashboard_show");
-    if (call?.kind !== "tool_call") throw new Error("no dashboard_show call in the snapshot");
-    expect(utf8Bytes(call.input)).toBeLessThan(TOOL_TEXT_BYTES);
-    expect(call.truncated).toBe(true);
-    expect(items.find((i) => i.kind === "tool_result" && i.callId === call.callId)).toMatchObject({
-      status: "done",
-      text: "已在網頁顯示儀表板，共 50 檔。",
-    });
-
-    const asked = await s.msg(CONN_B, "tool.input", { callId: call.callId }, { conv });
-    const head = reply(s, CONN_B, asked);
-    if (head?.kind !== "tool.input.result" || head.p.input.kind !== "parts")
-      throw new Error(`no parts: ${JSON.stringify(head)}`);
-    const parts = s.hub.to(CONN_B, "text.part").filter((m) => m.re === asked);
-    const json = parts.map((m) => (m.kind === "text.part" ? m.p.text : "")).join("");
-    const read = readDashboard(JSON.parse(json), { kind: "accepted" });
+    const { conv, call } = await shown(s);
+    const read = readDrawnView(JSON.parse(await filledIn(s, conv, call.callId)));
     if (!read.ok) throw new Error(read.problem);
-    expect(read.dashboard.stocks.map((st) => [st.symbol, st.dates, st.closes])).toEqual(
-      big.stocks.map((st) => [st.symbol, st.dates, st.closes]),
-    );
+    const sum = (names: readonly string[]) =>
+      data.rows.reduce((t, r) => t + (names.includes(String(r[1])) ? Number(r[5]) : 0), 0);
+    expect(read.view.dataModel.sum).toEqual({
+      foreign: sum(INVESTOR_GROUPS.foreign),
+      trust: sum(INVESTOR_GROUPS.trust),
+      dealer: sum(INVESTOR_GROUPS.dealer),
+    });
+    const days = read.view.dataModel.days as { date: string }[];
+    expect(days.map((d) => d.date)).toEqual([...new Set(data.rows.map((r) => String(r[0])))]);
     allValid(s);
   });
 
-  test("a URL only a chart_show or dashboard_show result repeated from the model is no source", async () => {
+  test("a URL counts only once a data tool's result holds it; a number the model wrote is refused", async () => {
     const s = await setup();
     await s.ready(CONN_A);
     const url = "https://news.example.com/a";
-    const first = dashboardSample.stocks[0] as (typeof dashboardSample.stocks)[number];
-    const news = [{ ...(first.news[0] as (typeof first.news)[number]), url }];
-    const dash = (title: string, n: typeof news) => ({
-      ...dashboardSample,
-      title,
-      stocks: [{ ...first, news: n }],
+    const links = (from: unknown) => ({
+      components: [{ id: "root", component: "Links", items: { "@path": "/news" } }],
+      dataModel: { news: from },
     });
+    writeFileSync(join(s.h.paths.skills, "news.txt"), `${url}\n`);
     s.h.fake.reply(
-      toolUse("tu0", "chart_show", { ...chartSample, title: url }),
-      toolUse("tu1", "dashboard_show", dash(url, [])),
-      toolUse("tu2", "dashboard_show", dash("持股", news)),
+      toolUse("tu0", "ui_show", links([{ title: "新聞", url }])),
+      toolUse("tu1", "file_read", { path: "news.txt" }),
+      toolUse("tu2", "ui_show", links([{ title: "新聞", url }])),
+      toolUse("tu3", "ui_show", links([{ title: "新聞", url, views: "1,234" }])),
       text("好"),
     );
-    await s.msg(CONN_A, "turn.submit", { requestId: "r-1", text: "幫我做一份股票儀表板" });
-    await until(() => ended(s, CONN_A));
-    await s.d.running;
-    const conv = store.findTurnByRequest(s.db, "r-1")!.convId;
+    const { conv } = await shown(s);
     const results = store
       .readItems(s.db, conv)
       .flatMap((i) => (i.kind === "tool_result" ? [i.body] : []));
-    expect(results.map((r) => r.status)).toEqual(["done", "done", "failed"]);
-    expect(results[0]?.text).toContain(url);
-    expect(results[2]?.text).toContain("stocks.0.news.0.url：這個網址沒有完整出現");
+    expect(results.map((r) => r.status)).toEqual(["failed", "done", "done", "failed"]);
+    expect(results[0]?.text).toContain("dataModel.news.0.url：這個網址沒有完整出現");
+    expect(results[3]?.text).toContain("「1,234」是數字");
     allValid(s);
   });
 });
@@ -2420,8 +2356,6 @@ describe("/beancount-ledger from the web page: the fava-ledger version, no shell
       const tools = (r.body.tools as { name: string }[]).map((t) => t.name).toSorted();
       expect(tools).toEqual([
         "ask_owner",
-        "chart_show",
-        "dashboard_show",
         "file_read",
         "mcp_call",
         "mcp_describe",

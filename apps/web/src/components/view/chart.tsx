@@ -1,7 +1,16 @@
-import { type Chart, readChart } from "@tars/protocol";
-import { type ReactNode, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useId, useLayoutEffect, useRef, useState } from "react";
 
-import type { DrawnText } from "../drawn/state.ts";
+/** A line or bar chart as the catalog's Chart gives it, its values from the data model. */
+export interface Chart {
+  readonly title: string;
+  readonly type: "line" | "bar";
+  readonly labels: readonly string[];
+  readonly series: readonly {
+    readonly name: string;
+    readonly values: readonly (number | null)[];
+  }[];
+  readonly unit?: string;
+}
 
 /**
  * Colour on this page is a state, and a green or orange series would read as good or bad, so
@@ -17,15 +26,6 @@ type Style = (typeof STYLES)[number];
 
 const FONT = 12;
 const FALLBACK_WIDTH = 640;
-
-function chartOf(text: string): Chart | undefined {
-  try {
-    const read = readChart(JSON.parse(text));
-    return read.ok ? read.chart : undefined;
-  } catch {
-    return undefined;
-  }
-}
 
 export function niceTicks(lo: number, hi: number, count = 5): number[] {
   const pad = lo < hi ? 0 : lo === 0 ? 1 : Math.abs(lo) / 10;
@@ -81,28 +81,8 @@ function useWidth() {
   return { ref, width };
 }
 
-/** In a frame the model cannot draw. Display only: nothing goes back to the local end. */
-export default function ChartCard({ input, step }: { input: DrawnText; step: ReactNode }) {
-  const text = input.kind === "text" ? input.text : undefined;
-  const chart = useMemo(() => (text === undefined ? undefined : chartOf(text)), [text]);
-  if (input.kind === "loading")
-    return (
-      <>
-        <p className="ui-form-fallback">圖表資料較大，正在向本機端讀取完整內容…</p>
-        {step}
-      </>
-    );
-  if (chart === undefined)
-    return (
-      <>
-        <p className="ui-form-fallback">圖表內容不完整或格式不對，無法顯示。</p>
-        {step}
-      </>
-    );
-  return <Figure chart={chart} />;
-}
-
-function Figure({ chart }: { chart: Chart }) {
+/** Drawn as a whole screen (framed), it says TARS made it, in a frame the model cannot draw. */
+export function Figure({ chart, framed }: { chart: Chart; framed: boolean }) {
   const id = useId();
   const { ref, width } = useWidth();
   const values = chart.series.flatMap((s) => s.values.filter((v) => v !== null));
@@ -116,7 +96,7 @@ function Figure({ chart }: { chart: Chart }) {
   const cell = (v: number | null) => (v === null ? "無資料" : valueText.format(v / div));
   return (
     <figure className="chart-card" aria-labelledby={`${id}-title`}>
-      <header className="chart-head">圖表（由 TARS 產生）</header>
+      {framed ? <header className="chart-head">圖表（由 TARS 產生）</header> : null}
       <figcaption className="chart-title" id={`${id}-title`}>
         {chart.title}
       </figcaption>

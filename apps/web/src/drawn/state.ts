@@ -2,8 +2,8 @@ import type { ServerMessage } from "@tars/protocol";
 import { receiving, takePart, type Receiving } from "../parts.ts";
 
 /**
- * The whole input of a chart_show or dashboard_show call whose tool_call item came cut, asked
- * with tool.input and sent in parts. missing: the local end has none to give (no such call, over
+ * What a drawn call draws, asked with tool.input and sent in parts: a ui_show screen with its data
+ * filled in, or the whole input of an older chart_show or dashboard_show call that came cut. missing: the local end has none to give (no such call, over
  * the tool's limit, or it is older than tool.input); the page says it cannot draw it.
  */
 export type DrawnInput =

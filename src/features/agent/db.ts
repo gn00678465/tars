@@ -329,7 +329,8 @@ CREATE TABLE mcp_tool_policies (
 );
 `,
   // A call's whole text where items keep less: a data tool's result before tool_result_bytes cut
-  // it, and the dashboard dashboard_show drew once its prices references were filled in.
+  // it, and the screen ui_show drew once its @result and @calc were filled in (dashboard_show's
+  // before ui_show drew screens).
   `
 CREATE TABLE tool_texts (
   tool_call_id TEXT PRIMARY KEY REFERENCES tool_calls(id),

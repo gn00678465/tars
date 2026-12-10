@@ -1,6 +1,5 @@
 import type { Database } from "bun:sqlite";
 import {
-  CHART_BYTES,
   checkClient,
   ID_CHARS,
   MODELS,
@@ -19,7 +18,7 @@ import {
   type WireItem,
   type WireStatus,
 } from "@tars/protocol";
-import { DASHBOARD_BYTES, DASHBOARD_TOOL } from "@tars/protocol/dashboard";
+import { UI_VIEW_BYTES } from "@tars/protocol/ui-view";
 import { sha256 } from "../../core/hash.ts";
 import type { Env, TarsPaths } from "../../core/paths.ts";
 import * as approvals from "../agent/approvals.ts";
@@ -118,11 +117,18 @@ interface Current {
 
 type Of<K extends ClientMessage["kind"]> = Extract<ClientMessage, { kind: K }>;
 
-/** The calls the page draws from their input, and each tool's own limit on it. */
+/**
+ * The calls the page draws from tool.input, and each one's limit. chart_show and dashboard_show
+ * were removed with ui_show's screens; their calls stay in older conversations, which the page
+ * shows as tables.
+ */
 const DRAWN_BYTES: ReadonlyMap<string, number> = new Map([
-  ["chart_show", CHART_BYTES],
-  [DASHBOARD_TOOL, DASHBOARD_BYTES],
+  ["ui_show", UI_VIEW_BYTES],
+  ["chart_show", 64 * 1024],
+  ["dashboard_show", UI_VIEW_BYTES],
 ]);
+/** Kept as drawn, its data filled in: a screen only so, a dashboard from stage 19 on. */
+const KEPT_DRAWN: readonly string[] = ["ui_show", "dashboard_show"];
 type ScriptRequest = Of<"script.pending" | "script.review" | "script.decide" | "script.state">;
 
 /** How a turn starts besides its text; uiCall only with a conversation (a sent form). */
@@ -531,9 +537,10 @@ export class Dispatch {
   }
 
   /**
-   * The whole input of a drawn call, which its tool_call item cuts at TOOL_TEXT_BYTES. Only
-   * chart_show and dashboard_show, and only within the tool's own limit: one over it the tool
-   * refused, and the page draws nothing from it.
+   * What a drawn call draws: a ui_show screen as kept with its data filled in, or the whole input
+   * of an older chart_show or dashboard_show call, which its tool_call item cuts at
+   * TOOL_TEXT_BYTES. Only within the limit: one over it the tool refused, and the page draws
+   * nothing from it.
    */
   private toolInput(conn: string, m: Of<"tool.input">): void {
     if (!this.registry.valid(conn)) return this.reply(conn, "nack", "auth_expired", m.id);
@@ -546,13 +553,13 @@ export class Dispatch {
     const { callId } = m.p;
     const call = store.readToolCall(this.d.db, conv.id, callId);
     const limit = call === undefined ? undefined : DRAWN_BYTES.get(call.name);
-    // A dashboard is kept as drawn, its prices filled in; one from before then is its input.
-    const json =
-      (call?.name === DASHBOARD_TOOL
+    const drawn =
+      call !== undefined && KEPT_DRAWN.includes(call.name)
         ? store.readToolText(this.d.db, callId, "drawn")
-        : undefined) ??
-      JSON.stringify(call?.input) ??
-      "";
+        : undefined;
+    // A screen draws only filled in; a dashboard from before stage 19 draws its input.
+    const json =
+      drawn ?? (call?.name === "ui_show" ? undefined : JSON.stringify(call?.input)) ?? "";
     const answer = (input: Extract<ServerMessage, { kind: "tool.input.result" }>["p"]["input"]) =>
       this.d.hub.send(
         conn,

@@ -287,9 +287,10 @@ export function approvalProblem(
 }
 
 /**
- * The whole input of a drawn call (chart_show, dashboard_show): its tool_call item cuts the input
- * at TOOL_TEXT_BYTES, and the page draws only from all of it. missing: no such drawn call in the
- * conversation, or its input is over the tool's own limit, so the tool refused it.
+ * What a drawn call draws: a ui_show screen as the local end filled in its data, or the whole
+ * input of an older chart_show or dashboard_show call, which its tool_call item cut at
+ * TOOL_TEXT_BYTES. missing: no such drawn call in the conversation, or nothing kept within the
+ * limit, so the tool refused it.
  */
 export const toolInputRequest = z.strictObject({ callId: id });
 export const toolInputResult = z.strictObject({

@@ -9,7 +9,19 @@ import { extname, join, normalize } from "node:path";
 import type { ServerWebSocket } from "bun";
 import { exportJWK, generateKeyPair, SignJWT, type JWK } from "jose";
 import { MESSAGE_BYTES, PROTOCOL_VERSION } from "@tars/protocol";
-import { bigDashboardRefs } from "../../apps/web/src/components/stock-dashboard.big.ts";
+import {
+  INVESTOR_GROUPS,
+  institutionalResult,
+  institutionalScreen,
+  playbookBql,
+  stockResult,
+  stockScreen,
+} from "../../apps/web/src/components/view/screens.sample.ts";
+import legacyChart from "../../apps/web/src/components/institutional-chart.sample.json";
+import legacyDashboard from "../../apps/web/src/components/stock-dashboard.sample.json";
+import { resolvePaths } from "../../src/core/paths.ts";
+import { openDb } from "../../src/features/agent/db.ts";
+import * as store from "../../src/features/agent/store.ts";
 import { buildApp, launch, watch } from "../../apps/web/tools/approve/browser.ts";
 import { E2E_BASE_URL_VAR } from "../../src/features/agent/provider.ts";
 import { E2E_ACCESS_CERTS_URL_VAR, E2E_LINK_URL_VAR } from "../../src/features/serve/command.ts";
@@ -77,49 +89,51 @@ ${Array.from({ length: 7_000 }, (_, i) => `    "第 ${i} 行：審查資料 \\"�
 ]
 print("${name.toUpperCase()}", len(LINES))
 `;
+/** 24 stocks with a year of closes; the quote run adds a range, a calendar and news to each. */
+const STOCKS = { stocks: 24, points: 260, news: 3 };
+const MARKET_DATA = stockResult(
+  STOCKS,
+  playbookBql(
+    await Bun.file(
+      join(import.meta.dir, "../../tars-skills/tars-mode/playbooks/stock-dashboard.md"),
+    ).text(),
+  ),
+);
 /**
- * finmind-market's `query --dataset price` output for `<stocks> <points>`: weekday closes up to
- * 2026-12-08, the ids and names bigDashboardRefs uses.
+ * A stand-in for finmind-market and a quote script, printing what they print: `query --dataset
+ * price` and `query --dataset institutional` as finmind-market does, `quotes` a quote script's.
  */
-const PRICES = `# /// script
+const MARKET = `# /// script
 # requires-python = ">=3.12"
 # dependencies = []
 #
 # [tool.tars]
-# name = "prices"
-# summary = "e2e: closes in finmind-market's price format"
-# domains = ["api.finmindtrade.com"]
+# name = "market"
+# summary = "e2e: market data in finmind-market's formats"
 # effects = "read-only"
-# args = "<stocks> <points>"
-# outputs = "one line of JSON: stocks with id, name, dates, closes"
-# exit = { 0 = "ok" }
+# args = "query --dataset price | query --dataset institutional | quotes | holdings; e2e is the trial"
+# outputs = "one line of JSON, in finmind-market's formats for query"
+# exit = { 0 = "ok", 2 = "usage" }
 # ///
-import json, math, sys
-from datetime import date, timedelta
-
-def arg(i, default):
-    return int(sys.argv[i]) if len(sys.argv) > i and sys.argv[i].isdigit() else default
-
-n, p = arg(1, 3), arg(2, 5)
-days, d = [], date(2026, 12, 8)
-while len(days) < p:
-    if d.weekday() < 5:
-        days.append(d.isoformat())
-    d -= timedelta(days=1)
-days.reverse()
-stocks = [
-    {
-        "id": str(2300 + i),
-        "name": f"股票{i}",
-        "market": "tw",
-        "currency": "TWD",
-        "last_date": days[-1],
-        "dates": days,
-        "closes": [round(100 + i + 20 * math.sin(j / 9 + i), 2) for j in range(p)],
-    }
-    for i in range(n)
-]
-print(json.dumps({"dataset": "price", "stocks": stocks, "missing": []}, ensure_ascii=False))
+import json, sys
+DATA = json.loads(${JSON.stringify(
+  JSON.stringify({
+    price: MARKET_DATA.price,
+    institutional: institutionalResult(),
+    quotes: MARKET_DATA.quotes,
+    holdings: MARKET_DATA.ledger,
+  }),
+)})
+args = sys.argv[1:]
+if args[:2] == ["query", "--dataset"] and len(args) == 3 and args[2] in ("price", "institutional"):
+    print(json.dumps(DATA[args[2]], ensure_ascii=False))
+elif args in (["quotes"], ["holdings"]):
+    print(json.dumps(DATA[args[0]], ensure_ascii=False))
+elif args == ["e2e"]:
+    print("trial: price, institutional and quotes ready")
+else:
+    print("usage: query --dataset price|institutional, or quotes", file=sys.stderr)
+    sys.exit(2)
 `;
 const utf8 = (s: string) => new TextEncoder().encode(s).length;
 
@@ -457,6 +471,9 @@ async function inner(): Promise<number> {
         !(await inLibrary()),
       brief(inSession),
     );
+
+    // --- A conversation from before this stage: a chart_show and a dashboard_show, each done.
+    const legacyConv = await seedLegacy(host.fakeHome);
 
     // --- tars serve on the relay.
     serving = spawnStep(host, {
@@ -950,82 +967,225 @@ async function inner(): Promise<number> {
       `connection ${cutConn} cut at its second part, then ${afterCut}; parts ${cutSent.parts}; shown ${cutShown.length} chars; ${brief(cutApproved.r)}`,
     );
 
-    // --- A dashboard of fifty stocks with a year of closes each. The closes come from a script
-    // run the model sees cut at tool_result_bytes; dashboard_show names that run in place of
-    // copying them, inside max_output_tokens, and the page draws them whole, again after a reload.
-    const PRICED = await submitBig("prices", PRICES);
-    await openScript("prices");
+    // --- Two screens composed from the catalog, every number named from a tool result in the
+    // format its script prints. The stock board joins finmind-market's price run, which the
+    // model sees cut at tool_result_bytes, and a quote run by id; the other pivots finmind-market's
+    // institutional rows.
+    const HELD = await submitBig("market", MARKET);
+    await openScript("market");
     await pre.waitFor({ timeout: 60_000 });
-    const pricesApproved = await approveFromPage("prices", PRICED);
-    const terminalRun = await run("prices-run", "tars script run prices -- 50 260");
-    const printed = JSON.parse(terminalRun.stdout.trim()) as {
-      stocks: { id: string; dates: string[]; closes: number[] }[];
-    };
-    const size = { stocks: 50, points: 260, news: 2 };
-    const big = bigDashboardRefs(size, "dash-p");
-    writeFileSync(
-      join(host.fakeHome, ".local/share/tars/skills/news.txt"),
-      `${big.stocks.flatMap((st) => st.news.map((n) => n.url)).join("\n")}\n`,
+    const holdingsApproved = await approveFromPage("market", HELD);
+    const terminalRun = await run("market-run", "tars script run market -- query --dataset price");
+    const printed = JSON.parse(terminalRun.stdout.trim()) as typeof MARKET_DATA.price;
+    const screen = stockScreen(
+      { price: "scr-p", quotes: "scr-q", ledger: "scr-l" },
+      MARKET_DATA.picks,
     );
     fake.keepMaxTokens = true;
-    const asksBeforeDash = fake.messages().length;
+    const asksBeforeScreen = fake.messages().length;
     fake.reply(
-      tarsCall("dash-p", ["script", "run", "prices", "--", "50", "260"]),
-      toolUse("dash-0", "file_read", { path: "news.txt" }),
-      toolUse("dash-1", "dashboard_show", big),
+      tarsCall("scr-p", ["script", "run", "market", "--", "query", "--dataset", "price"]),
+      tarsCall("scr-q", ["script", "run", "market", "--", "quotes"]),
+      tarsCall("scr-l", ["script", "run", "market", "--", "holdings"]),
+      toolUse("scr-1", "ui_show", screen),
       text("畫好了"),
     );
+    // Each of the model's runs waits on its action approval in the dock, as any script run does.
+    // The dock shows the next run's card in the place of the one decided and holds a press on it
+    // for OTHER_CARD_MS, restarting on each press: each answer is counted, and the button pressed
+    // again, slower than that, until it is sent.
+    const runsAsked = () =>
+      new Set(
+        relay.frames
+          .filter((f) => f.t === "msg" && (f.m as Msg).kind === "approval.request")
+          .map((f) => (f.m as Msg).p.approval as { approvalId: string })
+          .map((a) => a.approvalId),
+      );
+    const decided = () => relay.fromBrowsers.filter((m) => m.kind === "approval.decide").length;
+    const before = { asked: runsAsked().size, decided: decided() };
+    let allowed = 0;
+    const allow = async () => {
+      allowed++;
+      await until("the run's approval", () => runsAsked().size >= before.asked + allowed, 120_000);
+      const end = Date.now() + 60_000;
+      while (decided() < before.decided + allowed) {
+        if (Date.now() > end) {
+          await chat.screenshot({ path: join(shots, "s0-approval-stuck.png") });
+          const dock = await chat
+            .locator(".dock")
+            .innerText()
+            .catch(() => "");
+          throw new Error(`timed out waiting for the approval sent; dock: ${dock}`);
+        }
+        await chat
+          .locator(".dock .approval .btns .split .act")
+          .click({ timeout: 5_000 })
+          .catch(() => undefined);
+        await Bun.sleep(1_500);
+      }
+    };
     const chat = await browser.newPage({ viewport: { width: 1280, height: 900 } });
-    watch(chat, "dashboard");
+    watch(chat, "screen");
     await chat.goto(relay.url);
     await chat.locator("#composer-input").fill("幫我做一份股票儀表板");
     await chat.locator('.composer button.send[type="submit"]').click();
+    await allow();
+    await allow();
+    await allow();
     const cards = chat.locator(".dash-card");
-    await cards.nth(49).waitFor({ timeout: 120_000 });
+    await cards.nth(STOCKS.stocks - 1).waitFor({ timeout: 120_000 });
+    await chat.locator(".dash-spark .dash-vega svg").first().waitFor({ timeout: 60_000 });
     const drawn = await cards.count();
+    const links = chat.locator(".dash-news a");
+    const linkRel = await links.first().getAttribute("rel");
+    const linkHost = (await chat.locator(".dash-news .dash-source").first().textContent()) ?? "";
     const inputAsks = () => relay.fromBrowsers.filter((m) => m.kind === "tool.input").length;
     const asksBefore = inputAsks();
     const dash = chat.locator(".dash");
-    const tall = await dash.evaluate((e) => e.getBoundingClientRect().height);
-    await chat.setViewportSize({ width: 1280, height: Math.ceil(tall) + 400 });
-    await dash.scrollIntoViewIfNeeded();
-    await chat.screenshot({ path: join(shots, "r2-1-dashboard-50-refs.png") });
+    const full = async (name: string, width = 1280) => {
+      const tall = await dash.evaluate((e) => e.getBoundingClientRect().height);
+      await chat.setViewportSize({ width, height: Math.ceil(tall) + 400 });
+      await dash.scrollIntoViewIfNeeded();
+      await chat.screenshot({ path: join(shots, name) });
+      await chat.setViewportSize({ width: 1280, height: 900 });
+    };
+    await full("s1-1-stock-screen.png");
+
+    await chat.getByRole("radio", { name: /^美股/ }).check();
+    const us = await cards.count();
+    await chat.locator(".dash-sort select").selectOption("m1:desc");
+    const firstAfterSort = (await cards.first().locator(".dash-sym").textContent()) ?? "";
+    await full("s1-2-stock-us-sorted.png");
+    await chat.getByRole("radio", { name: /^全部/ }).first().check();
+    await chat.locator(".dash-palette").click();
+    const intl = await chat.locator(".dash.palette-intl").count();
+    const expandedId = (await cards.first().locator(".dash-sym").textContent()) ?? "";
+    await cards.first().locator(".dash-card-head").click();
+    await chat
+      .locator(".dash-detail .dash-detail-chart .dash-vega svg")
+      .waitFor({ timeout: 60_000 });
+    const detailTable = await chat.locator(".dash-detail table.sr-only tbody tr").count();
+    const holdingFact =
+      (await chat.locator(".dash-detail .dash-facts dd").nth(1).textContent()) ?? "";
+    const ledgerRow = MARKET_DATA.held.find(
+      (row) => row[1] === (/^\d/.test(expandedId) ? `TW${expandedId}` : expandedId),
+    );
+    const wantHolding =
+      ledgerRow === undefined
+        ? "帳本沒有持股（關注）"
+        : `${ledgerRow[2]} 股，平均成本 ${/^\d/.test(expandedId) ? "NT$" : "US$"} ${ledgerRow[3].toLocaleString("zh-TW", { maximumFractionDigits: 4 })}（帳本 ${ledgerRow[0]}）`;
+    await full("s1-3-stock-expanded-intl.png");
+    await chat.setViewportSize({ width: 390, height: 844 });
+    await chat.screenshot({ path: join(shots, "s1-4-stock-mobile.png") });
+    const overflow = await dash.evaluate((e) => e.scrollWidth > e.clientWidth);
     await chat.setViewportSize({ width: 1280, height: 900 });
+
     await chat.reload();
-    await cards.nth(49).waitFor({ timeout: 120_000 });
+    await cards.nth(STOCKS.stocks - 1).waitFor({ timeout: 120_000 });
     const redrawn = await cards.count();
-    await chat.screenshot({ path: join(shots, "r2-2-dashboard-50-refs-reloaded.png") });
+    const linksAfter = await links.count();
+    await chat.screenshot({ path: join(shots, "s1-5-stock-reloaded.png") });
     const toPages = relay.frames.filter((f) => f.t === "msg").map((f) => f.m as Msg);
     const lastAsk = relay.fromBrowsers.findLast((m) => m.kind === "tool.input");
     const whole = toPages
       .filter((m) => m.kind === "text.part" && m.re === lastAsk?.id)
       .map((m) => String(m.p.text))
       .join("");
-    const sentStocks = (JSON.parse(whole === "" ? "{}" : whole) as typeof printed).stocks ?? [];
-    const requests = fake.messages().slice(asksBeforeDash);
+    const sentStocks =
+      (
+        JSON.parse(whole === "" ? "{}" : whole) as {
+          dataModel?: { stocks?: { p: { id: string; closes: number[] } }[] };
+        }
+      ).dataModel?.stocks ?? [];
+    const requests = fake.messages().slice(asksBeforeScreen);
     const sawCut = requests.some((r) =>
       JSON.stringify(r.body.messages ?? []).includes("（已截斷，完整輸出共"),
     );
-    const callTokens = Math.ceil(utf8(JSON.stringify(big)) / 2);
+    const callTokens = Math.ceil(utf8(JSON.stringify(screen)) / 2);
+    const wantUs = printed.stocks.filter((x) => x.market === "us").length;
     check(
-      "dashboard-50-refs",
-      "a script prints 50 stocks × 260 closes; the model sees it cut and names the run in dashboard_show within max_output_tokens; the page draws 50 cards with every printed close, and 50 again after a reload",
-      pricesApproved.version === PRICED &&
+      "screen-stocks",
+      "finmind-market's price output for 24 stocks × 260 closes and a quote run's news; the model sees the price run cut and composes a ui_show screen joining both runs by id; the page draws 24 cards with sparklines and news links, filters, sorts, expands and switches palette in the page, and draws all 24 again after a reload",
+      holdingsApproved.version === HELD &&
         terminalRun.exitCode === 0 &&
-        utf8(terminalRun.stdout) > 16_384 &&
         sawCut &&
         requests.every((r) => r.body.max_tokens === 16_000) &&
         callTokens < 16_000 &&
-        drawn === 50 &&
-        redrawn === 50 &&
+        drawn === STOCKS.stocks &&
+        redrawn === STOCKS.stocks &&
+        us === wantUs &&
+        firstAfterSort !== "" &&
+        intl === 1 &&
+        detailTable === STOCKS.points &&
+        ledgerRow !== undefined &&
+        holdingFact === wantHolding &&
+        linkRel === "noopener noreferrer" &&
+        linkHost.includes("news.example.com") &&
+        linksAfter >= STOCKS.stocks &&
+        !overflow &&
         asksBefore >= 1 &&
         inputAsks() > asksBefore &&
-        JSON.stringify(sentStocks.map((x) => [x.dates, x.closes])) ===
-          JSON.stringify(printed.stocks.map((x) => [x.dates, x.closes])) &&
+        JSON.stringify(sentStocks.map((x) => [x.p.id, x.p.closes])) ===
+          JSON.stringify(printed.stocks.map((x) => [x.id, x.closes])) &&
         toPages
           .filter((m) => m.kind === "text.part")
           .every((m) => utf8(JSON.stringify(m)) <= MESSAGE_BYTES),
-      `script stdout ${utf8(terminalRun.stdout)} bytes; dashboard_show input ${utf8(JSON.stringify(big))} bytes ≈ ${callTokens} tokens, max_tokens ${JSON.stringify(requests.map((r) => r.body.max_tokens))}; cards ${drawn}, after reload ${redrawn}; tool.input asked ${asksBefore} then ${inputAsks()}; drawn ${sentStocks.length} stocks, ${sentStocks.reduce((n, x) => n + x.closes.length, 0)} closes`,
+      `script stdout ${utf8(terminalRun.stdout)} bytes; ui_show input ${utf8(JSON.stringify(screen))} bytes ≈ ${callTokens} tokens, max_tokens ${JSON.stringify(requests.map((r) => r.body.max_tokens))}; cards ${drawn}, US ${us}/${wantUs}, first after sort ${firstAfterSort}, intl ${intl}, detail rows ${detailTable}, expanded ${expandedId} holding "${holdingFact}", rel ${linkRel}, source "${linkHost}", mobile overflow ${overflow}; after reload ${redrawn} cards ${linksAfter} links; tool.input asked ${asksBefore} then ${inputAsks()}; drawn ${sentStocks.length} stocks`,
+    );
+
+    const flows = institutionalResult();
+    const other = institutionalScreen("scr-f");
+    fake.reply(
+      tarsCall("scr-f", ["script", "run", "market", "--", "query", "--dataset", "institutional"]),
+      toolUse("scr-2", "ui_show", other),
+      text("畫好了"),
+    );
+    await chat.locator("#composer-input").fill("畫出近期三大法人的買賣超");
+    await chat.locator('.composer button.send[type="submit"]').click();
+    await allow();
+    const figure = chat.locator("section.ui-view figure.chart-card");
+    await figure.waitFor({ timeout: 120_000 });
+    const rows = await chat.locator("section.ui-view .ui-table tbody tr").count();
+    const metrics = await chat.locator("section.ui-view .ui-metric").allTextContents();
+    const bars = await figure.locator("svg rect").count();
+    await chat.locator("section.ui-view").scrollIntoViewIfNeeded();
+    await chat.screenshot({ path: join(shots, "s2-1-institutional-screen.png") });
+    await chat.reload();
+    await chat.locator("section.ui-view figure.chart-card").waitFor({ timeout: 120_000 });
+    const rowsAfter = await chat.locator("section.ui-view .ui-table tbody tr").count();
+    await chat.locator("section.ui-view").scrollIntoViewIfNeeded();
+    await chat.screenshot({ path: join(shots, "s2-2-institutional-reloaded.png") });
+    const days = new Set(flows.rows.map((r) => r[0])).size;
+    const sum = flows.rows.reduce(
+      (t, r) => t + (INVESTOR_GROUPS.foreign.includes(String(r[1])) ? Number(r[5]) : 0),
+      0,
+    );
+    check(
+      "screen-institutional",
+      "a screen that is no stock board: finmind-market's institutional rows, one per day and investor kind, pivoted into days; three sums, a bar chart and a table, again after a reload",
+      rows === days &&
+        rowsAfter === days &&
+        bars > 0 &&
+        metrics.length === 3 &&
+        (metrics[0] ?? "").includes(sum.toLocaleString("zh-TW")),
+      `result rows ${flows.rows.length} for ${days} days; ui_show input ${utf8(JSON.stringify(other))} bytes; table rows ${rows}, after reload ${rowsAfter}; bars ${bars}; metrics ${JSON.stringify(metrics)}; foreign sum ${sum}`,
+    );
+
+    await chat.locator("button.conv", { hasText: "舊版圖表與儀表板" }).click();
+    const legacy = chat.locator("section.ui-legacy");
+    await legacy.nth(1).waitFor({ timeout: 60_000 });
+    const legacyText = (await legacy.allTextContents()).join("\n");
+    const legacyRows = await legacy.locator("tbody tr").count();
+    await legacy.first().scrollIntoViewIfNeeded();
+    await chat.screenshot({ path: join(shots, "s3-1-legacy-items.png"), fullPage: true });
+    check(
+      "screen-legacy",
+      "a conversation from before: its chart_show and dashboard_show calls show as tables, no error and no blank",
+      legacyText.includes("三大法人買賣超") &&
+        legacyText.includes("台積電") &&
+        legacyRows > 11 &&
+        !legacyText.includes("畫面沒有顯示"),
+      `legacy cards ${await legacy.count()}, rows ${legacyRows}, conversation ${legacyConv}`,
     );
     await chat.close();
   } catch (err) {
@@ -1042,6 +1202,56 @@ async function inner(): Promise<number> {
   }
   printChecks(checks);
   return finishChecks(checks, host.work);
+}
+
+/** Writes, before tars serve takes the lock, a conversation as stage 21 left it. */
+async function seedLegacy(fakeHome: string): Promise<string> {
+  const paths = resolvePaths({
+    HOME: fakeHome,
+    XDG_CONFIG_HOME: join(fakeHome, ".config"),
+    XDG_DATA_HOME: join(fakeHome, ".local/share"),
+  });
+  const db = await openDb(paths);
+  const now = Date.now();
+  const convId = store.newId();
+  const said = "舊版圖表與儀表板";
+  store.createConversation(db, {
+    id: convId,
+    text: said,
+    provider: "anthropic",
+    model: MODEL,
+    effort: "medium",
+    now,
+  });
+  const turnId = store.newId();
+  store.beginTurn(db, { id: turnId, convId, kind: "chat", effort: "medium", now });
+  const insert = db.prepare(
+    `INSERT INTO items (conv_id, seq, turn_id, step, kind, body, created_at)
+     VALUES (?, (SELECT COALESCE(MAX(seq), 0) + 1 FROM items WHERE conv_id = ?), ?, ?, ?, ?, ?)`,
+  );
+  const item = (step: number, kind: string, body: unknown) =>
+    insert.run(convId, convId, turnId, step, kind, JSON.stringify(body), now);
+  item(0, "user", { text: said });
+  for (const [id, name, input, done] of [
+    [
+      "legacy-chart",
+      "chart_show",
+      legacyChart,
+      "已在網頁顯示圖表「三大法人買賣超（近 20 個交易日）」。",
+    ],
+    ["legacy-dash", "dashboard_show", legacyDashboard, "已在網頁顯示儀表板，共 11 檔。"],
+  ] as const) {
+    item(1, "tool_call", { callId: `${turnId}:${id}`, providerCallId: id, name, input });
+    item(1, "tool_result", {
+      callId: `${turnId}:${id}`,
+      status: "done",
+      text: done,
+      truncated: false,
+    });
+  }
+  store.finishTurn(db, { id: turnId, convId, state: "completed", now });
+  db.close();
+  return convId;
 }
 
 /** Outside the netns: the page is built here, where vite can read this tree. */

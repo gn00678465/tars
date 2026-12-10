@@ -1,13 +1,13 @@
 import type { WireItem } from "@tars/protocol";
 import { useEffect } from "react";
-import { CHART_SHOW } from "../components/Chart.tsx";
-import { DASHBOARD_SHOW } from "../components/Dashboard.tsx";
+import { UI_SHOW } from "../components/UiForm.tsx";
+import { LEGACY_DRAWN } from "../components/view/Screen.tsx";
 import { useForgetAfter } from "../forget-after.ts";
 import { DRAWN_TRIES, type DrawnEvent, type DrawnState } from "./state.ts";
 
-/** The calls the page draws from their input. */
-const DRAWN_TOOLS: readonly string[] = [CHART_SHOW, DASHBOARD_SHOW];
-/** A dashboard's every part, on a slow line. */
+/** The calls the page draws from tool.input: screens, and older charts and dashboards. */
+const DRAWN_TOOLS: readonly string[] = [UI_SHOW, ...LEGACY_DRAWN];
+/** A large screen's every part, on a slow line. */
 export const DRAWN_ANSWER_MS = 2 * 60_000;
 
 interface Sender {

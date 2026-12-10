@@ -39,8 +39,7 @@ import {
 } from "./records.ts";
 import { effortName } from "./RunSetup.tsx";
 import { clock, duration, hhmm } from "./time.ts";
-import { Chart, CHART_SHOW } from "./Chart.tsx";
-import { Dashboard, DASHBOARD_SHOW } from "./Dashboard.tsx";
+import { LEGACY_DRAWN, Screen } from "./view/Screen.tsx";
 import { type FormHooks, UI_SHOW, UiForm } from "./UiForm.tsx";
 import { Marker } from "./ui/marker.tsx";
 import { MessageScrollerItem } from "./ui/message-scroller.tsx";
@@ -446,10 +445,12 @@ function replyUsages(rest: readonly WireItem[]): Usages {
   return out;
 }
 
-const drawNow = (tool: string, result: ToolResult | undefined) =>
-  tool === CHART_SHOW || tool === DASHBOARD_SHOW
-    ? result?.status === "done"
-    : result === undefined || result.status === "done";
+/** A screen draws from tool.input once done; a form shows while its call runs too. */
+const drawn = (call: { name: string; truncated: boolean }) =>
+  LEGACY_DRAWN.includes(call.name) || (call.name === UI_SHOW && call.truncated);
+
+const drawNow = (call: { name: string; truncated: boolean }, result: ToolResult | undefined) =>
+  drawn(call) ? result?.status === "done" : result === undefined || result.status === "done";
 
 /** One item where it came in the turn; tool calls are drawn as the timeline's steps instead. */
 function One({
@@ -478,12 +479,10 @@ function One({
       ) : null;
     case "tool_call": {
       const result = ctx.results.get(item.callId);
-      if (!drawNow(item.name, result)) return null;
+      if (!drawNow(item, result)) return null;
       const step = <ToolStep call={item} result={result} />;
-      const input = () => drawnText(item, ctx.state.drawn);
-      if (item.name === CHART_SHOW) return <Chart call={item} input={input()} step={step} />;
-      if (item.name === DASHBOARD_SHOW)
-        return <Dashboard call={item} input={input()} step={step} />;
+      if (drawn(item))
+        return <Screen call={item} input={drawnText(item, ctx.state.drawn)} step={step} />;
       if (item.name !== UI_SHOW) return null;
       return (
         <UiForm
