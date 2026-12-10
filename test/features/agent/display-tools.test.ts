@@ -5,14 +5,23 @@ import { text } from "../../fakes/anthropic.ts";
 import { ended, MODEL_ID, piFrontend, piHarness, type PiHarness } from "./pi-fixture.ts";
 
 /**
- * A display tool draws something in the web page's conversation: named *_show, as every one has
- * been, or saying it shows or draws there. ask_owner shows a question card too, but it asks: its
- * result is the owner's answer.
+ * Every built-in tool the model is given, classified by hand: a name or a description cannot tell
+ * a display tool. display draws something in the web page's conversation. ask_owner shows a
+ * question card, but it asks: its result is the owner's answer. The owner's MCP servers are not
+ * here: their tools reach the model only through mcp_call, never as tools of their own.
  */
-const DRAWS_IN_PAGE = /在遠端網頁.{0,12}(畫|顯示)/;
-const ASKS = new Set(["ask_owner"]);
-const isDisplay = (t: { name: string; description: string }) =>
-  t.name.endsWith("_show") || (!ASKS.has(t.name) && DRAWS_IN_PAGE.test(t.description));
+const KIND: Record<string, "display" | "not"> = {
+  skill_load: "not",
+  file_read: "not",
+  ui_show: "display",
+  tars: "not",
+  ask_owner: "not",
+  mcp_list: "not",
+  mcp_describe: "not",
+  mcp_call: "not",
+};
+const ONLY_UI_SHOW =
+  "顯示類工具只能有 ui_show。要在網頁顯示新的東西，用 ui_show 以通用 catalog 組合（元件與寫法在 tars-skills/tars-mode/reference/ui-catalog.md），不要新增專用的顯示工具。";
 
 let h: PiHarness | undefined;
 afterEach(async () => {
@@ -30,10 +39,14 @@ test("ui_show is the only display tool the model is given", async () => {
       new AbortController().signal,
     ),
   );
-  const tools = h.fake.messages()[0]?.body.tools as { name: string; description: string }[];
+  const tools = h.fake.messages()[0]?.body.tools as { name: string }[];
   expect(tools.length).toBeGreaterThan(5);
   expect(
-    tools.filter(isDisplay).map((t) => t.name),
-    "顯示類工具只能有 ui_show。要在網頁顯示新的東西，用 ui_show 以通用 catalog 組合（元件與寫法在 tars-skills/tars-mode/reference/ui-catalog.md），不要新增專用的顯示工具。",
+    tools.map((t) => t.name).filter((name) => !Object.hasOwn(KIND, name)),
+    `新的內建工具要先在這個檔案的 KIND 分類：在網頁的對話裡畫東西的是 display，其他是 not。分成 display 的話：${ONLY_UI_SHOW}`,
+  ).toEqual([]);
+  expect(
+    Object.keys(KIND).filter((name) => KIND[name] === "display"),
+    ONLY_UI_SHOW,
   ).toEqual(["ui_show"]);
 });
