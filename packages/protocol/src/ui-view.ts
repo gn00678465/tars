@@ -790,6 +790,33 @@ function pivotRows(
 }
 
 /**
+ * JSON bytes of v, counted only until they pass `cap`: a value holding one large part many times
+ * is measured without writing it out.
+ */
+function jsonBytesPast(v: unknown, cap: number): number {
+  let n = 0;
+  const walk = (x: unknown): void => {
+    if (Array.isArray(x)) {
+      n += 2 + Math.max(0, x.length - 1);
+      for (const y of x) {
+        if (n > cap) return;
+        walk(y ?? null);
+      }
+    } else if (typeof x === "object" && x !== null) {
+      const entries = Object.entries(x).filter(([, y]) => y !== undefined);
+      n += 2 + Math.max(0, entries.length - 1);
+      for (const [k, y] of entries) {
+        if (n > cap) return;
+        n += utf8Bytes(JSON.stringify(k)) + 1;
+        walk(y);
+      }
+    } else n += utf8Bytes(JSON.stringify(x) ?? "");
+  };
+  walk(v);
+  return n;
+}
+
+/**
  * The data model with every @result replaced by the data it names and every @calc by its value.
  * A @path inside a calculation reads the filled-in model, so a calculation may use another's.
  * What it fills in counts against UI_VIEW_BYTES as it goes: naming one large result many times
@@ -804,15 +831,8 @@ export function resolveView(
   const refuse = (where: string, why: string): never => {
     throw new Refused(`${where}：${why}`);
   };
+  const tooBig = `填入的資料超過 ${UI_VIEW_BYTES} 位元組；同一份結果不要重複引用，只引用需要的路徑，或少放幾項`;
   let spent = 0;
-  const spend = (v: unknown, where: string) => {
-    spent += utf8Bytes(JSON.stringify(v) ?? "");
-    if (spent > UI_VIEW_BYTES)
-      refuse(
-        where,
-        `填入的資料超過 ${UI_VIEW_BYTES} 位元組；同一份結果不要重複引用，只引用需要的路徑，或少放幾項`,
-      );
-  };
 
   const ref = (r: ResultRef, where: string): unknown => {
     const source = result(r["@result"]);
@@ -823,10 +843,7 @@ export function resolveView(
         `${where}.path`,
         `${r["@result"]} 的結果裡沒有 ${r.path === "" ? "內容" : r.path}`,
       );
-    if (r.where === undefined) {
-      spend(found, where);
-      return found;
-    }
+    if (r.where === undefined) return found;
     if (!Array.isArray(found)) return refuse(`${where}.where`, `${r.path} 不是陣列`);
     const want = Object.entries(r.where);
     const hit = found.find((item) => want.every(([f, v]) => String(fieldOf(item, f)) === v));
@@ -840,7 +857,6 @@ export function resolveView(
         `${r.path} 裡沒有 ${want.map(([f, v]) => `${f}=${v}`).join("、")}（有 ${seen}${found.length > 20 ? "…" : ""}）`,
       );
     }
-    spend(hit, where);
     return hit;
   };
 
@@ -888,6 +904,66 @@ export function resolveView(
     return calc(op, values, args);
   };
 
+  const compute = (c: z.infer<typeof calcSpec>, where: string): unknown => {
+    const list = listOf(c.of, `${where}/of`);
+    if (c["@calc"] === "each") {
+      if (!Array.isArray(list)) return refuse(where, "each 的 of 要是陣列");
+      // Items times set entries could be built far past the budget before fill counts them.
+      let left = UI_VIEW_BYTES - spent;
+      return list.map((item, i) => {
+        if (!isObject(item)) return refuse(`${where}/of/${i}`, "each 的每一項要是物件");
+        const added: Record<string, unknown> = { ...item };
+        for (const [name, s] of Object.entries(c.set ?? {})) {
+          const at = `${where}/set/${name}（第 ${i} 項）`;
+          added[name] = applyCalc(
+            s.calc,
+            fieldOf(item, s.of),
+            {
+              ...(s.field === undefined ? {} : { field: s.field }),
+              ...(s.back === undefined ? {} : { back: s.back }),
+              ...(s.days === undefined ? {} : { days: s.days }),
+              ...(s.dates === undefined ? {} : { dates: fieldOf(item, s.dates) as unknown[] }),
+              ...(s.maxGapDays === undefined ? {} : { maxGapDays: s.maxGapDays }),
+            },
+            at,
+          );
+          left -= jsonBytesPast(added[name], left);
+          if (left < 0) return refuse(at, tooBig);
+        }
+        return added;
+      });
+    }
+    if (c["@calc"] === "pivot") {
+      if (!Array.isArray(list)) return refuse(where, "pivot 的 of 要是陣列");
+      const columns = c.columns === undefined ? undefined : listOf(c.columns, `${where}/columns`);
+      if (columns !== undefined && !Array.isArray(columns))
+        return refuse(`${where}/columns`, "columns 要是欄位名稱的陣列");
+      return pivotRows(
+        list,
+        { columns, key: c.key ?? "", by: c.by ?? "", value: c.value ?? "", groups: c.groups },
+        (why) => refuse(where, why),
+      );
+    }
+    const dates =
+      c.dates === undefined
+        ? undefined
+        : typeof c.dates === "string"
+          ? undefined
+          : listOf(c.dates, `${where}/dates`);
+    return applyCalc(
+      c["@calc"],
+      list,
+      {
+        ...(c.field === undefined ? {} : { field: c.field }),
+        ...(c.back === undefined ? {} : { back: c.back }),
+        ...(c.days === undefined ? {} : { days: c.days }),
+        ...(dates === undefined ? {} : { dates: dates as unknown[] }),
+        ...(c.maxGapDays === undefined ? {} : { maxGapDays: c.maxGapDays }),
+      },
+      where,
+    );
+  };
+
   /**
    * A node's value. Reached by a pointer (viaPath), its children are filled by theirs, so a value
    * another calculation reads by @path is filled, and counted, once.
@@ -899,75 +975,14 @@ export function resolveView(
     };
     if (Array.isArray(v)) return v.map((x, i) => child(String(i), x));
     if (!isObject(v)) return v;
-    if ("@result" in v) return ref(v as ResultRef, where);
-    if ("@calc" in v) {
-      const c = calcSpec.parse(v);
-      const list = listOf(c.of, `${where}/of`);
-      if (c["@calc"] === "each") {
-        if (!Array.isArray(list)) return refuse(where, "each 的 of 要是陣列");
-        // Each item is copied, so a list read by @path, counted once there, is counted again.
-        spend(list, where);
-        return list.map((item, i) => {
-          if (!isObject(item)) return refuse(`${where}/of/${i}`, "each 的每一項要是物件");
-          const added: Record<string, unknown> = { ...item };
-          for (const [name, s] of Object.entries(c.set ?? {})) {
-            const at = `${where}/set/${name}（第 ${i} 項）`;
-            added[name] = applyCalc(
-              s.calc,
-              fieldOf(item, s.of),
-              {
-                ...(s.field === undefined ? {} : { field: s.field }),
-                ...(s.back === undefined ? {} : { back: s.back }),
-                ...(s.days === undefined ? {} : { days: s.days }),
-                ...(s.dates === undefined ? {} : { dates: fieldOf(item, s.dates) as unknown[] }),
-                ...(s.maxGapDays === undefined ? {} : { maxGapDays: s.maxGapDays }),
-              },
-              at,
-            );
-            spend(added[name], at);
-          }
-          return added;
-        });
-      }
-      if (c["@calc"] === "pivot") {
-        if (!Array.isArray(list)) return refuse(where, "pivot 的 of 要是陣列");
-        const columns = c.columns === undefined ? undefined : listOf(c.columns, `${where}/columns`);
-        if (columns !== undefined && !Array.isArray(columns))
-          return refuse(`${where}/columns`, "columns 要是欄位名稱的陣列");
-        const out = pivotRows(
-          list,
-          {
-            columns,
-            key: c.key ?? "",
-            by: c.by ?? "",
-            value: c.value ?? "",
-            groups: c.groups,
-          },
-          (why) => refuse(where, why),
-        );
-        spend(out, where);
-        return out;
-      }
-      const dates =
-        c.dates === undefined
-          ? undefined
-          : typeof c.dates === "string"
-            ? undefined
-            : listOf(c.dates, `${where}/dates`);
-      return applyCalc(
-        c["@calc"],
-        list,
-        {
-          ...(c.field === undefined ? {} : { field: c.field }),
-          ...(c.back === undefined ? {} : { back: c.back }),
-          ...(c.days === undefined ? {} : { days: c.days }),
-          ...(dates === undefined ? {} : { dates: dates as unknown[] }),
-          ...(c.maxGapDays === undefined ? {} : { maxGapDays: c.maxGapDays }),
-        },
-        where,
-      );
-    }
-    return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, child(k, x)]));
+    if (!("@result" in v) && !("@calc" in v))
+      return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, child(k, x)]));
+    // The one place filled-in values count, once for each place they are put: a calculation that
+    // hands back what it read by @path counts again, as the drawn screen writes it out again.
+    const out = "@result" in v ? ref(v as ResultRef, where) : compute(calcSpec.parse(v), where);
+    spent += jsonBytesPast(out, UI_VIEW_BYTES - spent);
+    if (spent > UI_VIEW_BYTES) refuse(where, tooBig);
+    return out;
   };
 
   try {

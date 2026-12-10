@@ -448,6 +448,50 @@ describe("resolveView: what it fills in counts against UI_VIEW_BYTES as it goes"
     expect(process.memoryUsage().rss - before).toBeLessThan(200 * 1024 * 1024);
   });
 
+  // The review's reproduction, for each node that fills in a value: last, first, min and max hand
+  // back what they read by @path.
+  const long = "x".repeat(UI_VIEW_BYTES * 0.6);
+  const rows = Array.from({ length: 8000 }, (_, i) => ({ d: `k${i}`, n: "a", v: i }));
+  const kinds: [string, unknown, () => unknown][] = [
+    ["@result", { t: long }, () => ({ "@result": "c1", path: "" })],
+    [
+      "each",
+      [{ t: long, l: ["a"] }],
+      () => ({ "@calc": "each", of: { "@path": "/a" }, set: { n: { calc: "count", of: "l" } } }),
+    ],
+    [
+      "pivot",
+      { rows },
+      () => ({ "@calc": "pivot", of: { "@path": "/a/rows" }, key: "d", by: "n", value: "v" }),
+    ],
+    ...(["last", "first", "min", "max"] as const).map((op): [string, unknown, () => unknown] => [
+      op,
+      [long],
+      () => ({ "@calc": op, of: { "@path": "/a" } }),
+    ]),
+  ];
+  test.each(kinds)(
+    "%s: 1,100 nodes over one large result are refused in resolveView",
+    (_, json, node) => {
+      const view = (n: number) => ({
+        components: [{ id: "root", component: "Divider" }],
+        dataModel: {
+          a: { "@result": "c1", path: "" },
+          ...Object.fromEntries(Array.from({ length: n }, (_, i) => [`n${i}`, node()])),
+        },
+      });
+      const one = readViewInput(view(1), seen);
+      if (!one.ok) throw new Error(one.problem);
+      const before = process.memoryUsage().rss;
+      const r = resolveView(view(1100) as Parameters<typeof resolveView>[0], () => ({
+        ok: true,
+        json,
+      }));
+      expect(r.ok ? "" : r.problem).toMatch(/^\/n\d+\S*：填入的資料超過/);
+      expect(process.memoryUsage().rss - before).toBeLessThan(200 * 1024 * 1024);
+    },
+  );
+
   test("each with an empty set is refused when read", () => {
     const read = readViewInput(eaches(1, {}), seen);
     expect(read.ok ? "" : read.problem).toContain("each 的 set 至少要有一項");
