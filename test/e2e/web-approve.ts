@@ -978,7 +978,8 @@ async function inner(): Promise<number> {
       text("畫好了"),
     );
     // Each of the model's runs waits on its action approval in the dock, as any script run does.
-    // The dock keeps one card and shows the next run's in it, so each answer is counted.
+    // The dock keeps one card and shows the next run's in it, so a click can land before the
+    // next card is ready: each answer is counted, and the button pressed until it is sent.
     const runsAsked = () =>
       new Set(
         relay.frames
@@ -992,8 +993,15 @@ async function inner(): Promise<number> {
     const allow = async () => {
       allowed++;
       await until("the run's approval", () => runsAsked().size >= before.asked + allowed, 120_000);
-      await chat.locator(".dock .approval .btns .split .act").click({ timeout: 60_000 });
-      await until("the approval sent", () => decided() >= before.decided + allowed, 60_000);
+      const end = Date.now() + 60_000;
+      while (decided() < before.decided + allowed) {
+        if (Date.now() > end) throw new Error("timed out waiting for the approval sent");
+        await chat
+          .locator(".dock .approval .btns .split .act")
+          .click({ timeout: 5_000 })
+          .catch(() => undefined);
+        await Bun.sleep(500);
+      }
     };
     const chat = await browser.newPage({ viewport: { width: 1280, height: 900 } });
     watch(chat, "screen");
