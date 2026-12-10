@@ -74,6 +74,8 @@ const measured = (input: number): FakeReply => ({
   usage: { input },
 });
 
+type Body = { system?: unknown; tools?: unknown; messages: unknown };
+
 const isSummary = (r: RecordedRequest) =>
   ((r.body.system as { text: string }[] | undefined)?.[0]?.text ?? "").startsWith(SUMMARY_SYSTEM);
 const firstText = (r: RecordedRequest) =>
@@ -271,6 +273,34 @@ describe("automatic compaction: Pi's, before each request", () => {
     expect(pairingProblems(last.body.messages)).toEqual([]);
     // The call and its result are the recent part Pi keeps verbatim.
     expect(JSON.stringify(last.body.messages)).toContain('"tool_use_id":"t1"');
+  });
+
+  test("around Pi's compaction the system and tools stay byte for byte; the messages restart at the summary", async () => {
+    const h = await setup();
+    const convId = await seed(h, 2);
+    h.fake.reply(
+      { ...toolUse("t1", "skill_load", { name: "demo" }), usage: { input: LINE } } as FakeReply,
+      summaryReply(),
+      text("done"),
+      text("after"),
+    );
+    ended(await run(h, "load it", convId));
+    ended(await run(h, "after", convId));
+    const [, , before, summary, after, next] = h.fake.messages().map((r) => r.body);
+    const prefix = (b: unknown) => JSON.stringify([(b as Body).system, (b as Body).tools]);
+    expect(prefix(after)).toBe(prefix(before));
+    expect(prefix(next)).toBe(prefix(before));
+    // The summary request is Pi's own: its own system, no tools, nothing marked for the cache.
+    expect(prefix(summary)).not.toBe(prefix(before));
+    expect((summary as Body).tools).toBeUndefined();
+    expect(JSON.stringify(summary)).not.toContain("cache_control");
+    // From the summary on, the next turn's request extends this one's: the cache can read it.
+    const plain = (b: unknown) =>
+      JSON.parse(
+        JSON.stringify((b as Body).messages, (k, v) => (k === "cache_control" ? undefined : v)),
+      );
+    const kept = plain(after) as unknown[];
+    expect((plain(next) as unknown[]).slice(0, kept.length - 1)).toEqual(kept.slice(0, -1));
   });
 
   test("the provider says the context overflowed: Pi compacts and sends once more", async () => {
