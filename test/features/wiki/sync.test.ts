@@ -99,6 +99,12 @@ async function harness(opts: HarnessOptions = {}): Promise<SyncHarness> {
 }
 
 const json = (v: unknown): FakeReply => text(JSON.stringify(v));
+const OVERFLOW: FakeReply = {
+  kind: "http_error",
+  status: 400,
+  type: "invalid_request_error",
+  message: "prompt is too long: 213462 tokens > 200000 maximum",
+};
 
 const all = <T>(db: Database, sql: string, ...params: (string | number)[]) =>
   db.query(sql).all(...params) as T[];
@@ -842,14 +848,40 @@ describe("budget", () => {
     expect(h.fake.messages()).toHaveLength(0);
   });
 
-  test("an input too large for the model is too_large for that turn, not a stop", async () => {
+  test("a batch past the window by tars's estimate is still sent", async () => {
     const h = await harness({ model: { contextWindow: 3000 } });
     h.turn({ owner: "長".repeat(1300) });
+    h.fake.reply(json({ candidates: [] }));
     expect(await h.sync()).toEqual({ state: "completed" });
-    expect(one(h.wiki(), "SELECT attempts, last_error FROM sources")).toEqual({
-      attempts: 1,
-      last_error: "too_large",
+    expect(sent(h, "extract")).toHaveLength(1);
+    expect(one(h.wiki(), "SELECT state, attempts, last_error FROM sources")).toEqual({
+      state: "extracted",
+      attempts: 0,
+      last_error: null,
     });
+  });
+
+  test("the provider's overflow splits the batch; one turn still overflowing is too_large for it, not a stop", async () => {
+    const h = await harness();
+    const a = h.turn({ owner: "第一個回合" });
+    const b = h.turn({ owner: "第二個回合" });
+    h.fake.reply(OVERFLOW, json({ candidates: [] }), OVERFLOW);
+    expect(await h.sync()).toEqual({ state: "completed" });
+    const ex = sent(h, "extract");
+    expect(ex).toHaveLength(3);
+    expect(messageText(ex[0] as never)).toContain(b.ref);
+    expect(messageText(ex[1] as never)).toContain(a.ref);
+    expect(messageText(ex[2] as never)).toContain(b.ref);
+    const w = h.wiki();
+    expect(all(w, "SELECT state, attempts, last_error FROM sources ORDER BY turn_rowid")).toEqual([
+      { state: "extracted", attempts: 0, last_error: null },
+      { state: "pending", attempts: 1, last_error: "too_large" },
+    ]);
+    expect(all(w, "SELECT kind, state, reason FROM turns ORDER BY rowid")).toEqual([
+      { kind: "extract", state: "failed", reason: "split" },
+      { kind: "extract", state: "completed", reason: null },
+      { kind: "extract", state: "failed", reason: "too_large" },
+    ]);
   });
 });
 

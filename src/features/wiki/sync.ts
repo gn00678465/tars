@@ -12,16 +12,11 @@ import { refuseInSession } from "../agent/cli.ts";
 import { usd } from "../agent/cost-command.ts";
 import { loadConfig, WIKI_NO_OPENROUTER, type TarsConfig } from "../agent/config.ts";
 import { acquireLockAt, openDb } from "../agent/db.ts";
-import {
-  effectiveWindow,
-  estimateInput,
-  insertReserved,
-  reconcileLedger,
-  reserve,
-} from "../agent/ledger.ts";
+import { estimateInput, insertReserved, reconcileLedger, reserve } from "../agent/ledger.ts";
 import type { AdapterFor } from "../agent/provider.ts";
 import {
   consume,
+  contextOverflowed,
   errorText,
   failureOf,
   prepareModel,
@@ -967,8 +962,11 @@ async function runModel(
 
   type JobOutcome =
     | { kind: "ok"; jobId: string; value: Record<string, unknown> }
-    | { kind: "too_large" }
-    | { kind: "failed"; jobId: string; reason: "truncated" | "bad_json" | "bad_request" }
+    | {
+        kind: "failed";
+        jobId: string;
+        reason: "too_large" | "truncated" | "bad_json" | "bad_request";
+      }
     | { kind: "halt"; halt: Halt };
 
   const endJob = (id: string, state: string, reason?: string) =>
@@ -990,9 +988,6 @@ async function runModel(
       newBytes: 0,
       lastTotal: 0,
     });
-    // A batch the window cannot hold with its answer is split, not sent.
-    if (estInput + maxOutput > effectiveWindow(setup.model, setup.limits))
-      return { kind: "too_large" };
     let jobId: string | undefined;
     const halt = (h: Halt, state = "failed"): JobOutcome => {
       if (jobId !== undefined) endJob(jobId, state, h.reason);
@@ -1073,7 +1068,13 @@ async function runModel(
         }
         const reason = failureOf(got.error);
         if (reason === "aborted") return halt({ state: "aborted" }, "aborted");
-        if (reason === "bad_request") return { kind: "failed", jobId: id, reason };
+        // Sent whatever its size: only the provider's overflow makes a batch too large to split.
+        if (reason === "bad_request")
+          return {
+            kind: "failed",
+            jobId: id,
+            reason: contextOverflowed(got.error.detail) ? "too_large" : reason,
+          };
         return halt({ state: "failed", reason });
       }
       const end = got.end as NonNullable<typeof got.end>;
@@ -1117,14 +1118,13 @@ async function runModel(
     );
     const out = await requestJson("extract", EXTRACT_SYSTEM, message);
     if (out.kind === "halt") return out.halt;
-    if (out.kind === "too_large" || (out.kind === "failed" && out.reason === "truncated")) {
-      const reason = out.kind === "too_large" ? "too_large" : "truncated";
+    if (out.kind === "failed" && (out.reason === "too_large" || out.reason === "truncated")) {
       if (batch.length > 1) {
-        if (out.kind === "failed") endJob(out.jobId, "failed", "split");
+        endJob(out.jobId, "failed", "split");
         return halves(batch);
       }
-      if (out.kind === "failed") endJob(out.jobId, "failed", reason);
-      bumpSources(batch, reason);
+      endJob(out.jobId, "failed", out.reason);
+      bumpSources(batch, out.reason);
       return [];
     }
     const parsed = out.kind === "ok" ? parseExtract(out.value) : undefined;
@@ -1330,14 +1330,14 @@ async function runModel(
       const out = await requestJson("consolidate", CONSOLIDATE_SYSTEM, message);
       if (out.kind === "halt") return out.halt;
       let reason: string;
-      if (out.kind === "too_large" || (out.kind === "failed" && out.reason === "truncated")) {
-        reason = out.kind === "too_large" ? "too_large" : "truncated";
+      if (out.kind === "failed" && (out.reason === "too_large" || out.reason === "truncated")) {
+        reason = out.reason;
         if (groups.length > 1) {
-          if (out.kind === "failed") endJob(out.jobId, "failed", "split");
+          endJob(out.jobId, "failed", "split");
           queue.unshift(...halves(groups));
           continue;
         }
-        if (out.kind === "failed") endJob(out.jobId, "failed", reason);
+        endJob(out.jobId, "failed", reason);
       } else {
         const patch = out.kind === "ok" ? parsePatch(out.value) : undefined;
         const result =
