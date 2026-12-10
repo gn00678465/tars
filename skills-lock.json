@@ -1,42 +1,50 @@
 {
-  "version": 1,
   "skills": {
+    "a2ui": {
+      "commit": "90042fa81243302613315edd641c486c3cf0f8fc",
+      "computedHash": "d81fc592231bcc5800c48bbb81ff80a6cea5502673d0fcdacdac21249f231116",
+      "installMode": "copy",
+      "skillPath": "skills/a2ui/SKILL.md",
+      "source": "a2ui-project/a2ui",
+      "sourceType": "github"
+    },
     "cli-for-agents": {
-      "source": "cursor/plugins",
+      "computedHash": "5df9f6410070f67a43a2ee7f7b424ec490bfdb581996c9aaa4cb2acb2c2b51d6",
+      "installMode": "copy",
       "ref": "3dbd22ff12742fb28c9700b9760baa29ed41dc13",
-      "sourceType": "github",
       "skillPath": "cli-for-agent/skills/cli-for-agents/SKILL.md",
-      "computedHash": "d7fd8ae391a78becc5096d18c8dd6dde9567d2087390d450c19712db39f481e0",
-      "installMode": "copy"
+      "source": "cursor/plugins",
+      "sourceType": "github"
     },
     "impeccable": {
-      "source": "pbakaus/impeccable",
-      "sourceType": "github",
+      "computedHash": "",
+      "installMode": "copy",
       "skillPath": ".agents/skills/impeccable/SKILL.md",
-      "computedHash": "f6498f888e66453bed64151372cec9199cf5179cc9f75e4ebf8501d25e6f1290",
-      "installMode": "copy"
+      "source": "pbakaus/impeccable",
+      "sourceType": "github"
     },
     "modern-web-guidance": {
-      "source": "GoogleChrome/modern-web-guidance",
+      "computedHash": "1a97aea5d1c5abbf1b7b022ae7a2833a014627f741ba3cbd8cb6249a3ab359db",
+      "installMode": "copy",
       "ref": "2b4aa13a72dd47cd135b06ce5abfccd92e19b24f",
-      "sourceType": "github",
       "skillPath": "skills/modern-web-guidance/SKILL.md",
-      "computedHash": "e27e3ff8bc39a5a9808168d2f78335343af98436fa85550b68cc7d41a5414c5c",
-      "installMode": "copy"
+      "source": "GoogleChrome/modern-web-guidance",
+      "sourceType": "github"
     },
     "ts-bun-conventions": {
+      "computedHash": "c21bd6eb26fe4652ae0633d1102124c525bfe8d71a5bf988b87e9af38a67c4c2",
+      "installMode": "copy",
       "source": "./.agents/skills/ts-bun-conventions",
-      "sourceType": "local",
-      "computedHash": "b6d1b6136a72a894172d98331a979c0dc1b5bfb8768b9eac545dbf9526d8bc07",
-      "installMode": "copy"
+      "sourceType": "local"
     },
     "typescript-magician": {
-      "source": "mcollina/skills",
+      "computedHash": "61c5ae79e5591227fa87a34e7866d3ba9080414ca0f518054e7803b5914790b9",
+      "installMode": "copy",
       "ref": "c75d70dbfbe991d8cec42aeda0b64ff14fbb9ac7",
-      "sourceType": "github",
       "skillPath": "skills/typescript-magician/SKILL.md",
-      "computedHash": "99e61d29c107b3c52adbb70c6ee8cfbfb7830ea0649dba4ec89557fdf5c46b54",
-      "installMode": "copy"
+      "source": "mcollina/skills",
+      "sourceType": "github"
     }
-  }
+  },
+  "version": 2
 }
