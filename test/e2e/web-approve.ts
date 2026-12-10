@@ -977,20 +977,29 @@ async function inner(): Promise<number> {
       toolUse("scr-1", "ui_show", screen),
       text("畫好了"),
     );
+    // Each of the model's runs waits on its action approval in the dock, as any script run does.
+    // The dock keeps one card and shows the next run's in it, so each answer is counted.
+    const runsAsked = () =>
+      new Set(
+        relay.frames
+          .filter((f) => f.t === "msg" && (f.m as Msg).kind === "approval.request")
+          .map((f) => (f.m as Msg).p.approval as { approvalId: string })
+          .map((a) => a.approvalId),
+      );
+    const decided = () => relay.fromBrowsers.filter((m) => m.kind === "approval.decide").length;
+    const before = { asked: runsAsked().size, decided: decided() };
+    let allowed = 0;
+    const allow = async () => {
+      allowed++;
+      await until("the run's approval", () => runsAsked().size >= before.asked + allowed, 120_000);
+      await chat.locator(".dock .approval .btns .split .act").click({ timeout: 60_000 });
+      await until("the approval sent", () => decided() >= before.decided + allowed, 60_000);
+    };
     const chat = await browser.newPage({ viewport: { width: 1280, height: 900 } });
     watch(chat, "screen");
     await chat.goto(relay.url);
     await chat.locator("#composer-input").fill("幫我做一份股票儀表板");
     await chat.locator('.composer button.send[type="submit"]').click();
-    // Each of the model's runs waits on its action approval in the dock, as any script run does;
-    // the next run's card comes once this one is gone.
-    const allow = async () => {
-      const act = chat.locator(".dock .approval .btns .split .act");
-      await act.waitFor({ timeout: 120_000 });
-      const button = await act.elementHandle();
-      await button?.click();
-      await button?.waitForElementState("hidden", { timeout: 60_000 });
-    };
     await allow();
     await allow();
     const cards = chat.locator(".dash-card");
