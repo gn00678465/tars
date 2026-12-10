@@ -61,8 +61,12 @@ const until = (f: () => void) => vi.waitFor(f, { timeout: 10_000 });
 
 test("the stock screen: filters, sort, palette and a card's detail all stay in the page", async () => {
   const data = stockResult({ stocks: 24, points: 60, news: 2 });
-  const screen = stockScreen({ price: "p", quotes: "q" }, data.picks);
-  const root = await show("ui_show", screen, filled(screen, { ...data.price, ...data.quotes }));
+  const screen = stockScreen({ price: "p", quotes: "q", ledger: "l" }, data.picks);
+  const root = await show(
+    "ui_show",
+    screen,
+    filled(screen, { ...data.price, ...data.quotes, ...data.ledger }),
+  );
   await until(() => expect(root.querySelectorAll(".dash-card").length).toBe(24));
   expect(root.querySelector(".dash-by")?.textContent).toBe("儀表板（由 TARS 產生）");
   expect(root.querySelector(".dash-asof")?.textContent).toBe("資料截至 2026-12-08");
@@ -115,8 +119,8 @@ test("the stock screen: filters, sort, palette and a card's detail all stay in t
   await press(heads[0] as Element);
   await press(heads[2] as Element);
   await until(() => expect(facts().length).toBe(4));
-  expect(facts()[1]).toBe("帳本 Assets:Broker:TW");
-  expect(facts()[3]).toBe("帳本持有");
+  expect(facts()[1]).toBe("10 股，平均成本 NT$ 100（帳本 Assets:Broker:TW）");
+  expect(facts()[3]).toBe("30 股，平均成本 NT$ 114.5（帳本 Assets:Broker:TW）");
   const link = root.querySelector<HTMLAnchorElement>(".dash-news a");
   expect(link?.rel).toBe("noopener noreferrer");
   expect(link?.target).toBe("_blank");

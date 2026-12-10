@@ -646,7 +646,8 @@ function modelDataProblem(v: unknown, where: string, inCalc: boolean): string | 
         ? undefined
         : modelDataProblem(c.data.columns, `${where}.columns`, true));
     if (p !== undefined) return p;
-    if (c.data["@calc"] === "each" && c.data.set === undefined) return `${where}：each 要有 set`;
+    if (c.data["@calc"] === "each" && Object.keys(c.data.set ?? {}).length === 0)
+      return `${where}：each 的 set 至少要有一項`;
     if (
       c.data["@calc"] === "pivot" &&
       (c.data.key === undefined || c.data.by === undefined || c.data.value === undefined)
@@ -904,6 +905,8 @@ export function resolveView(
       const list = listOf(c.of, `${where}/of`);
       if (c["@calc"] === "each") {
         if (!Array.isArray(list)) return refuse(where, "each 的 of 要是陣列");
+        // Each item is copied, so a list read by @path, counted once there, is counted again.
+        spend(list, where);
         return list.map((item, i) => {
           if (!isObject(item)) return refuse(`${where}/of/${i}`, "each 的每一項要是物件");
           const added: Record<string, unknown> = { ...item };

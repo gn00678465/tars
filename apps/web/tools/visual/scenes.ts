@@ -24,6 +24,7 @@ import stocks from "../../src/components/stock-dashboard.sample.json" with { typ
 import {
   institutionalDays,
   institutionalRows,
+  ledgerResult,
   type StockPick,
   stockScreen,
 } from "../../src/components/view/screens.sample.ts";
@@ -878,7 +879,7 @@ const EVENT_WORDS = { earnings: "財報", dividend: "除息", other: "事件" } 
 /**
  * stock-dashboard.sample.json's stocks as the data tools give them: finmind-market `query
  * --dataset price` (ids, names, markets, closes) and a quote script (52-week range, calendar,
- * news); which are held, and in which account, is the ledger's text.
+ * news); the holdings are fava-ledger's holdings query.
  */
 export const PRICES = {
   dataset: "price",
@@ -905,24 +906,32 @@ export const QUOTES = {
     news: st.news,
   })),
 };
-const PICKS: StockPick[] = stocks.stocks.map((st) => {
-  const note = st.holding !== undefined && "note" in st.holding ? st.holding.note : undefined;
-  return {
-    id: st.symbol,
-    kind: st.kind as "stock" | "etf",
-    held: st.relation === "held",
-    ...(note === undefined ? {} : { account: note.replace(/^帳本 /, "") }),
-  };
-});
+const commodityOf = (symbol: string) => (/^\d/.test(symbol) ? `TW${symbol}` : symbol);
+const LEDGER = ledgerResult(
+  stocks.stocks.flatMap((st) => {
+    const h = st.holding;
+    if (h === undefined) return [];
+    const note = "note" in h ? h.note : `帳本 Assets:Broker:${st.market}`;
+    return [[note.replace(/^帳本 /, ""), commodityOf(st.symbol), h.shares, h.avgCost] as const];
+  }),
+);
+const PICKS: StockPick[] = stocks.stocks.map((st) => ({
+  id: st.symbol,
+  kind: st.kind as "stock" | "etf",
+  ...(st.holding === undefined ? {} : { commodity: commodityOf(st.symbol) }),
+}));
 
-const SCREEN = stockScreen({ price: "call-price", quotes: "call-quotes" }, PICKS);
+const SCREEN = stockScreen(
+  { price: "call-price", quotes: "call-quotes", ledger: "call-ledger" },
+  PICKS,
+);
 /** The screen the local end sends through tool.input, filled from PRICES and QUOTES. */
 const FILLED = (() => {
   const read = readViewInput(SCREEN, { kind: "accepted" });
   if (!read.ok) throw new Error(read.problem);
   const done = resolveView(read.view, (id) => ({
     ok: true,
-    json: id === "call-price" ? PRICES : QUOTES,
+    json: id === "call-price" ? PRICES : id === "call-ledger" ? LEDGER : QUOTES,
   }));
   if (!done.ok) throw new Error(done.problem);
   return JSON.stringify(done.view);
@@ -931,7 +940,11 @@ const FILLED = (() => {
 const STOCK_DASHBOARD: Talk = {
   turns: [done("k-1", DASH0, 41)],
   items: [
-    user(901, "k-1", DASH0, "幫我做一份持股與關注股票的儀表板"),
+    user(898, "k-1", DASH0, "幫我做一份持股與關注股票的儀表板"),
+    call(899, "k-1", DASH0 + 10 * SEC, "call-ledger", "tars", {
+      argv: ["script", "run", "fava-ledger", "--", "query", "--bql", "SELECT account, currency, …"],
+    }),
+    result(900, "k-1", DASH0 + 12 * SEC, "call-ledger", "done", "（已截斷）"),
     call(902, "k-1", DASH0 + 20 * SEC, "call-price", "tars", {
       argv: ["script", "run", "finmind-market", "--", "query", "--dataset", "price"],
     }),

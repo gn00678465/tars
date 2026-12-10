@@ -1903,11 +1903,11 @@ describe("ui_show screens: the page draws the screen with its data filled in", (
     await s.ready(CONN_A);
     const size = { stocks: 24, points: 260, news: 3 };
     const data = stockResult(size);
-    const screen = stockScreen({ price: "tu-p", quotes: "tu-p" }, data.picks);
+    const screen = stockScreen({ price: "tu-p", quotes: "tu-p", ledger: "tu-p" }, data.picks);
     addScript(s.h, "holdings", "read-only");
     s.h.runTars = async () => ({
       exit: 0,
-      stdout: JSON.stringify({ ...data.price, ...data.quotes }),
+      stdout: JSON.stringify({ ...data.price, ...data.quotes, ...data.ledger }),
       stderr: "",
       truncated: false,
       ms: 1,

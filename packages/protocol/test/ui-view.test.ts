@@ -420,4 +420,40 @@ describe("resolveView: what it fills in counts against UI_VIEW_BYTES as it goes"
     const r = resolveView(pivot.view, () => ({ ok: true, json: { rows } }));
     expect(r.ok ? "" : r.problem).toStartWith("/b：填入的資料超過");
   });
+
+  // each copies every item of a list read by @path: 1,100 of them came to some 2 GB.
+  const eaches = (n: number, set: object) => ({
+    components: [{ id: "root", component: "Divider" }],
+    dataModel: {
+      a: { "@result": "c1", path: "" },
+      ...Object.fromEntries(
+        Array.from({ length: n }, (_, i) => [
+          `e${i}`,
+          { "@calc": "each", of: { "@path": "/a" }, set },
+        ]),
+      ),
+    },
+  });
+  const list = [{ t: "x".repeat(UI_VIEW_BYTES * 0.6), l: ["a"] }];
+
+  test("each counts the list it copies: 1,100 of one big list are refused at the first", () => {
+    const before = process.memoryUsage().rss;
+    for (const set of [{}, { n: { calc: "count", of: "l" } }]) {
+      const r = resolveView(eaches(1100, set) as Parameters<typeof resolveView>[0], () => ({
+        ok: true,
+        json: list,
+      }));
+      expect(r.ok ? "" : r.problem).toStartWith("/e0：填入的資料超過");
+    }
+    expect(process.memoryUsage().rss - before).toBeLessThan(200 * 1024 * 1024);
+  });
+
+  test("each with an empty set is refused when read", () => {
+    const read = readViewInput(eaches(1, {}), seen);
+    expect(read.ok ? "" : read.problem).toContain("each 的 set 至少要有一項");
+    const one = readViewInput(eaches(1, { n: { calc: "count", of: "l" } }), seen);
+    if (!one.ok) throw new Error(one.problem);
+    const small = [{ t: "x".repeat(UI_VIEW_BYTES * 0.4), l: ["a"] }];
+    expect(resolveView(one.view, () => ({ ok: true, json: small })).ok).toBe(true);
+  });
 });

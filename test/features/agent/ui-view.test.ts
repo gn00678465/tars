@@ -18,9 +18,10 @@ import { addScript, ended, piHarness, toolResults, type PiHarness } from "./pi-f
 const DEFAULT_MAX_OUTPUT_TOKENS = 16_000;
 const BIG = { stocks: 50, points: 260, news: 2 };
 const DATA = stockResult(BIG);
-/** One run that prints both results the screen names, so one call id serves both. */
-const priceText = JSON.stringify({ ...DATA.price, ...DATA.quotes });
-const stockScreenOf = (id: string) => stockScreen({ price: id, quotes: id }, DATA.picks);
+/** One run that prints all three results the screen names, so one call id serves them all. */
+const priceText = JSON.stringify({ ...DATA.price, ...DATA.quotes, ...DATA.ledger });
+const stockScreenOf = (id: string) =>
+  stockScreen({ price: id, quotes: id, ledger: id }, DATA.picks);
 const ran = (stdout: string): SandboxResult =>
   ({ exit: 0, stdout, stderr: "", truncated: false }) as SandboxResult;
 
@@ -70,14 +71,14 @@ describe("ui_show: data read from a tool result", () => {
     expect(readDrawnView(out.drawn).ok).toBe(true);
   });
 
-  // Each stock's row joins the results by its id and carries the ledger's words: about 180
-  // tokens a stock, against some 2,900 for its closes copied.
+  // Each stock's row joins the results by its id, a held one the ledger's row by its commodity
+  // too: about 200 tokens a stock, against some 2,900 for its closes copied.
   test("the call stays under max_output_tokens; copying the closes would not", () => {
     const refs = stockScreenOf("toolu_01ABCDEFGHIJKLMNOPQRSTUV");
     const block = (input: unknown) => [{ type: "tool_use" as const, id: "x", name: "d", input }];
     const tokens = outputTokens(block(refs));
     expect(tokens).toBe(estimateTokens(utf8Bytes(JSON.stringify(refs))));
-    expect(tokens).toBeLessThan(DEFAULT_MAX_OUTPUT_TOKENS * 0.6);
+    expect(tokens).toBeLessThan(DEFAULT_MAX_OUTPUT_TOKENS * 0.65);
     expect(outputTokens(block(copied(BIG)))).toBeGreaterThan(DEFAULT_MAX_OUTPUT_TOKENS * 8);
     console.log(
       `ui_show stock screen 50x260x2: ${tokens} tokens with @result, ${outputTokens(block(copied(BIG)))} with the data copied`,
@@ -87,9 +88,12 @@ describe("ui_show: data read from a tool result", () => {
   test("an MCP result is read too", () => {
     const items = [call("mcp_call", "m1"), result("m1", "（截斷）")];
     const one = stockResult({ ...BIG, stocks: 1 });
-    const viaMcp = viewSources(items, () => JSON.stringify({ ...one.price, ...one.quotes }));
+    const viaMcp = viewSources(items, () =>
+      JSON.stringify({ ...one.price, ...one.quotes, ...one.ledger }),
+    );
     expect(
-      uiView(stockScreen({ price: "m1", quotes: "m1" }, one.picks), "remote", viaMcp).status,
+      uiView(stockScreen({ price: "m1", quotes: "m1", ledger: "m1" }, one.picks), "remote", viaMcp)
+        .status,
     ).toBe("done");
   });
 

@@ -14,23 +14,43 @@ export function tradingDays(n: number): string[] {
 const NAMES = ["台積電", "聯發科", "鴻海", "台達電", "元大台灣50", "國泰永續高股息"];
 const US = ["Apple", "Microsoft", "NVIDIA", "Vanguard S&P 500"];
 
-/** What the model learned outside any data tool: the ledger's text says which stocks it holds. */
 export interface StockPick {
   readonly id: string;
   readonly kind: "stock" | "etf";
-  readonly held: boolean;
-  /** The ledger account, as the ledger writes it. */
-  readonly account?: string;
+  /** The ledger's commodity when the ledger holds it, its row in the holdings query. */
+  readonly commodity?: string;
+}
+
+/** The holdings query's columns, as stock-dashboard.md asks for them. */
+export const HOLDING_COLUMNS = ["account", "currency", "units", "average_cost"] as const;
+
+/**
+ * What `tars script run fava-ledger -- query --bql <holdings>` prints: fava's /api/query table
+ * in `body`, one row per account and commodity, as `[account, commodity, units, average_cost]`.
+ */
+export function ledgerResult(rows: readonly (readonly [string, string, number, number])[]) {
+  return {
+    status: 200,
+    body: {
+      data: {
+        rows,
+        t: "table",
+        types: HOLDING_COLUMNS.map((name, i) => ({ dtype: i < 2 ? "str" : "Decimal", name })),
+      },
+      mtime: "1765180800",
+    },
+  };
 }
 
 /**
  * Two data tools' results for `o.stocks` stocks: finmind-market `query --dataset price` (ids,
  * names, markets, dates and closes, dividend events) and a quote script's (52-week range, dated
- * calendar, news); and what the ledger says of each.
+ * calendar, news); and fava-ledger's holdings query for the held ones.
  */
 export function stockResult(o: { stocks: number; points: number; news: number }) {
   const dates = tradingDays(o.points);
   const picks: StockPick[] = [];
+  const held: [string, string, number, number][] = [];
   const stocks = [];
   const quotes = [];
   for (let i = 0; i < o.stocks; i++) {
@@ -39,12 +59,14 @@ export function stockResult(o: { stocks: number; points: number; news: number })
     const closes = dates.map(
       (_, j) => Math.round((100 + i * 7 + 20 * Math.sin(j / 9 + i)) * 100) / 100,
     );
+    const commodity = us ? id : `TW${id}`;
     picks.push({
       id,
       kind: i % 5 === 4 ? "etf" : "stock",
-      held: i % 2 === 0,
-      ...(i % 4 === 0 ? { account: `Assets:Broker:${us ? "US" : "TW"}` } : {}),
+      ...(i % 2 === 0 ? { commodity } : {}),
     });
+    if (i % 2 === 0)
+      held.push([`Assets:Broker:${us ? "US" : "TW"}`, commodity, (i + 1) * 10, 100 + i * 7.25]);
     stocks.push({
       id,
       name: us ? (US[i % US.length] as string) : (NAMES[i % NAMES.length] as string),
@@ -80,6 +102,7 @@ export function stockResult(o: { stocks: number; points: number; news: number })
       missing: [],
     },
     quotes: { quotes },
+    ledger: ledgerResult(held),
     picks,
   };
 }
@@ -90,11 +113,11 @@ const WORDS = { tw: "台股", us: "美股", stock: "個股", etf: "ETF" } as con
 
 /**
  * The stock dashboard as a model writes it: a row per stock joining the price run `from.price`
- * and the quote run `from.quotes` by id, the ledger's word on it as text, every number named
+ * and the quote run `from.quotes` by id and the ledger's holdings query by commodity, every number named
  * from a result or derived by @calc, and the layout from the catalog.
  */
 export function stockScreen(
-  from: { readonly price: string; readonly quotes: string },
+  from: { readonly price: string; readonly quotes: string; readonly ledger: string },
   picks: readonly StockPick[],
 ) {
   return {
@@ -298,7 +321,13 @@ export function stockScreen(
           },
           {
             label: "持股紀錄",
-            parts: [{ value: at("holding") }],
+            parts: [
+              { value: at("h/2"), format: "number", suffix: " 股，平均成本 " },
+              { value: at("h/3"), format: "number", prefix: at("prefix") },
+              { text: "（帳本 " },
+              { value: at("h/0") },
+              { text: "）" },
+            ],
             empty: "帳本沒有持股（關注）",
           },
         ],
@@ -318,9 +347,15 @@ export function stockScreen(
         p: { "@result": from.price, path: "/stocks", where: { id: x.id } },
         q: { "@result": from.quotes, path: "/quotes", where: { id: x.id } },
         kind: x.kind,
-        tags: [WORDS[/^\d/.test(x.id) ? "tw" : "us"], WORDS[x.kind], x.held ? "持有" : "關注"],
+        tags: [
+          WORDS[/^\d/.test(x.id) ? "tw" : "us"],
+          WORDS[x.kind],
+          x.commodity === undefined ? "關注" : "持有",
+        ],
         prefix: /^\d/.test(x.id) ? "NT$" : "US$",
-        ...(x.held ? { holding: x.account === undefined ? "帳本持有" : `帳本 ${x.account}` } : {}),
+        ...(x.commodity === undefined
+          ? {}
+          : { h: { "@result": from.ledger, path: "/body/data/rows", where: { "1": x.commodity } } }),
       })),
       stocks: {
         "@calc": "each",

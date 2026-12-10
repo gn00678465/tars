@@ -103,7 +103,7 @@ const MARKET = `# /// script
 # name = "market"
 # summary = "e2e: market data in finmind-market's formats"
 # effects = "read-only"
-# args = "query --dataset price | query --dataset institutional | quotes; e2e is the trial"
+# args = "query --dataset price | query --dataset institutional | quotes | holdings; e2e is the trial"
 # outputs = "one line of JSON, in finmind-market's formats for query"
 # exit = { 0 = "ok", 2 = "usage" }
 # ///
@@ -113,13 +113,14 @@ DATA = json.loads(${JSON.stringify(
     price: MARKET_DATA.price,
     institutional: institutionalResult(),
     quotes: MARKET_DATA.quotes,
+    holdings: MARKET_DATA.ledger,
   }),
 )})
 args = sys.argv[1:]
 if args[:2] == ["query", "--dataset"] and len(args) == 3 and args[2] in ("price", "institutional"):
     print(json.dumps(DATA[args[2]], ensure_ascii=False))
-elif args == ["quotes"]:
-    print(json.dumps(DATA["quotes"], ensure_ascii=False))
+elif args in (["quotes"], ["holdings"]):
+    print(json.dumps(DATA[args[0]], ensure_ascii=False))
 elif args == ["e2e"]:
     print("trial: price, institutional and quotes ready")
 else:
@@ -968,12 +969,16 @@ async function inner(): Promise<number> {
     const holdingsApproved = await approveFromPage("market", HELD);
     const terminalRun = await run("market-run", "tars script run market -- query --dataset price");
     const printed = JSON.parse(terminalRun.stdout.trim()) as typeof MARKET_DATA.price;
-    const screen = stockScreen({ price: "scr-p", quotes: "scr-q" }, MARKET_DATA.picks);
+    const screen = stockScreen(
+      { price: "scr-p", quotes: "scr-q", ledger: "scr-l" },
+      MARKET_DATA.picks,
+    );
     fake.keepMaxTokens = true;
     const asksBeforeScreen = fake.messages().length;
     fake.reply(
       tarsCall("scr-p", ["script", "run", "market", "--", "query", "--dataset", "price"]),
       tarsCall("scr-q", ["script", "run", "market", "--", "quotes"]),
+      tarsCall("scr-l", ["script", "run", "market", "--", "holdings"]),
       toolUse("scr-1", "ui_show", screen),
       text("畫好了"),
     );
@@ -1018,6 +1023,7 @@ async function inner(): Promise<number> {
     await chat.locator('.composer button.send[type="submit"]').click();
     await allow();
     await allow();
+    await allow();
     const cards = chat.locator(".dash-card");
     await cards.nth(STOCKS.stocks - 1).waitFor({ timeout: 120_000 });
     await chat.locator(".dash-spark .dash-vega svg").first().waitFor({ timeout: 60_000 });
@@ -1050,6 +1056,8 @@ async function inner(): Promise<number> {
       .locator(".dash-detail .dash-detail-chart .dash-vega svg")
       .waitFor({ timeout: 60_000 });
     const detailTable = await chat.locator(".dash-detail table.sr-only tbody tr").count();
+    const holdingFact =
+      (await chat.locator(".dash-detail .dash-facts dd").nth(1).textContent()) ?? "";
     await full("s1-3-stock-expanded-intl.png");
     await chat.setViewportSize({ width: 390, height: 844 });
     await chat.screenshot({ path: join(shots, "s1-4-stock-mobile.png") });
@@ -1093,6 +1101,7 @@ async function inner(): Promise<number> {
         firstAfterSort !== "" &&
         intl === 1 &&
         detailTable === STOCKS.points &&
+        holdingFact === "10 股，平均成本 NT$ 100（帳本 Assets:Broker:TW）" &&
         linkRel === "noopener noreferrer" &&
         linkHost.includes("news.example.com") &&
         linksAfter >= STOCKS.stocks &&
@@ -1104,7 +1113,7 @@ async function inner(): Promise<number> {
         toPages
           .filter((m) => m.kind === "text.part")
           .every((m) => utf8(JSON.stringify(m)) <= MESSAGE_BYTES),
-      `script stdout ${utf8(terminalRun.stdout)} bytes; ui_show input ${utf8(JSON.stringify(screen))} bytes ≈ ${callTokens} tokens, max_tokens ${JSON.stringify(requests.map((r) => r.body.max_tokens))}; cards ${drawn}, US ${us}/${wantUs}, first after sort ${firstAfterSort}, intl ${intl}, detail rows ${detailTable}, rel ${linkRel}, source "${linkHost}", mobile overflow ${overflow}; after reload ${redrawn} cards ${linksAfter} links; tool.input asked ${asksBefore} then ${inputAsks()}; drawn ${sentStocks.length} stocks`,
+      `script stdout ${utf8(terminalRun.stdout)} bytes; ui_show input ${utf8(JSON.stringify(screen))} bytes ≈ ${callTokens} tokens, max_tokens ${JSON.stringify(requests.map((r) => r.body.max_tokens))}; cards ${drawn}, US ${us}/${wantUs}, first after sort ${firstAfterSort}, intl ${intl}, detail rows ${detailTable}, holding "${holdingFact}", rel ${linkRel}, source "${linkHost}", mobile overflow ${overflow}; after reload ${redrawn} cards ${linksAfter} links; tool.input asked ${asksBefore} then ${inputAsks()}; drawn ${sentStocks.length} stocks`,
     );
 
     const flows = institutionalResult();

@@ -24,7 +24,7 @@
 
 - 工具呼叫 id 是這個對話裡一次 `tars script run`、`file_read` 或 `mcp_call` 的 id。tars 讀那次的完整結果，給你時被截斷也一樣。結果要是一份完整的 JSON；`tars script run` 讀 stdout。
 - `path` 是 JSON pointer，例如 `/stocks`、`/stocks/0/closes`；整份結果寫 `""`。
-- 加 `"where": {"欄位": "值"}` 從陣列裡挑出欄位相等的第一項，例如 `{"@result": "p1", "path": "/stocks", "where": {"id": "2330"}}`。`where` 的值是比對用的字串，可以是代號。
+- 加 `"where": {"欄位": "值"}` 從陣列裡挑出欄位相等的第一項，例如 `{"@result": "p1", "path": "/stocks", "where": {"id": "2330"}}`。`where` 的值是比對用的字串，可以是代號。陣列裡的每一項也是陣列時（例如 fava 查詢結果的列），欄位寫位置，從 0 數起：`"where": {"1": "TW2330"}` 挑第 2 欄是 `TW2330` 的那一列，元件用 `h/2` 讀那一列的第 3 欄。
 
 **計算**：`{"@calc": "<運算>", "of": <清單>, ...}`。`of` 是引用、`{"@path": "/絕對路徑"}`（讀已填好的 dataModel），或清單。
 
@@ -40,7 +40,7 @@
 - 加 `"field": "欄位"` 先取每一項的欄位再算。
 - `change`、`changePercent` 加 `"days": 30, "dates": <日期清單>` 時，比的是日期最接近 30 天前（28 到 35 天）的那一筆，取不到時是空值，網頁顯示資料不足。
 - `change`、`changePercent` 加 `"maxGapDays": 14` 與 `dates` 時，基準那一筆的日期比最後一筆早超過 14 天就是空值。用 `back: 1` 算單日漲跌時一定要加，否則停牌或缺資料會把跨月的變動算成一天。
-- **`each`**：`{"@calc": "each", "of": <物件清單>, "set": {"新欄位": {"calc": "<運算>", "of": "欄位", ...}}}`，替清單的每一項加上算好的欄位，其他欄位照留。`set` 裡的 `of`、`dates`、`field` 都是那一項底下的欄位。
+- **`each`**：`{"@calc": "each", "of": <物件清單>, "set": {"新欄位": {"calc": "<運算>", "of": "欄位", ...}}}`，替清單的每一項加上算好的欄位，其他欄位照留。`set` 至少一項。`set` 裡的 `of`、`dates`、`field` 都是那一項底下的欄位。`each` 會複製整份清單，複製的部分也算進填值上限。
 
 - **`pivot`**：把一張表的列整理成「每個 key 一項」。`{"@calc": "pivot", "of": <列>, "columns": <欄名清單>, "key": "欄位", "by": "欄位", "value": "欄位", "groups"?: {"新欄位": ["by 的值", ...]}}`。列是陣列時用 `columns` 指出每個位置的欄名，通常引用同一份結果的 `columns`；列是物件時不給 `columns`。每一項有 `key` 欄位，加上 `by` 的每個值一欄（給了 `groups` 時改成每組一欄，組內各值相加），欄裡是 `value` 的合計。項目照 key 第一次出現的順序。
 
@@ -50,6 +50,7 @@
 "rows": [
   { "p": { "@result": "p1", "path": "/stocks", "where": { "id": "2330" } },
     "q": { "@result": "q1", "path": "/quotes", "where": { "id": "2330" } },
+    "h": { "@result": "l1", "path": "/body/data/rows", "where": { "1": "TW2330" } },
     "tags": ["台股", "個股", "持有"], "kind": "stock" }
 ],
 "stocks": { "@calc": "each", "of": { "@path": "/rows" }, "set": {
