@@ -199,7 +199,7 @@ export const serverMessage = z.discriminatedUnion("kind", [
   envelope("script.state.result", scriptStateResult),
   /** One part of a text an answer said comes in parts, with that answer's re (part.ts). */
   envelope("text.part", textPart),
-  /** The whole input of a chart_show or dashboard_show call, whose tool_call item is cut. */
+  /** What a drawn call draws (client.ts tool.input). */
   envelope("tool.input.result", toolInputResult),
   envelope(
     "relay.status",

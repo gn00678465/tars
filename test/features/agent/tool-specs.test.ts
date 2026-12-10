@@ -75,12 +75,10 @@ describe("T41 the tools", () => {
       "ui_show",
       "tars",
       "ask_owner",
-      "chart_show",
-      "dashboard_show",
     ]);
     expect(TOOL_SPECS[1]?.description).toEndWith("例如 tars-mode/playbooks/<名稱>.md。");
     expect(TOOL_SPECS[2]?.description).toEndWith(
-      "只在遠端網頁能用，這次能不能用看最後一個 <tars-status>。",
+      "只在遠端網頁能畫，這次能不能用看最後一個 <tars-status>；終端呼叫畫面會回同樣資料的文字摘要，表單則會失敗。",
     );
   });
 
@@ -143,8 +141,6 @@ describe("T41 the tools", () => {
       "tars",
       "ui_show",
       "ask_owner",
-      "chart_show",
-      "dashboard_show",
     ]);
     for (const t of ext.tools ?? [])
       expect(t.outputLimits?.maxBytes ?? 0).toBeGreaterThan(TOOL_RESULT_BYTES_MAX);

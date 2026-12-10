@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import type { UiContext, WireItem } from "@tars/protocol";
 import { act, useEffect, useState } from "react";
-import { afterEach, beforeAll, expect, test } from "vite-plus/test";
+import { afterEach, beforeAll, expect, test, vi } from "vite-plus/test";
 import { render } from "../render.ts";
 import { initial, type State } from "../state.ts";
 import { choose, inScroller, press, typeInto } from "../testing.ts";
@@ -268,7 +268,6 @@ test("on its way: locked; refused: the reason under it, open again", async () =>
 
 test("what cannot be drawn is a line and the plain tool step, with no frame", async () => {
   for (const [over, line] of [
-    [{ truncated: true }, "表單內容不完整，無法顯示。"],
     [{ input: "{not json" }, "表單內容不完整，無法顯示。"],
     [
       { input: JSON.stringify({ components: [{ id: "root", component: "Columnx" }] }) },
@@ -334,6 +333,16 @@ test("what cannot be drawn is a line and the plain tool step, with no frame", as
     expect(root.querySelector(".ui-form")).toBeNull();
     document.body.innerHTML = "";
   }
+});
+
+test("a cut ui_show is a screen, read whole from the local end before it is drawn", async () => {
+  const root = await draw(thread({ truncated: true }), hooks().h);
+  await vi.waitFor(() =>
+    expect(root.querySelector(".ui-form-fallback")?.textContent).toBe(
+      "畫面資料較大，正在向本機端讀取完整內容…",
+    ),
+  );
+  expect(root.querySelector(".ui-form")).toBeNull();
 });
 
 test("a ui_show the local end failed is only a tool step", async () => {

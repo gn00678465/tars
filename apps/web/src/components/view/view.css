@@ -353,3 +353,72 @@
 .dash-events li.past {
   color: var(--muted-foreground);
 }
+
+.ui-view {
+  display: grid;
+  gap: 10px;
+  padding: 12px;
+  border-radius: var(--radius-card);
+  border: 1px solid var(--glass-edge);
+  background: var(--panel-solid);
+  min-width: 0;
+  font-variant-numeric: tabular-nums;
+}
+.ui-view-head {
+  font-size: 12.5px;
+  color: var(--muted-foreground);
+}
+.ui-stack {
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+}
+.ui-list {
+  display: grid;
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.ui-table-wrap {
+  overflow-x: auto;
+  min-width: 0;
+}
+.ui-table {
+  border-collapse: collapse;
+  font-size: 13px;
+  min-width: 100%;
+}
+.ui-table caption {
+  text-align: start;
+  font-weight: 600;
+  padding-bottom: 6px;
+}
+.ui-table th,
+.ui-table td {
+  padding: 4px 8px;
+  border-bottom: 1px solid var(--line);
+  text-align: start;
+  white-space: nowrap;
+}
+.ui-table th {
+  color: var(--muted-foreground);
+  font-weight: 600;
+}
+.ui-table td.num {
+  text-align: end;
+}
+.ui-metric {
+  display: grid;
+  gap: 2px;
+}
+.ui-metric-label {
+  font-size: 12.5px;
+  color: var(--muted-foreground);
+}
+.ui-legacy-news {
+  margin: 0;
+  padding-inline-start: 18px;
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}

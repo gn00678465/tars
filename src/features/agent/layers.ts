@@ -72,11 +72,11 @@ export type StatusMode = "Manual" | "Auto" | "Full access（只對這個對話�
 export function tarsStatus(s: { via: "tty" | "remote"; mode: StatusMode }): string {
   const lines =
     s.via === "remote"
-      ? ["入口：遠端網頁", "可用：ui_show、ask_owner、chart_show、dashboard_show"]
+      ? ["入口：遠端網頁", "可用：ui_show、ask_owner"]
       : [
           "入口：終端",
-          "不可用：ui_show、ask_owner、chart_show（只在遠端網頁能用）",
-          "dashboard_show：回文字表格，不畫圖",
+          "不可用：ask_owner、ui_show 的表單（只在遠端網頁能用）",
+          "ui_show 的畫面：回文字摘要，不畫圖",
         ];
   return `<tars-status>\n${[...lines, `核准模式：${s.mode}`].join("\n")}\n</tars-status>`;
 }

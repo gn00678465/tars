@@ -16,8 +16,12 @@ import type {
   WireQuestion,
   WireStatus,
 } from "@tars/protocol";
+import flows from "../../src/components/institutional-chart.sample.json" with { type: "json" };
 import form from "../../src/components/ledger-form.sample.json" with { type: "json" };
+import { splitParts } from "@tars/protocol";
+import { readViewInput, resolveView } from "@tars/protocol/ui-view";
 import stocks from "../../src/components/stock-dashboard.sample.json" with { type: "json" };
+import { stockScreen } from "../../src/components/view/screens.sample.ts";
 import { LIST, PAGE, SEARCH, STATUS as WIKI } from "../../src/wiki/fixtures.ts";
 
 /** The page's clock in every scene: 2026-11-23 12:00 in Taipei. */
@@ -864,19 +868,130 @@ const HOME_FORM: Talk = {
 
 export const DASHBOARD_CONV = "我的股票儀表板";
 const DASH0 = NOW - 2 * HOUR;
+const WORDS = {
+  market: { TW: "台股", US: "美股" },
+  kind: { stock: "個股", etf: "ETF" },
+  relation: { held: "持有", watched: "關注" },
+  event: { earnings: "財報", dividend: "除息", other: "事件" },
+} as const;
+
+/** stock-dashboard.sample.json's stocks as a holdings script prints them, words for its codes. */
+export const HOLDINGS = {
+  stocks: stocks.stocks.map((st) => ({
+    code: st.symbol,
+    name: st.name,
+    market: st.market,
+    kind: st.kind,
+    tags: [
+      WORDS.market[st.market as "TW" | "US"],
+      WORDS.kind[st.kind as "stock" | "etf"],
+      WORDS.relation[st.relation as "held" | "watched"],
+    ],
+    currency: st.market === "US" ? "USD" : "TWD",
+    price_prefix: st.market === "US" ? "US$" : "NT$",
+    dates: st.dates,
+    closes: st.closes,
+    ...(st.range52w === undefined ? {} : { range52w: st.range52w }),
+    ...(st.holding === undefined
+      ? {}
+      : {
+          holding: {
+            shares: st.holding.shares,
+            avg_cost: st.holding.avgCost,
+            ...("note" in st.holding ? { note: st.holding.note } : {}),
+          },
+        }),
+    news: st.news,
+    events: st.events.map((e) => ({ ...e, kind: WORDS.event[e.kind as "earnings"] })),
+  })),
+};
+
+const SCREEN = stockScreen("call-src");
+/** The screen the local end sends through tool.input, filled from HOLDINGS. */
+const FILLED = (() => {
+  const read = readViewInput(SCREEN, { kind: "accepted" });
+  if (!read.ok) throw new Error(read.problem);
+  const done = resolveView(read.view, () => ({ ok: true, json: HOLDINGS }));
+  if (!done.ok) throw new Error(done.problem);
+  return JSON.stringify(done.view);
+})();
+
 const STOCK_DASHBOARD: Talk = {
   turns: [done("k-1", DASH0, 41)],
   items: [
     user(901, "k-1", DASH0, "幫我做一份持股與關注股票的儀表板"),
-    call(902, "k-1", DASH0 + 30 * SEC, "call-dash", "dashboard_show", stocks),
-    result(903, "k-1", DASH0 + 31 * SEC, "call-dash", "done", "已在網頁顯示儀表板，共 11 檔。"),
+    call(902, "k-1", DASH0 + 20 * SEC, "call-src", "tars", {
+      argv: ["script", "run", "holdings"],
+    }),
+    result(903, "k-1", DASH0 + 29 * SEC, "call-src", "done", "（已截斷）"),
+    { ...call(904, "k-1", DASH0 + 30 * SEC, "call-dash", "ui_show", SCREEN), truncated: true },
+    result(905, "k-1", DASH0 + 31 * SEC, "call-dash", "done", "已在網頁顯示畫面，共 24 個元件。"),
     reply(
-      904,
+      906,
       "k-1",
       DASH0 + 41 * SEC,
       "儀表板放了 11 檔：帳本持有 2330、0050、00878、2886、NVDA、QQQ，帳本有價格紀錄的 2317、2454、6669、AAPL、LLY。收盤價截至 2026-12-08，新聞與事件來自搜尋。要新增或移除哪幾檔嗎？",
     ),
   ],
+};
+
+export const CHART_CONV = "三大法人買賣超";
+/** institutional-chart.sample.json as a script prints it, drawn as a screen whose root is a Chart. */
+const CHART_SCREEN = {
+  components: [
+    {
+      id: "root",
+      component: "Chart",
+      type: "line",
+      title: flows.title,
+      unit: flows.unit,
+      labels: { "@path": "/labels" },
+      series: flows.series.map((x, i) => ({ name: x.name, values: { "@path": `/series/${i}` } })),
+    },
+  ],
+  dataModel: {
+    labels: { "@result": "call-flows", path: "/labels" },
+    series: flows.series.map((_, i) => ({ "@result": "call-flows", path: `/series/${i}/values` })),
+  },
+};
+const CHART_FILLED = (() => {
+  const read = readViewInput(CHART_SCREEN, { kind: "accepted" });
+  if (!read.ok) throw new Error(read.problem);
+  const done = resolveView(read.view, () => ({ ok: true, json: flows }));
+  if (!done.ok) throw new Error(done.problem);
+  return JSON.stringify(done.view);
+})();
+const CHART0 = NOW - 3 * HOUR;
+const FLOWS_CHART: Talk = {
+  turns: [done("f-1", CHART0, 12)],
+  items: [
+    user(951, "f-1", CHART0, "畫出近期三大法人的買賣金額走勢"),
+    call(952, "f-1", CHART0 + 5 * SEC, "call-flows", "tars", { argv: ["script", "run", "flows"] }),
+    result(953, "f-1", CHART0 + 9 * SEC, "call-flows", "done", "（已截斷）"),
+    {
+      ...call(954, "f-1", CHART0 + 10 * SEC, "call-chart", "ui_show", CHART_SCREEN),
+      truncated: true,
+    },
+    result(955, "f-1", CHART0 + 11 * SEC, "call-chart", "done", "已在網頁顯示畫面，共 1 個元件。"),
+    reply(956, "f-1", CHART0 + 12 * SEC, "上圖是近 20 個交易日三大法人的買賣超。"),
+  ],
+};
+
+/** tool.input for the screen: its filled-in text in parts, as the local end sends it. */
+const SCREEN_INPUT: Scene["answers"][string] = (m) => {
+  const callId = (m.p as { callId?: string }).callId ?? "";
+  const filled = { "call-dash": FILLED, "call-chart": CHART_FILLED }[callId];
+  if (filled === undefined)
+    return [{ kind: "tool.input.result", conv: m.conv, p: { callId, input: { kind: "missing" } } }];
+  const parts = splitParts(filled);
+  return [
+    {
+      kind: "tool.input.result",
+      conv: m.conv,
+      p: { callId, input: { kind: "parts", parts: parts.length } },
+    },
+    ...parts.map((text, index) => ({ kind: "text.part", p: { index, text } }) as Push),
+  ];
 };
 
 // ---- MCP servers and built-in plugins ----
@@ -1706,11 +1821,26 @@ const TOOL_SCENES: Scene[] = [
   {
     name: "儀表板：持有與關注的股票",
     relay: online,
-    answers: answers({
-      talks: { "c-dash": STOCK_DASHBOARD },
-      convs: [conv("c-dash", DASHBOARD_CONV, 2 * HOUR), ...CONVS],
-    }),
+    answers: {
+      ...answers({
+        talks: { "c-dash": STOCK_DASHBOARD },
+        convs: [conv("c-dash", DASHBOARD_CONV, 2 * HOUR), ...CONVS],
+      }),
+      "tool.input": SCREEN_INPUT,
+    },
     ...both(DASHBOARD_CONV),
+  },
+  {
+    name: "圖表：三大法人買賣超",
+    relay: online,
+    answers: {
+      ...answers({
+        talks: { "c-flows": FLOWS_CHART },
+        convs: [conv("c-flows", CHART_CONV, 3 * HOUR), ...CONVS],
+      }),
+      "tool.input": SCREEN_INPUT,
+    },
+    ...both(CHART_CONV),
   },
 ];
 

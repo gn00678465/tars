@@ -1,19 +1,12 @@
-// dashboard_show reads each stock's closes from an earlier data tool's whole result: the model
-// names the call and the stock, and never copies the numbers.
+// A ui_show screen reads its data from an earlier data tool's whole result: the model names the
+// call and a JSON pointer, and never copies the numbers.
 import { afterEach, describe, expect, test } from "bun:test";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import {
-  bigDashboard,
-  bigDashboardRefs,
-  bigPriceResult,
-} from "../../../apps/web/src/components/stock-dashboard.big.ts";
+import { readDrawnView } from "@tars/protocol/ui-view";
+import { stockResult, stockScreen } from "../../../apps/web/src/components/view/screens.sample.ts";
 import { estimateTokens, utf8Bytes } from "../../../src/features/agent/bytes.ts";
-import {
-  dashboardShow,
-  dashboardSources,
-  WHOLE_RESULT_BYTES,
-} from "../../../src/features/agent/dashboard.ts";
+import { uiView, viewSources, WHOLE_RESULT_BYTES } from "../../../src/features/agent/ui-view.ts";
 import { PI_SCHEMA_VERSION, VERIFIED_PI_VERSION } from "../../../src/features/agent/pi-version.ts";
 import * as store from "../../../src/features/agent/store.ts";
 import { toolText } from "../../../src/features/agent/tars-tool.ts";
@@ -24,9 +17,19 @@ import { addScript, ended, piHarness, toolResults, type PiHarness } from "./pi-f
 
 const DEFAULT_MAX_OUTPUT_TOKENS = 16_000;
 const BIG = { stocks: 50, points: 260, news: 2 };
-const priceText = JSON.stringify(bigPriceResult(BIG));
+const priceText = JSON.stringify(stockResult(BIG));
 const ran = (stdout: string): SandboxResult =>
   ({ exit: 0, stdout, stderr: "", truncated: false }) as SandboxResult;
+
+type Drawn = { dataModel: { stocks: { code: string; closes: number[] }[] } };
+const closesOf = (d: Drawn) => d.dataModel.stocks.map((s) => [s.code, s.closes]);
+const want = (o: typeof BIG) => stockResult(o).stocks.map((s) => [s.code, s.closes]);
+
+/** The stock screen with the result's stocks written into the data model: what copying costs. */
+function copied(o: typeof BIG) {
+  const screen = stockScreen("x");
+  return { ...screen, dataModel: { ...screen.dataModel, stocks: stockResult(o).stocks } };
+}
 
 let seq = 0;
 const call = (name: string, id: string, input: unknown = {}): Item => ({
@@ -44,191 +47,122 @@ const result = (id: string, body: string, status: "done" | "failed" = "done"): I
   body: { callId: `9:${id}`, status, text: body, truncated: false },
 });
 const runCall = (id: string) =>
-  call("tars", id, { argv: ["script", "run", "finmind-market", "--", "query"] });
-const news = (d: ReturnType<typeof bigDashboard>) =>
-  JSON.stringify(d.stocks.flatMap((s) => s.news.map((n) => n.url)));
+  call("tars", id, { argv: ["script", "run", "holdings", "--", "query"] });
 
-/** A conversation where `p1` ran the price query and `n1` fetched the news. */
+/** A conversation where `p1` ran the holdings query, its result cut for the model. */
 function conversation(whole: Record<string, string>, more: Item[] = []) {
-  const d = bigDashboard(BIG);
-  const items = [
-    runCall("p1"),
-    result("p1", "（給模型的版本已截斷）"),
-    call("mcp_call", "n1"),
-    result("n1", news(d)),
-    ...more,
-  ];
-  return dashboardSources(items, (callId) => whole[callId]);
+  const items = [runCall("p1"), result("p1", "（給模型的版本已截斷）"), ...more];
+  return viewSources(items, (callId) => whole[callId]);
 }
 
-describe("dashboard_show: prices read from a tool result", () => {
+describe("ui_show: data read from a tool result", () => {
+  const whole = { "9:p1": toolText(ran(priceText), false).text };
+
   test("fifty stocks with a year each: every close comes from the run's whole stdout", () => {
-    const sources = conversation({ "9:p1": toolText(ran(priceText), false).text });
-    const out = dashboardShow(bigDashboardRefs(BIG, "p1"), "remote", sources);
+    const out = uiView(stockScreen("p1"), "remote", conversation(whole));
     expect(out.status).toBe("done");
-    const want = bigDashboard(BIG).stocks;
-    expect(out.drawn?.stocks.map((s) => [s.symbol, s.dates, s.closes])).toEqual(
-      want.map((s) => [s.symbol, s.dates, s.closes]),
+    expect(out.drawn === undefined ? [] : closesOf(out.drawn as unknown as Drawn)).toEqual(
+      want(BIG),
     );
-    expect(out.drawn?.stocks.every((s) => s.closes.length === 260)).toBe(true);
+    expect(readDrawnView(out.drawn).ok).toBe(true);
   });
 
   test("the call stays far under max_output_tokens; copying the closes would not", () => {
-    const refs = bigDashboardRefs(BIG, "toolu_01ABCDEFGHIJKLMNOPQRSTUV");
+    const refs = stockScreen("toolu_01ABCDEFGHIJKLMNOPQRSTUV");
     const block = (input: unknown) => [{ type: "tool_use" as const, id: "x", name: "d", input }];
     const tokens = outputTokens(block(refs));
     expect(tokens).toBe(estimateTokens(utf8Bytes(JSON.stringify(refs))));
-    expect(tokens).toBeLessThan(DEFAULT_MAX_OUTPUT_TOKENS);
-    expect(outputTokens(block(bigDashboard(BIG)))).toBeGreaterThan(DEFAULT_MAX_OUTPUT_TOKENS * 8);
+    expect(tokens).toBeLessThan(DEFAULT_MAX_OUTPUT_TOKENS / 4);
+    expect(outputTokens(block(copied(BIG)))).toBeGreaterThan(DEFAULT_MAX_OUTPUT_TOKENS * 8);
     console.log(
-      `dashboard_show 50x260x2: ${tokens} tokens with prices references, ${outputTokens(block(bigDashboard(BIG)))} with the closes copied`,
+      `ui_show stock screen 50x260x2: ${tokens} tokens with @result, ${outputTokens(block(copied(BIG)))} with the data copied`,
     );
   });
 
-  test("ex-dividend rows join the model's events while there is room, the latest first", () => {
-    const priced = bigPriceResult({ stocks: 1, points: 30 });
-    const stock = priced.stocks[0] as (typeof priced.stocks)[number];
-    const rows = [
-      { date: "2026-09-16", kind: "息", dividend: 7.000001 },
-      { date: "2026-11-20", kind: "權息", dividend: 1.5 },
-      { date: "2026-10-01", kind: "除息" },
-      { date: "2026-06-12", kind: "權" },
-    ];
-    const sources = conversation({
-      "9:p1": toolText(ran(JSON.stringify({ stocks: [{ ...stock, events: rows }] })), false).text,
-    });
-    const d = bigDashboardRefs({ stocks: 1, points: 30, news: 0 }, "p1");
-    const out = dashboardShow(d, "remote", sources);
-    expect(out.status).toBe("done");
-    expect(out.drawn?.stocks[0]?.events).toEqual([
-      { kind: "earnings", date: "2026-12-10", label: "公布營收" },
-      { kind: "dividend", date: "2026-11-20", label: "除權息 1.5" },
-      { kind: "dividend", date: "2026-10-01", label: "除息" },
-      { kind: "dividend", date: "2026-09-16", label: "除息 7.000001" },
-    ]);
-  });
-
   test("an MCP result is read too", () => {
-    const one = bigPriceResult({ stocks: 1, points: 30 });
-    const d = bigDashboardRefs({ stocks: 1, points: 30, news: 0 }, "m1");
     const items = [call("mcp_call", "m1"), result("m1", "（截斷）")];
-    const viaMcp = dashboardSources(items, () => JSON.stringify(one));
-    expect(dashboardShow(d, "remote", viaMcp).status).toBe("done");
+    const viaMcp = viewSources(items, () => JSON.stringify(stockResult({ ...BIG, stocks: 1 })));
+    expect(uiView(stockScreen("m1"), "remote", viaMcp).status).toBe("done");
   });
 
   const refused = (sources: ReturnType<typeof conversation>, input: unknown) => {
-    const out = dashboardShow(input, "remote", sources);
+    const out = uiView(input, "remote", sources);
     expect(out.status).toBe("failed");
     expect(out.drawn).toBeUndefined();
     return out.text;
   };
-  const one = (from: string, id = "2300") => ({
-    title: "t",
-    stocks: [
-      {
-        symbol: "2300",
-        name: "股票0",
-        market: "TW",
-        kind: "stock",
-        relation: "watched",
-        prices: { from, id },
-        news: [],
-        events: [],
-      },
-    ],
+  const one = (ref: Record<string, unknown>) => ({
+    components: [{ id: "root", component: "Text", text: { "@path": "/stock/name" } }],
+    dataModel: { stock: ref },
   });
-  const whole = { "9:p1": toolText(ran(priceText), false).text };
+  const at = (from: string, where?: Record<string, string>) =>
+    one({ "@result": from, path: "/stocks", ...(where === undefined ? {} : { where }) });
 
   test("each reference that cannot be read says why, so the model can fix it", () => {
     const sources = conversation(whole, [
-      call("chart_show", "c1"),
-      result("c1", "已在網頁顯示圖表。"),
+      call("ui_show", "c1"),
+      result("c1", "已在網頁顯示畫面。"),
       runCall("x1"),
       result("x1", "exit 1", "failed"),
       runCall("old"),
       result("old", priceText),
-      runCall("cut"),
-      result("cut", "…"),
-      runCall("bad"),
-      result("bad", "…"),
     ]);
-    expect(refused(sources, one("nope"))).toContain(
-      "stocks.0.prices.from：找不到工具呼叫 nope，from 要填這個對話裡 tars script run、file_read 或 mcp_call 的工具呼叫 id",
+    expect(refused(sources, at("nope"))).toContain(
+      "找不到工具呼叫 nope，@result 要填這個對話裡 tars script run、file_read 或 mcp_call 的工具呼叫 id",
     );
-    expect(refused(sources, one("c1"))).toContain("c1 是 chart_show，不是取資料的工具");
-    expect(refused(sources, one("x1"))).toContain("x1 沒有成功的結果");
-    expect(refused(sources, one("old"))).toContain(
+    expect(refused(sources, at("c1"))).toContain("c1 是 ui_show，不是取資料的工具");
+    expect(refused(sources, at("x1"))).toContain("x1 沒有成功的結果");
+    expect(refused(sources, at("old"))).toContain(
       `old 的完整結果沒有存下（超過 ${WHOLE_RESULT_BYTES} 位元組，或是更新 tars 以前的結果）。太大就改用腳本查詢縮小範圍`,
     );
-    expect(refused(sources, one("p1", "9999"))).toContain(
-      "stocks.0.prices.id：p1 的結果裡沒有代號 9999（有 2300、2301、",
+    expect(refused(sources, at("p1", { code: "9999" }))).toContain(
+      "/stocks 裡沒有 code=9999（有 2300、2301、",
     );
-    expect(
-      refused(sources, { ...one("p1"), stocks: [{ ...one("p1").stocks[0], prices: "p1" }] }),
-    ).toContain('stocks.0.prices：要寫成 { "from": "<工具呼叫 id>", "id": "<結果裡的代號>" }');
-    const both = { ...one("p1").stocks[0], dates: ["2026-12-08"], closes: [1] };
-    expect(refused(sources, { ...one("p1"), stocks: [both] })).toContain(
-      "stocks.0：prices 與 dates、closes 只能擇一",
+    expect(refused(sources, one({ "@result": "p1", path: "/nothing" }))).toContain(
+      "p1 的結果裡沒有 /nothing",
     );
-    const { prices: _p, ...neither } = one("p1").stocks[0] as Record<string, unknown>;
-    expect(refused(sources, { ...one("p1"), stocks: [neither] })).toContain(
-      "stocks.0：要給 prices（引用工具結果），或 dates 與 closes",
-    );
+    expect(refused(sources, one({ "@result": "p1" }))).toContain("path");
   });
 
-  test("a result cut at the capture limit, or of another shape, is refused", () => {
+  test("a result cut at the capture limit is refused; its titles are to be copied as text", () => {
     const cut = toolText(ran(priceText.slice(0, 5000)), false).text;
-    const shape = toolText(ran(JSON.stringify({ rows: [] })), false).text;
-    const noCloses = toolText(
-      ran(JSON.stringify({ stocks: [{ id: "2300", dates: ["2026-12-08"] }] })),
-      false,
-    ).text;
-    const sources = conversation({ ...whole, "9:cut": cut, "9:shape": shape, "9:nc": noCloses }, [
-      runCall("cut"),
-      result("cut", "…"),
-      runCall("shape"),
-      result("shape", "…"),
-      runCall("nc"),
-      result("nc", "…"),
-    ]);
-    expect(refused(sources, one("cut"))).toContain("cut 的結果不是一份完整的 JSON");
-    expect(refused(sources, one("shape"))).toContain(
-      "shape 的結果不符合格式（stocks）：頂層要有 stocks 陣列，每項有 id、dates、closes",
-    );
-    expect(refused(sources, one("nc"))).toContain("nc 的結果不符合格式（stocks.0.closes）");
+    const sources = conversation({ ...whole, "9:cut": cut }, [runCall("cut"), result("cut", "…")]);
+    expect(refused(sources, at("cut"))).toContain("cut 的結果不是一份完整的 JSON");
   });
 
-  test("closes the dashboard cannot take are refused as if the model gave them", () => {
-    const bad = { stocks: [{ id: "2300", dates: ["2026-12-08", "2026-12-07"], closes: [1, 2] }] };
-    const sources = conversation({ "9:p1": toolText(ran(JSON.stringify(bad)), false).text });
-    expect(refused(sources, one("p1"))).toContain("stocks.0.dates.1：日期要由舊到新、不重複");
+  test("the terminal does not fail: the same data comes back as a text summary", () => {
+    const out = uiView(stockScreen("p1"), "tty", conversation(whole));
+    expect(out.status).toBe("done");
+    expect(out.text).toStartWith("終端不能畫畫面，下面是同樣資料的文字摘要。");
+    const lines = out.text.split("\n");
+    expect(lines).toContain("## 我的股票儀表板");
+    expect(lines).toContain("stocks（50 項）");
+    expect(lines.filter((l) => /^\| 2\d{3} \| /.test(l)).length).toBe(38);
+    expect(out.text).toContain("- asOf：2026-12-08");
   });
 });
 
-describe("dashboard_show on the engine: a script's output, referenced, drawn whole", () => {
+describe("ui_show on the engine: a script's output, referenced, drawn whole", () => {
   const harnesses: PiHarness[] = [];
   afterEach(async () => {
     for (const h of harnesses.splice(0)) await h.stop();
   });
 
-  test("the model sees the run cut at tool_result_bytes; the dashboard gets all 260 closes of 50 stocks", async () => {
+  test("the model sees the run cut at tool_result_bytes; the screen gets all 260 closes of 50 stocks", async () => {
     const h = await piHarness();
     harnesses.push(h);
     h.fake.keepMaxTokens = true;
     addScript(h, "finmind-market", "read-only");
     h.runTars = async () => ran(priceText);
     const plain = { ...BIG, news: 0 };
-    const d = bigDashboard(plain);
-    // What the model had to write before: every close copied. Cut at max_tokens, it never runs.
+    const d = copied(plain);
+    // A screen with every close copied: cut at max_tokens, it never runs.
     h.fake.reply(
       tarsCall("tu-price", ["script", "run", "finmind-market", "--", "query"]),
-      toolUse("tu-copy", "dashboard_show", d),
+      toolUse("tu-copy", "ui_show", d),
     );
     const first = ended(await h.turn("幫我做一份股票儀表板"));
-    h.fake.reply(
-      toolUse("tu-dash", "dashboard_show", bigDashboardRefs(plain, "tu-price")),
-      text("畫好了"),
-    );
+    h.fake.reply(toolUse("tu-dash", "ui_show", stockScreen("tu-price")), text("畫好了"));
     const { convId } = ended(await h.turn("用剛才查到的收盤價畫", { convId: first.convId }));
     const bodies = h.fake.messages().map((r) => r.body);
     expect(bodies.every((b) => b.max_tokens === DEFAULT_MAX_OUTPUT_TOKENS)).toBe(true);
@@ -248,18 +182,11 @@ describe("dashboard_show on the engine: a script's output, referenced, drawn who
     expect(dash?.kind).toBe("tool_call");
     const key = dash?.kind === "tool_call" ? dash.body.callId : "";
     expect(results.find((r) => r.callId === key)?.status).toBe("done");
-    const drawn = JSON.parse(store.readToolText(h.db, key, "drawn") ?? "{}") as {
-      stocks: { symbol: string; closes: number[] }[];
-    };
-    expect(drawn.stocks.map((s) => [s.symbol, s.closes])).toEqual(
-      d.stocks.map((s) => [s.symbol, s.closes]),
-    );
+    const drawn = JSON.parse(store.readToolText(h.db, key, "drawn") ?? "{}") as Drawn;
+    expect(closesOf(drawn)).toEqual(want(plain));
 
     // A fork keeps the run in its copied items: a dashboard there reads the same whole result.
-    h.fake.reply(
-      toolUse("tu-fork", "dashboard_show", bigDashboardRefs(plain, "tu-price")),
-      text("好"),
-    );
+    h.fake.reply(toolUse("tu-fork", "ui_show", stockScreen("tu-price")), text("好"));
     const child = ended(await h.turn("再畫一次", { fork: { convId } }));
     const forked = toolResults(h.db, child.convId).at(-1);
     expect(forked?.status).toBe("done");
@@ -267,30 +194,28 @@ describe("dashboard_show on the engine: a script's output, referenced, drawn who
     expect(again).toEqual(drawn);
   });
 
-  test("file_read pages a one-line file for the model; the dashboard reads the whole file", async () => {
+  test("file_read pages a one-line file for the model; the screen reads the whole file", async () => {
     const h = await piHarness();
     harnesses.push(h);
     mkdirSync(h.paths.outRoot, { recursive: true });
-    const file = join(h.paths.outRoot, "prices.json");
+    const file = join(h.paths.outRoot, "stocks.json");
     writeFileSync(file, priceText);
     const plain = { ...BIG, news: 0 };
     h.fake.reply(
       toolUse("tu-file", "file_read", { path: file }),
-      toolUse("tu-dash", "dashboard_show", bigDashboardRefs(plain, "tu-file")),
+      toolUse("tu-dash", "ui_show", stockScreen("tu-file")),
       text("畫好了"),
     );
-    const { convId } = ended(await h.turn("用 prices.json 畫儀表板"));
+    const { convId } = ended(await h.turn("用 stocks.json 畫儀表板"));
     const [read, dash] = toolResults(h.db, convId);
     expect(read?.status).toBe("done");
     expect(read?.truncated).toBe(true);
     expect(read?.text).toContain("第 1 行太長，只有前段");
     expect(dash?.status).toBe("done");
-    const drawn = JSON.parse(store.readToolText(h.db, dash?.callId ?? "", "drawn") ?? "{}") as {
-      stocks: { symbol: string; closes: number[] }[];
-    };
-    expect(drawn.stocks.map((s) => [s.symbol, s.closes])).toEqual(
-      bigDashboard(plain).stocks.map((s) => [s.symbol, s.closes]),
-    );
+    const drawn = JSON.parse(
+      store.readToolText(h.db, dash?.callId ?? "", "drawn") ?? "{}",
+    ) as Drawn;
+    expect(closesOf(drawn)).toEqual(want(plain));
   });
 
   test("a file past 1 MiB or a run cut at the capture limit is not kept; both say to narrow the query", async () => {
@@ -301,16 +226,12 @@ describe("dashboard_show on the engine: a script's output, referenced, drawn who
     mkdirSync(h.paths.outRoot, { recursive: true });
     const file = join(h.paths.outRoot, "big.json");
     writeFileSync(file, " ".repeat(WHOLE_RESULT_BYTES + 1));
-    const one = bigDashboardRefs({ stocks: 1, points: 30, news: 0 }, "tu-run");
+
     h.fake.reply(
       tarsCall("tu-run", ["script", "run", "finmind-market", "--", "query"]),
       toolUse("tu-file", "file_read", { path: file }),
-      toolUse("tu-d1", "dashboard_show", one),
-      toolUse(
-        "tu-d2",
-        "dashboard_show",
-        bigDashboardRefs({ stocks: 1, points: 30, news: 0 }, "tu-file"),
-      ),
+      toolUse("tu-d1", "ui_show", stockScreen("tu-run")),
+      toolUse("tu-d2", "ui_show", stockScreen("tu-file")),
       text("好"),
     );
     const { convId } = ended(await h.turn("畫儀表板"));
@@ -329,10 +250,9 @@ describe("dashboard_show on the engine: a script's output, referenced, drawn who
     harnesses.push(h);
     addScript(h, "finmind-market", "read-only");
     h.runTars = async () => ran(priceText);
-    const plain = { ...BIG, news: 0 };
     h.fake.reply(
       tarsCall("tu-price", ["script", "run", "finmind-market", "--", "query"]),
-      toolUse("tu-dash", "dashboard_show", bigDashboardRefs(plain, "tu-price")),
+      toolUse("tu-dash", "ui_show", stockScreen("tu-price")),
       text("畫好了"),
     );
     const { convId } = ended(await h.turn("幫我做一份股票儀表板"));

@@ -1,5 +1,4 @@
 export * from "./bytes.ts";
-export * from "./chart.ts";
 export * from "./client.ts";
 export * from "./envelope.ts";
 export * from "./frame.ts";
@@ -12,6 +11,7 @@ export * from "./script.ts";
 export * from "./server.ts";
 export * from "./skill.ts";
 export * from "./ui.ts";
+export * from "./ui-values.ts";
 export * from "./voice.ts";
 export * from "./wiki.ts";
 export * from "./wire.ts";

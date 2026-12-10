@@ -459,54 +459,41 @@ describe("after the owner denies a card", () => {
   });
 });
 
-describe("chart_show in the rules", () => {
-  test("listed with the web-only tools, and only the numbers the tools returned", () => {
-    expect(PREAMBLE).toContain("- ui_show、ask_owner 與 chart_show 只在遠端網頁能用。");
-    const chart = PREAMBLE.split("\n").find((l) => l.startsWith("- 擁有者要看走勢")) ?? "";
-    for (const part of [
-      "用 chart_show",
-      "只畫這個對話裡工具結果出現過的數字",
-      "不估算、不補值、不編造",
-      "取不到就說取不到，不畫圖",
-      "終端不能畫，改用文字表格",
-    ])
-      expect(chart).toContain(part);
-    const spec = MODEL_TOOL_SPECS.find((t) => t.name === "chart_show");
-    expect(spec?.description).toContain("數字只能取自這個對話裡工具結果出現過的值");
-    expect(spec?.description).toEndWith("只在遠端網頁能用，這次能不能用看最後一個 <tars-status>。");
-  });
-});
-
-describe("dashboard_show in the rules", () => {
+describe("ui_show screens in the rules", () => {
   const lines = PREAMBLE.split("\n");
 
-  test("when to use it, where the playbook is, and only what the tools returned", () => {
-    const rule = lines.find((l) => l.startsWith("- 擁有者要股票儀表板")) ?? "";
+  test("when to compose one, where the catalog is, and only data the tools returned", () => {
+    expect(PREAMBLE).toContain("- ui_show 與 ask_owner 只在遠端網頁能用。");
+    const rule = lines.find((l) => l.startsWith("- 擁有者要看走勢")) ?? "";
     for (const part of [
-      "file_read 讀 tars-mode/playbooks/stock-dashboard.md",
-      "用 MCP 搜尋或讀網頁腳本找新聞，再用 dashboard_show 畫",
-      "收盤價用 prices 引用取得它的那次工具呼叫，不自己抄數字",
-      "只能用這個對話工具結果裡出現過的，原樣填入，不估算、不補值、不編造",
-      "取不到的就不放，並在回覆說明",
-      "新聞網址要從 tars script run、file_read 或 mcp_call 的結果完整照抄",
-      "終端呼叫 dashboard_show 會回文字表格，照它回覆",
+      "用 ui_show 組一個畫面",
+      "file_read 讀 tars-mode/reference/ui-catalog.md",
+      "股票儀表板是 tars-mode/playbooks/stock-dashboard.md",
+      "在 dataModel 用 @result 引用那次工具呼叫，衍生的數字用 @calc",
+      "不自己抄數字、不估算、不補值、不編造",
+      "取不到就說取不到，不畫",
+      "連結網址要從 tars script run、file_read 或 mcp_call 的結果完整照抄",
+      "終端呼叫畫面會回文字摘要，照它回覆",
     ])
       expect(rule).toContain(part);
     const search =
       lines.find((l) => l.startsWith("網路搜尋與讀網頁的工具由 MCP server 提供")) ?? "";
-    expect(search).toContain("dashboard_show 的新聞網址照搜尋結果原樣填");
+    expect(search).toContain("畫面的新聞也這樣找，連結網址照搜尋結果原樣填");
   });
 
-  test("the spec asks for data, not a chart spec, and links the tools returned", () => {
-    const spec = MODEL_TOOL_SPECS.find((t) => t.name === "dashboard_show");
-    expect(spec?.description).toContain("只給資料，不給圖表規格");
-    expect(spec?.description).toContain("只能用這個對話工具結果裡原樣出現過的 https 網址");
+  test("the spec says forms from screens, @result and @calc, and no Vega spec", () => {
+    const spec = MODEL_TOOL_SPECS.find((t) => t.name === "ui_show");
     for (const part of [
-      "每檔的收盤價用 prices 引用這個對話裡一次 tars script run、file_read 或 mcp_call 的結果",
-      "頂層 stocks 陣列，每項有 id、dates（YYYY-MM-DD，由舊到新）、closes（和 dates 一一對應），可以有 name、events、last_date",
-      "prices 與 dates、closes 擇一",
+      "tars-mode/reference/ui-catalog.md",
+      '{"@result": 工具呼叫 id, "path": JSON pointer}',
+      '{"@calc": ...}',
+      "dataModel 不能自己寫數字",
+      "只能用這個對話取資料工具結果裡原樣出現過的 https 網址",
+      "不能給 Vega／Vega-Lite 規格",
     ])
       expect(spec?.description).toContain(part);
+    expect(MODEL_TOOL_SPECS.map((t) => t.name)).not.toContain("dashboard_show");
+    expect(MODEL_TOOL_SPECS.map((t) => t.name)).not.toContain("chart_show");
     const route = readFileSync(join(REPO_SKILLS, "tars-mode/SKILL.md"), "utf8");
     expect(route).toContain(
       "| 股票儀表板、看板、一次看持有與關注股票的價格與新聞 | `playbooks/stock-dashboard.md` |",
