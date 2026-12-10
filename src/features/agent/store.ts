@@ -1024,6 +1024,14 @@ export function summarySteps(db: Database, turnId: string): number {
   ).n;
 }
 
+/** The turn's last model request came right after a summary: Pi compacted in its generation. */
+export function summaryBeforeLastRequest(db: Database, turnId: string): boolean {
+  const [last, before] = db
+    .query("SELECT step FROM usage WHERE turn_id = ? AND attempt = 1 ORDER BY id DESC LIMIT 2")
+    .all(turnId) as { step: number }[];
+  return last !== undefined && last.step > 0 && before !== undefined && before.step < 0;
+}
+
 /** The sum over the turn's finalized requests. */
 export function turnUsage(db: Database, turnId: string) {
   const r = db

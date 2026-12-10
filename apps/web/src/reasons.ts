@@ -141,6 +141,11 @@ export const REASONS: Record<string, Reason> = {
     text: "回應中途斷線",
     desc: () => "已收到的文字保留在上面。可以再送一次。",
   },
+  context_overflow: {
+    text: "對話內容超過模型能讀的長度",
+    desc: () =>
+      "provider 回報輸入超過模型的上下文視窗，自動壓縮後仍放不進，例如單一則訊息就超過視窗。請開新對話。",
+  },
   compact_too_large: { text: "要壓縮的內容太大" },
   compact_truncated: { text: "摘要超過輸出上限" },
   compact_bad_summary: { text: "摘要的格式不對" },

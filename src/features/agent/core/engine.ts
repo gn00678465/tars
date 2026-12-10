@@ -38,6 +38,7 @@ import {
 import { buildSystem, loadSkillIndex, thinkingKey, type SkillEntry } from "../prompt.ts";
 import { reconcileRows, writeMissingTurnErrors, type ReconcileReport } from "../reconcile.ts";
 import {
+  contextOverflowed,
   errorText,
   prepareSetup,
   REASON_TEXT,
@@ -727,7 +728,21 @@ export function createEngine(deps: CoreDeps, opts: EngineOptions = {}) {
         frontend.emit({ type: "notice", code: "effort_unsupported" });
       }
 
-      const settled = await submission.wait(BG);
+      let settled = await submission.wait(BG);
+      // Pi compacts once a generation: an overflow after a compaction in its own generation ends
+      // the run. One more run on the same context gives Pi's overflow path its compaction and
+      // resend; its requests stay on this turn, and its requestId keeps it to one.
+      if (
+        settled.status !== "done" &&
+        contextOverflowed(typeof settled.detail === "string" ? settled.detail : undefined) &&
+        store.summaryBeforeLastRequest(db, turnId)
+      ) {
+        const again = await piConv.submit(
+          { type: "continue", requestId: `${turnId}:overflow` },
+          BG,
+        );
+        settled = await again.wait(BG);
+      }
       return await settle(convId, turnId, s, frontend, settled);
     } finally {
       a.signal.removeEventListener("abort", onAbort);
@@ -749,7 +764,9 @@ export function createEngine(deps: CoreDeps, opts: EngineOptions = {}) {
     const failure = lastFailure.get(turnId);
     lastFailure.delete(turnId);
     const own = detail?.startsWith("Compaction failed") === true ? failure : undefined;
-    const reason = tarsReason(detail) ?? own?.reason;
+    const reason = contextOverflowed(detail)
+      ? "context_overflow"
+      : (tarsReason(detail) ?? own?.reason);
     if (settled.reason === "aborted" || (reason as string | undefined) === "aborted")
       return finish(convId, turnId, s, frontend, "aborted", undefined);
     return finish(

@@ -256,12 +256,15 @@ describe("T15 retries", () => {
 
   test("T15 a 400 is not retried: bad_request with the provider's words", async () => {
     const h = await harness();
-    h.fake.reply(err(400, "invalid_request_error", { message: "prompt is too long" }));
+    h.fake.reply(err(400, "invalid_request_error", { message: "messages.0: unexpected role" }));
     const out = ended(await h.turn("hi"));
     expect(out).toMatchObject({ state: "failed", reason: "bad_request" });
     expect(h.fake.messages()).toHaveLength(1);
     const error = readItems(h.db, out.convId).find((i) => i.kind === "error");
-    expect(error?.body).toMatchObject({ code: "bad_request", detail: "prompt is too long" });
+    expect(error?.body).toMatchObject({
+      code: "bad_request",
+      detail: "messages.0: unexpected role",
+    });
   });
 
   test("T15 retry-after is followed up to 60000 ms", async () => {

@@ -305,6 +305,8 @@ export type FailReason =
   | "rate_limited"
   | "provider_error"
   | "stream_interrupted"
+  /** The provider said the context overflowed its window, and Pi's compaction could not make it fit. */
+  | "context_overflow"
   | CompactReason;
 
 export type ReasonCode = RejectReason | FailReason;

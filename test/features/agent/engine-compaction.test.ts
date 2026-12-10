@@ -318,15 +318,58 @@ describe("automatic compaction: Pi's, before each request", () => {
     expect(pairingProblems((sent[4] as RecordedRequest).body.messages)).toEqual([]);
   });
 
-  test("an overflow after that compaction ends the turn with the provider's words", async () => {
+  test("a threshold compaction, then an overflow: one more run compacts again and answers", async () => {
     const h = await setup();
-    const convId = await seed(h, 2);
-    h.fake.reply(OVERFLOW, summaryReply(), OVERFLOW);
+    const convId = await seed(h, 3);
+    h.fake.reply(measured(LINE));
+    ended(await run(h, "trigger", convId));
+    const before = h.fake.messages().length;
+    h.fake.reply(summaryReply(), OVERFLOW, OVERFLOW, summaryReply("second"), text("success"));
     const out = ended(await run(h, "next", convId));
-    expect(out).toMatchObject({ state: "failed", reason: "bad_request" });
-    expect(h.fake.messages().filter(isSummary)).toHaveLength(1);
+    expect(out.state).toBe("completed");
+    expect(h.fake.messages().slice(before).map(isSummary)).toEqual([
+      true,
+      false,
+      false,
+      true,
+      false,
+    ]);
+    // One user message, two summaries on the turn's books, each request on its own step.
+    expect(
+      readItems(h.db, convId).filter((i) => i.turnId === out.turnId && i.kind === "user"),
+    ).toHaveLength(1);
+    expect(compactions(h, convId).filter((c) => c.turnId === out.turnId)).toHaveLength(2);
+    expect(usageSteps(h, out.turnId)).toEqual([-1, 1, 2, -2, 3]);
+    const last = h.fake.messages().at(-1) as RecordedRequest;
+    expect(firstText(last)).toStartWith(SUMMARY_PREFIX);
+    expect(pairingProblems(last.body.messages)).toEqual([]);
+  });
+
+  test("an overflow that two compactions cannot fix ends the turn as context_overflow, the provider's words kept", async () => {
+    const h = await setup();
+    const convId = await seed(h, 3);
+    h.fake.reply(OVERFLOW, summaryReply(), OVERFLOW, OVERFLOW, summaryReply("second"), OVERFLOW);
+    const out = ended(await run(h, "next", convId));
+    expect(out).toMatchObject({ state: "failed", reason: "context_overflow" });
+    expect(h.fake.messages().filter(isSummary)).toHaveLength(2);
     const turnEnd = h.frontend.events.findLast((e) => e.type === "turn_end");
     expect(JSON.stringify(turnEnd)).toContain("prompt is too long");
+  });
+
+  test("one message past the window: no cut to compact at, context_overflow; the next message compacts and goes on", async () => {
+    const h = await setup();
+    h.fake.reply(OVERFLOW);
+    const failed = ended(await run(h, "x".repeat(50_000)));
+    expect(failed).toMatchObject({ state: "failed", reason: "context_overflow" });
+    expect(h.fake.messages().map(isSummary)).toEqual([false]);
+    const turnEnd = h.frontend.events.findLast((e) => e.type === "turn_end");
+    expect(JSON.stringify(turnEnd)).toContain("prompt is too long");
+
+    h.fake.reply(OVERFLOW, summaryReply(), text("reply"));
+    const out = ended(await run(h, "next", failed.convId));
+    expect(out.state).toBe("completed");
+    expect(h.fake.messages().map(isSummary)).toEqual([false, false, true, false]);
+    expect(firstText(h.fake.messages().at(-1) as RecordedRequest)).toStartWith(SUMMARY_PREFIX);
   });
 
   test("auto_compact = false never compacts, and the request still goes", async () => {

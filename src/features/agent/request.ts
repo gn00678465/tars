@@ -1,3 +1,5 @@
+import type { AssistantMessage } from "@earendil-works/pi-ai";
+import { isContextOverflow } from "@earendil-works/pi-ai/utils/overflow";
 import type { Hosts } from "../script/hosts.ts";
 import type { Database } from "bun:sqlite";
 import type { Env, TarsPaths } from "../../core/paths.ts";
@@ -43,6 +45,7 @@ export const REASON_TEXT: Readonly<Record<ReasonCode, string>> = {
   rate_limited: "provider 的流量限制（HTTP 429），重試用完了",
   provider_error: "provider 暫時無法回應，重試用完了",
   stream_interrupted: "回應中途斷線",
+  context_overflow: "對話內容超過模型能讀的長度，壓縮後仍放不進。請開新對話",
   compact_too_large: "要壓縮的內容太大",
   compact_truncated: "摘要超過輸出上限",
   compact_bad_summary: "摘要的格式不對",
@@ -81,6 +84,15 @@ export const rejected = (reason: RejectReason, message = REASON_TEXT[reason]): R
 });
 
 export const errorText = (err: unknown) => (err instanceof Error ? err.message : String(err));
+
+/** The provider's words say the input overflowed the model's window: pi-ai's table, the one Pi compacts by. */
+export const contextOverflowed = (words: string | undefined): boolean =>
+  words !== undefined &&
+  isContextOverflow({
+    role: "assistant",
+    stopReason: "error",
+    errorMessage: words,
+  } as AssistantMessage);
 
 export interface PrepareDeps {
   readonly paths: TarsPaths;

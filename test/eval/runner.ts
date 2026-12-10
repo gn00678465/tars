@@ -52,6 +52,7 @@ const NOT_THE_MODEL = new Set([
   "rate_limited",
   "provider_error",
   "stream_interrupted",
+  "context_overflow",
 ]);
 
 export interface CheckResult {
