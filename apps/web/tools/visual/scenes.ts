@@ -911,7 +911,7 @@ const LEDGER = ledgerResult(
   stocks.stocks.flatMap((st) => {
     const h = st.holding;
     if (h === undefined) return [];
-    const note = "note" in h ? h.note : `帳本 Assets:Broker:${st.market}`;
+    const note = ("note" in h ? h.note : undefined) ?? `帳本 Assets:Broker:${st.market}`;
     return [[note.replace(/^帳本 /, ""), commodityOf(st.symbol), h.shares, h.avgCost] as const];
   }),
 );

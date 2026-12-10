@@ -355,7 +355,9 @@ export function stockScreen(
         prefix: /^\d/.test(x.id) ? "NT$" : "US$",
         ...(x.commodity === undefined
           ? {}
-          : { h: { "@result": from.ledger, path: "/body/data/rows", where: { "1": x.commodity } } }),
+          : {
+              h: { "@result": from.ledger, path: "/body/data/rows", where: { "1": x.commodity } },
+            }),
       })),
       stocks: {
         "@calc": "each",
