@@ -116,7 +116,7 @@ sequenceDiagram
 
 - **本機端（`src/features/serve/`）**：`command.ts` 啟動常駐與寫入 `serve.json`（`status-file.ts`）；`link.ts` 與 `link-command.ts` 管理 mTLS 連線與憑證設定；`access.ts` 驗證瀏覽器 JWT；`dispatch.ts` 與 `wire.ts` 處理協定訊息進出；`notify.ts` 呼叫通知腳本；`voice.ts` 透過 OpenRouter 轉錄語音；`scripts.ts`、`wiki.ts`、`mcp.ts`、`prices.ts` 提供網頁各子頁資料。
 - **共用協定（`packages/protocol/src/`）**：`envelope.ts`、`frame.ts`、`wire.ts`、`parse.ts` 定義連線封包與版本檢查（目前為 **v2**，版本不符時透過 `parseVersionNack` 明確提示需更新哪一端）；`client.ts`、`server.ts`、`part.ts`、`question.ts`、`script.ts`、`plugin.ts`、`wiki.ts`、`ui.ts`、`ui-view.ts`、`voice.ts` 定義各領域 payload。
-- **轉送層（`apps/web/worker/`）**：`index.ts` 為入口、`route.ts` 路由 `/ws` 與 `/link`、`identity.ts` 驗證 Access JWT 與 mTLS 指紋、`relay.ts` 為 Durable Object 轉送實作。
+- **轉送層（`apps/web/worker/`）**：`index.ts` 為入口，依網址把連線分給 `/ws`（瀏覽器）與 `/link`（本機端）；`route.ts` 依轉送狀態轉送訊框，並處理探測逾時、離線判定與關閉碼；`identity.ts` 驗證 Access JWT 與 mTLS 指紋、`relay.ts` 為 Durable Object 轉送實作。
 
 ### 5. Remote MCP、Plugin、Wiki 與資料移轉
 
@@ -180,7 +180,7 @@ sequenceDiagram
 | `src/features/wiki/` | `bun run e2e:wiki` |
 | `src/features/transfer/` | `bun test test/features/transfer/`（跨平台匯出匯入見 `.github/workflows/transfer-xplat.yml`） |
 | `apps/web/` 樣式、浮層、記帳表單（CSP） | 在 `apps/web/` 執行 `node tools/visual/run.ts`、`node tools/visual/csp.ts`、`node tools/visual/zoom.ts` |
-| `apps/web/` 核准卡、`PinnedDock.tsx`、`decide` | 在 `apps/web/` 執行 `node tools/visual/approval.ts`、`node tools/visual/decide.ts`、`node tools/visual/pager.ts` |
+| `apps/web/` 核准卡（`ApprovalCard.tsx`）、卡片停靠區（`Dock.tsx`）、核准決定（`approval.decide`） | 在 `apps/web/` 執行 `node tools/visual/approval.ts`、`node tools/visual/decide.ts`、`node tools/visual/pager.ts` |
 | `apps/web/` 對話串捲動、下拉整理、輸入框、字體、知識庫返回 | 在 `apps/web/` 依改動對應執行 `scroll.ts`、`pull.ts`、`composer.ts`、`font.ts`、`wiki.ts` |
 
 ## 已知邊界與限制
@@ -188,5 +188,6 @@ sequenceDiagram
 - **單一實例互斥**：`tars serve` 與 `tars chat` 共用 `lock.db`，在終端啟動 `tars chat` 前需先停止常駐服務。
 - **CLI 白名單不自動放行**：在 `src/main.ts` 新增子指令或選項不會自動暴露給對話模型，必須在 `src/features/agent/tars-tool.ts` 明確登記分類規則。
 - **顯示類工具唯一入口**：對模型公開的遠端畫面顯示工具鎖定為 `ui_show`（由測試強制檢查），不另開專用 `*_show` 工具。
+- **作業系統支援**：日常使用只在 Linux 驗證；macOS 與 Windows 目前只驗證資料移轉，腳本沙盒依賴 Linux seccomp，其他平台未驗證。詳見 [`README.md`](README.md)「作業系統支援範圍」。
 - **瀏覽器實機限制**：`apps/web/tools/visual/` 使用本機 Chromium 驗證；iPhone Safari 的橡皮筋捲動、主畫面模式（standalone）手勢返回與軟鍵盤互動需於實機手動確認。
 - **外部歷史開發紀錄**：部分 commit 或 `apps/web/README.md` 提及的 `M4/`、`research/`、`*_review.md` 與決策編號（如 `D33`、`S3`）屬於開發期間的私人紀錄，不隨公開 repo 附帶。

@@ -69,8 +69,14 @@ flowchart LR
 | --- | --- |
 | `bun run check` 完整檢查 | `gitleaks`、`osv-scanner`（格式化 `oxfmt` 與 lint `oxlint` 由 devDependencies 提供） |
 | `apps/web/tools/visual/*.ts` 視覺與無障礙檢查 | 本機 Chromium（預設 `/usr/bin/chromium`，可用 `CHROMIUM` 環境變數覆寫） |
-| `tars serve` 本機常駐 | 已登入的 Linux 桌面 session（D-Bus + 已解鎖的 gnome-keyring） |
+| `tars serve` 本機常駐 | 已登入的桌面 session 與作業系統 keyring；Linux 為 D-Bus + 已解鎖的 gnome-keyring |
 | 重新產生網頁圖示 | `rsvg-convert`、ImageMagick（`magick`） |
+
+### 作業系統支援範圍
+
+日常使用與完整驗證目前只在 Linux 上進行。macOS 與 Windows 上已有驗證的只有資料移轉：`.github/workflows/transfer-xplat.yml` 在三個平台跑匯出匯入測試，並把 Linux 的匯出檔拿到 macOS 與 Windows 匯入。
+
+金鑰透過 `Bun.secrets` 存進作業系統 keyring（`src/core/secrets.ts`），程式本身不限定平台。腳本沙盒則依賴 Linux 的 seccomp（`src/features/script/seccomp.ts`），在 macOS 與 Windows 上能否執行腳本尚未驗證。換到其他平台後，先實際跑一支腳本確認。
 
 ## 快速開始
 
