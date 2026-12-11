@@ -14,6 +14,8 @@ import { TarsError } from "../../../src/core/exit.ts";
 import { sha256 } from "../../../src/core/hash.ts";
 import {
   approve,
+  approveShown,
+  openReview,
   type ApproveContext,
   type ApproveOutcome,
 } from "../../../src/features/script/approve.ts";
@@ -191,7 +193,30 @@ describe("approve", () => {
     const evidence = join(scripts, "..", "workspace", ".evidence", "probe");
     mkdirSync(evidence, { recursive: true });
     writeFileSync(join(evidence, "trial.json"), "{}");
-    await recordTrial(submission, ["--title", "private text"], { ...RESULT, exit: 3 }, new Date());
+    await recordTrial(
+      submission,
+      { args: ["--title", "private text"] },
+      { ...RESULT, exit: 3 },
+      new Date("2026-11-16T03:00:00Z"),
+    );
+    await recordTrial(
+      submission,
+      { args: ["query"], outReadOnly: true, outPath: "out/market", outEmpty: false },
+      RESULT,
+      new Date("2026-11-16T03:01:00Z"),
+    );
+    await recordTrial(
+      submission,
+      {
+        args: ["query"],
+        outReadOnly: true,
+        outPath: ".evidence/probe",
+        outEmpty: false,
+        writerExit: 3,
+      },
+      RESULT,
+      new Date("2026-11-16T03:02:00Z"),
+    );
     await attachReview(submission, "tried an empty title\n", new Date());
     const outcome = await go(["n", "probe"]);
     expect(outcome).toEqual({
@@ -204,11 +229,38 @@ describe("approve", () => {
     expect(script.version).toBe(submission.version);
     const record = approvalOf(script);
     expect(record.gate1).toEqual({ time: submission.gate1Time, packages: 0 });
-    expect(record.gate2.trials.map((t) => [t.argsSha256, t.exit])).toEqual([
-      [sha256(JSON.stringify(["--title", "private text"])), 3],
+    expect(record.gate2.trials).toEqual([
+      {
+        time: "2026-11-16T03:00:00.000Z",
+        argsSha256: sha256(JSON.stringify(["--title", "private text"])),
+        exit: 3,
+        outReadOnly: false,
+      },
+      {
+        time: "2026-11-16T03:01:00.000Z",
+        argsSha256: sha256(JSON.stringify(["query"])),
+        exit: 0,
+        outReadOnly: true,
+        outPath: "out/market",
+        outEmpty: false,
+      },
+      {
+        time: "2026-11-16T03:02:00.000Z",
+        argsSha256: sha256(JSON.stringify(["query"])),
+        exit: 0,
+        outReadOnly: true,
+        outPath: ".evidence/probe",
+        outEmpty: false,
+        writerExit: 3,
+      },
     ]);
     expect(record.gate2.review?.report).toBe("tried an empty title\n");
-    expect(record.gate3).toEqual({ liveRuns: [], newPackages: [], replaced: null });
+    expect(record.gate3).toEqual({
+      liveRuns: [],
+      newPackages: [],
+      replaced: null,
+      via: { kind: "terminal" },
+    });
     expect(JSON.stringify(record)).not.toContain("private text");
     expect(staged(scripts)).toEqual([]);
     expect(existsSync(evidence)).toBe(false);
@@ -243,7 +295,7 @@ describe("approve", () => {
     const bare = context([]);
     await approve("probe", bare.ctx);
     expect(warnings(bare.terminal).at(-1)).toContain("nothing from gate 2 counts");
-    await recordTrial(submission, [], RESULT, new Date());
+    await recordTrial(submission, { args: [] }, RESULT, new Date());
     await attachReview(submission, "ok\n", new Date());
     const backed = context([]);
     await approve("probe", backed.ctx);
@@ -713,5 +765,133 @@ describe("tars script approve", () => {
     const deps = testDeps({ env, openTerminal: () => scriptedTerminal([]) });
     expect(await run(["script", "approve", "probe"], deps)).toBe(1);
     expect(deps.io.stderr.join("\n")).toContain("nothing is submitted for probe");
+  });
+});
+
+describe("approve from the page", () => {
+  const WEB = {
+    kind: "web",
+    conn: "11111111-1111-4111-8111-111111111111",
+    action: "3b241101-e2bb-4255-8caf-4136c566a962",
+    ua: "Firefox",
+  } as const;
+  const NO_RECORD = async () => undefined;
+  const opened = async (ctx: ApproveContext) => {
+    const o = await openReview("probe", ctx);
+    if (o.kind !== "review") throw new Error(`not a review: ${o.kind}`);
+    return o;
+  };
+
+  test("shows what the terminal shows, and installs it with the page and the connection on record", async () => {
+    const { scripts, context } = world();
+    const submission = await submitted(scripts, V1);
+    await attachReview(submission, "looked fine\n", new Date());
+    const terminal = context([]);
+    await approve("probe", terminal.ctx);
+    const shown = await opened(context([]).ctx);
+    expect(text(terminal.terminal).startsWith(shown.text)).toBe(true);
+    const outcome = await approveShown(
+      "probe",
+      { digest: shown.digest, typed: " probe ", via: WEB },
+      context([]).ctx,
+      NO_RECORD,
+    );
+    expect(outcome).toEqual({
+      kind: "approved",
+      version: submission.version,
+      reused: false,
+      pending: "removed",
+    });
+    const record = approvalOf(await expectInstalled(scripts, V1));
+    expect(record.gate3.via).toEqual(WEB);
+    expect(record.gate3.liveRuns).toEqual([]);
+    expect(record.gate2.review?.report).toBe("looked fine\n");
+    expect(staged(scripts)).toEqual([]);
+  });
+
+  test("commit runs before current moves; when it throws, nothing goes live and the submission stays", async () => {
+    const { scripts, context, layout } = world();
+    const first = await submitted(scripts, V1);
+    await approveShown(
+      "probe",
+      { digest: (await opened(context([]).ctx)).digest, typed: "probe", via: WEB },
+      context([]).ctx,
+      NO_RECORD,
+    );
+    const second = await submitted(scripts, V2);
+    const seen: unknown[] = [];
+    const shown = await opened(context([]).ctx);
+    const failing = approveShown(
+      "probe",
+      { digest: shown.digest, typed: "probe", via: WEB },
+      context([]).ctx,
+      async (version, replaced) => {
+        seen.push(version, replaced, (await loadScript(layout, "probe")).version);
+        throw new Error("disk full");
+      },
+    );
+    await expect(failing).rejects.toThrow("disk full");
+    expect(seen).toEqual([second.version, first.version, first.version]);
+    expect((await loadScript(layout, "probe")).version).toBe(first.version);
+    expect(await readSubmission(scripts, "probe")).toEqual(second);
+  });
+
+  test("the digest does not follow the clock", async () => {
+    const { scripts, context } = world();
+    await submitted(scripts, V1);
+    const later = context([]).ctx;
+    const shown = await opened(context([]).ctx);
+    const after = await opened({ ...later, now: () => new Date(Date.now() + 72 * 3_600_000) });
+    expect(after.text).not.toBe(shown.text);
+    expect(after.digest).toBe(shown.digest);
+  });
+
+  test("a report attached after the page showed it changes the digest, and nothing is installed", async () => {
+    const { scripts, context } = world();
+    const submission = await submitted(scripts, V1);
+    const shown = await opened(context([]).ctx);
+    await attachReview(submission, "a different report\n", new Date());
+    expect(
+      await approveShown(
+        "probe",
+        { digest: shown.digest, typed: "probe", via: WEB },
+        context([]).ctx,
+        NO_RECORD,
+      ),
+    ).toEqual({ kind: "changed" });
+    expect(existsSync(join(scripts, "library"))).toBe(false);
+    expect(await readSubmission(scripts, "probe")).toEqual(submission);
+  });
+
+  test("a new submission after the page showed the old one is not approved", async () => {
+    const { scripts, context } = world();
+    await submitted(scripts, V1);
+    const shown = await opened(context([]).ctx);
+    await submitted(scripts, V2);
+    expect(
+      await approveShown(
+        "probe",
+        { digest: shown.digest, typed: "probe", via: WEB },
+        context([]).ctx,
+        NO_RECORD,
+      ),
+    ).toEqual({ kind: "changed" });
+    expect(existsSync(join(scripts, "library"))).toBe(false);
+  });
+
+  test("another name declines without reading anything", async () => {
+    const { scripts, context } = world();
+    const submission = await submitted(scripts, V1);
+    const shown = await opened(context([]).ctx);
+    expect(
+      await approveShown(
+        "probe",
+        { digest: shown.digest, typed: "probes", via: WEB },
+        context([]).ctx,
+        NO_RECORD,
+      ),
+    ).toEqual({ kind: "declined", reason: "name did not match" });
+    expect(existsSync(join(scripts, "library"))).toBe(false);
+    expect(await readSubmission(scripts, "probe")).toEqual(submission);
   });
 });

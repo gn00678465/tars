@@ -37,10 +37,10 @@ import {
 } from "../script/out-dir.ts";
 import { cutUtf8 } from "./bytes.ts";
 import type { ToolOutcome } from "./tools.ts";
-import type { ApprovalFields } from "./types.ts";
+import type { ScriptApprovalFields, ToolSpec } from "./types.ts";
 
 /** The approval card's fields that come from the script; the approval adds its id and expiry. */
-export type ScriptFields = Omit<ApprovalFields, "approvalId" | "expiresAt">;
+export type ScriptFields = Omit<ScriptApprovalFields, "approvalId" | "expiresAt">;
 
 export type Classified =
   | { readonly kind: "allow"; readonly canonicalArgv: string[]; readonly timeoutMs: number }
@@ -90,6 +90,179 @@ class Tokens {
   }
 }
 
+export interface Subcommand {
+  /** argv 開頭的字，例如 "script search"；cost 只有一個字。 */
+  readonly head: string;
+  /** 給模型看的用法，一行。 */
+  readonly usage: string;
+  classify(rest: readonly string[], ctx: ClassifyContext): Classified | Promise<Classified>;
+}
+
+/** The allowlist: classify looks a call up here, and the tars tool's description lists it. */
+export const SUBCOMMANDS: readonly Subcommand[] = [
+  {
+    head: "script search",
+    usage: "script search <字>… [--json]",
+    classify: (rest) => search(rest),
+  },
+  {
+    head: "script list",
+    usage: "script list [--json]",
+    classify: (rest) => jsonOnly(["script", "list"], rest),
+  },
+  {
+    head: "script show",
+    usage: "script show <名稱> [--json]",
+    classify: (rest) => show(rest),
+  },
+  {
+    head: "script run",
+    usage: `script run <名稱> [--timeout <秒，1 到 ${RUN_MAX_S}，預設 ${RUN_DEFAULT_S}>] [--out out/<子目錄>] [-- <參數>…]`,
+    classify: (rest, ctx) => run(rest, ctx),
+  },
+  {
+    head: "secret list",
+    usage: "secret list [--json]",
+    classify: (rest) => jsonOnly(["secret", "list"], rest),
+  },
+  { head: "cost", usage: "cost [--json]", classify: (rest) => jsonOnly(["cost"], rest) },
+  {
+    head: "models list",
+    usage: "models list [--json]",
+    classify: (rest) => jsonOnly(["models", "list"], rest),
+  },
+  {
+    head: "wiki search",
+    usage:
+      "wiki search <查詢> [--also <詞>]… [--since <日期>] [--until <日期>] [--limit <n>] [--json]",
+    classify: (rest) => wikiSearch(rest),
+  },
+  {
+    head: "wiki list",
+    usage: "wiki list [<分類>] [--json]",
+    classify: (rest) => wikiOne(rest, "list", (v) => CATEGORIES.includes(v as Category), true),
+  },
+  {
+    head: "wiki show",
+    usage: "wiki show <分類>/<名稱> [--json]",
+    classify: (rest) => wikiOne(rest, "show", (v) => parsePagePath(v) === v),
+  },
+  {
+    head: "wiki source",
+    usage: "wiki source <對話>/<回合> [--json]",
+    classify: (rest) => wikiOne(rest, "source", (v) => SOURCE_ARG.test(v)),
+  },
+  {
+    head: "wiki status",
+    usage: "wiki status",
+    classify: (rest) =>
+      rest.length === 0 ? allow(["wiki", "status"]) : refuse("wiki status 不接受參數"),
+  },
+];
+
+/** Made once from the allowlist, so the description and classify cannot drift apart. */
+const TARS_DESCRIPTION = [
+  '執行白名單內的一個 tars 子指令。argv 是 tars 之後的參數，例如 ["script", "search", "天氣"]。可用的子指令：',
+  ...SUBCOMMANDS.map((s) => `- ${s.usage}`),
+  "選項只接受「--名稱 值」兩個元素的寫法。白名單以外的子指令一律被擋下。",
+].join("\n");
+
+const paging = {
+  offset: { type: "integer", minimum: 1, description: "第幾行開始，從 1 起；預設 1" },
+  limit: { type: "integer", minimum: 1, maximum: 2000, description: "最多幾行；預設 400" },
+};
+
+export const TOOL_SPECS: readonly ToolSpec[] = [
+  {
+    name: "skill_load",
+    description: "讀一個 skill 的 SKILL.md。name 是 skills 索引裡的名稱。內容長時分頁。",
+    inputSchema: {
+      type: "object",
+      properties: { name: { type: "string" }, ...paging },
+      required: ["name"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "file_read",
+    description:
+      "讀 skills 目錄、playbooks 目錄、workspace/out、wiki 目錄底下的一個文字檔。path 是絕對路徑，或相對於 skills 目錄；wiki 的頁面寫 wiki/<分類>/<名稱>.md。內容長時分頁。例如 tars-mode/playbooks/<名稱>.md。",
+    inputSchema: {
+      type: "object",
+      properties: { path: { type: "string" }, ...paging },
+      required: ["path"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "ui_show",
+    description:
+      '在遠端網頁的對話裡顯示一個 A2UI 畫面：表單或顯示資料的畫面。components 是元件的扁平清單（每個有 id 與 component，root 是根），dataModel 是元件用 {"@path": ...} 綁定的資料。有 TextField、DateTimeInput、AccountSelect、Button 的是表單，寫法照 tars-mode/reference/ledger-form.md。沒有這些的是畫面，用來把工具結果排成版面：卡片格線、分頁、摘要、數字與漲跌、走勢圖、折線圖、長條圖、表格、外部連結、在網頁內篩選與排序；元件與寫法照 tars-mode/reference/ui-catalog.md，先讀它再組。畫面的資料不抄：dataModel 裡用 {"@result": 工具呼叫 id, "path": JSON pointer} 引用這個對話中 tars script run、file_read 或 mcp_call 的完整結果，衍生的數字（最後一筆、N 筆前到現在的漲跌、百分比、加總、最大最小）用 {"@calc": ...} 算；dataModel 不能自己寫數字，只能寫標題、說明這類文字。連結網址只能用這個對話取資料工具結果裡原樣出現過的 https 網址。不能給 Vega／Vega-Lite 規格。只在遠端網頁能畫，這次能不能用看最後一個 <tars-status>；終端呼叫畫面會回同樣資料的文字摘要，表單則會失敗。',
+    inputSchema: {
+      type: "object",
+      properties: {
+        components: { type: "array", items: { type: "object" } },
+        dataModel: { type: "object" },
+      },
+      required: ["components"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "tars",
+    description: TARS_DESCRIPTION,
+    inputSchema: {
+      type: "object",
+      properties: { argv: { type: "array", items: { type: "string" } } },
+      required: ["argv"],
+      additionalProperties: false,
+    },
+  },
+  // Frozen with the rest of layer 0 (M5-D15): any change to its bytes is a layer-0 change.
+  {
+    name: "ask_owner",
+    description:
+      "在遠端網頁的輸入框上方顯示一張提問卡，問擁有者 1 到 3 題，每題 2 到 4 個選項，可複選、可自填、可略過；擁有者回答後才回傳結果。只在缺少擁有者的偏好或決定、而且無法從對話與資料判斷時使用，不要用它代替動作核准。只在遠端網頁能用，這次能不能用看最後一個 <tars-status>。",
+    inputSchema: {
+      type: "object",
+      properties: {
+        title: { type: "string", description: "一行說明在問什麼，例如：確認行程偏好" },
+        questions: {
+          type: "array",
+          minItems: 1,
+          maxItems: 3,
+          items: {
+            type: "object",
+            properties: {
+              question: { type: "string" },
+              multiple: { type: "boolean", description: "可複選；預設 false" },
+              options: {
+                type: "array",
+                minItems: 2,
+                maxItems: 4,
+                items: {
+                  type: "object",
+                  properties: {
+                    label: { type: "string" },
+                    description: { type: "string" },
+                    recommended: { type: "boolean" },
+                  },
+                  required: ["label"],
+                  additionalProperties: false,
+                },
+              },
+            },
+            required: ["question", "options"],
+            additionalProperties: false,
+          },
+        },
+      },
+      required: ["title", "questions"],
+      additionalProperties: false,
+    },
+  },
+];
+
 /**
  * Parses argv into a known shape and rebuilds a canonical argv from it; the card, the hash and
  * the child all use that, never the model's own strings, so this parser and commander in the
@@ -100,33 +273,11 @@ export async function classify(argv: unknown, ctx: ClassifyContext): Promise<Cla
   if (!Array.isArray(argv) || argv.length === 0) return refuse("argv 是空的");
   if (!argv.every((a): a is string => typeof a === "string" && !a.includes("\0")))
     return refuse("argv 只能是不含 NUL 的字串");
-  const [a, b] = argv;
-  if (a === "cost") return jsonOnly(["cost"], argv.slice(1));
-  const rest = argv.slice(2);
-  switch (`${a} ${b}`) {
-    case "script search":
-      return search(rest);
-    case "script list":
-    case "secret list":
-    case "models list":
-      return jsonOnly([a as string, b as string], rest);
-    case "script show":
-      return show(rest);
-    case "script run":
-      return run(rest, ctx);
-    case "wiki search":
-      return wikiSearch(rest);
-    case "wiki list":
-      return wikiOne(rest, "list", (v) => CATEGORIES.includes(v as Category), true);
-    case "wiki show":
-      return wikiOne(rest, "show", (v) => parsePagePath(v) === v);
-    case "wiki source":
-      return wikiOne(rest, "source", (v) => SOURCE_ARG.test(v));
-    case "wiki status":
-      return rest.length === 0 ? allow(["wiki", "status"]) : refuse("wiki status 不接受參數");
-    default:
-      return refuse(`${argv.slice(0, 2).join(" ")} 不在白名單上`);
+  for (const sub of SUBCOMMANDS) {
+    const head = sub.head.split(" ");
+    if (head.every((w, i) => argv[i] === w)) return sub.classify(argv.slice(head.length), ctx);
   }
+  return refuse(`${argv.slice(0, 2).join(" ")} 不在白名單上`);
 }
 
 function jsonOnly(head: string[], rest: readonly string[]): Classified {
@@ -287,6 +438,7 @@ async function run(rest: readonly string[], ctx: ClassifyContext): Promise<Class
       return refuse((err as Error).message);
     }
   }
+  const dangerous = dangerousCall(meta.dangerous, args);
   const only = meta.domains.length === 1 ? meta.domains[0] : undefined;
   // A wildcard domain is anyone's subdomain, so it is as open as any host (r64).
   const free =
@@ -294,7 +446,7 @@ async function run(rest: readonly string[], ctx: ClassifyContext): Promise<Class
     only?.kind === "host" &&
     !only.host.startsWith("*.") &&
     realOut === undefined;
-  if (free) return { kind: "allow", canonicalArgv, timeoutMs };
+  if (free && !dangerous) return { kind: "allow", canonicalArgv, timeoutMs };
   const doing = actionText(meta.cards, args);
   const fields = {
     action: "run_script",
@@ -310,12 +462,23 @@ async function run(rest: readonly string[], ctx: ClassifyContext): Promise<Class
     ),
     secret: meta.secret ?? null,
     argv: canonicalArgv,
+    ...(dangerous ? { dangerous: true as const } : {}),
   } as const;
   // The same rule from tars chat: the card is one shape whichever device decides it.
   const problem = approvalProblem(fields);
   if (problem !== undefined)
     return refuse(`核准卡的 ${problem} 超出網頁的上限，沒有建立核准。請減少參數或縮短內容`);
   return { kind: "approve", canonicalArgv, timeoutMs, fields };
+}
+
+/**
+ * The subcommand is argv's first word after --. A script with dangerous subcommands and no word
+ * to compare, or one that starts with -, counts as dangerous: it cannot be told apart (M5-D8).
+ */
+export function dangerousCall(listed: readonly string[], args: readonly string[]): boolean {
+  if (listed.length === 0) return false;
+  const sub = args[0];
+  return sub === undefined || sub.startsWith("-") || listed.includes(sub);
 }
 
 /**
@@ -423,10 +586,12 @@ export function toolText(result: SandboxResult, writesOutside: boolean): ToolOut
       : `結果不明：執行${why}，動作可能已在服務端完成。重做前先用讀取的子指令確認，或問擁有者；同一個動作再執行時會用同一個去重鍵。\n`;
   const text = `${head}exit ${result.exit}\n--- stdout ---\n${result.stdout}\n--- stderr ---\n${result.stderr}`;
   const clipped = cutUtf8(text, OUTPUT_LIMIT);
+  const captured = result.truncated || clipped.length < text.length;
   return {
     status: why !== undefined ? "interrupted" : result.exit === 0 ? "done" : "failed",
     text: clipped,
-    truncated: result.truncated || clipped.length < text.length,
+    truncated: captured,
     exit: result.exit,
+    ...(captured ? { captured: true as const } : {}),
   };
 }

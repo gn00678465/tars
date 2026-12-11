@@ -124,6 +124,166 @@ describe("tars script trial builds a missing venv", () => {
     expect(await run(["script", "trial", "bark-push", "--out", "out/trial"], deps)).toBe(2);
     expect(existsSync(join(data, "workspace", "out", "trial"))).toBe(false);
   });
+
+  test("--read-only-out reads a directory under workspace/out as tars chat reads --out, whatever the launch directory, and makes no evidence directory", async () => {
+    const home = tempHome();
+    const data = join(home, "data");
+    await submitted(join(data, "scripts"), plainScript("bark-push"));
+    const deps = testDeps({
+      cwd: tempHome(),
+      env: { HOME: home, TARS_DATA_DIR: data, PATH: tempHome() },
+    });
+    const out = join(data, "workspace", "out", "market");
+    mkdirSync(out, { recursive: true });
+    expect(await run(["script", "trial", "bark-push", "--read-only-out", "out/market"], deps)).toBe(
+      1,
+    );
+    expect(deps.io.stderr[0]).toBe(`read-only out: ${out}`);
+    expect(existsSync(join(data, "workspace", ".evidence", "bark-push"))).toBe(false);
+  });
+});
+
+describe("tars script trial --read-only-out takes only what tars chat mounts read-only", () => {
+  function launched() {
+    const home = tempHome();
+    const data = join(home, "data");
+    const launch = join(home, "proj");
+    mkdirSync(join(launch, "private"), { recursive: true });
+    mkdirSync(join(data, "workspace", ".evidence", "other"), { recursive: true });
+    mkdirSync(join(data, "workspace", "out"), { recursive: true });
+    const deps = testDeps({
+      cwd: launch,
+      env: { HOME: home, TARS_DATA_DIR: data, PATH: tempHome() },
+    });
+    return { data, launch, deps };
+  }
+
+  test.each([
+    ["a directory under the launch directory, which run --out takes", "launch"],
+    ["a link under workspace/out to the launch directory", "link"],
+    ["a link under workspace/out to this script's own evidence directory", "own"],
+    ["the data directory", "data"],
+  ])("refuses %s", async (_, kind) => {
+    const { data, launch, deps } = launched();
+    await submitted(join(data, "scripts"), plainScript("bark-push"));
+    const link = join(data, "workspace", "out", "linked");
+    symlinkSync(join(launch, "private"), link);
+    const own = join(data, "workspace", ".evidence", "bark-push");
+    mkdirSync(own);
+    symlinkSync(own, join(data, "workspace", "out", "own"));
+    const dir = {
+      launch: join(launch, "private"),
+      link,
+      own: "out/own",
+      data,
+    }[kind] as string;
+    expect(await run(["script", "trial", "bark-push", "--read-only-out", dir], deps)).toBe(1);
+    expect(deps.io.stderr.join("\n")).toContain(`must be under ${join(data, "workspace", "out")}`);
+    expect(deps.io.stderr.join("\n")).not.toContain("read-only out:");
+    expect(existsSync(join(data, "scripts", "pending", "bark-push", "current", "trials"))).toBe(
+      false,
+    );
+  });
+
+  test("refuses a directory that does not exist, and does not make it", async () => {
+    const { data, deps } = launched();
+    await submitted(join(data, "scripts"), plainScript("bark-push"));
+    expect(
+      await run(["script", "trial", "bark-push", "--read-only-out", "out/missing"], deps),
+    ).toBe(1);
+    expect(deps.io.stderr.join("\n")).toContain("does not exist");
+    expect(existsSync(join(data, "workspace", "out", "missing"))).toBe(false);
+  });
+});
+
+describe("tars script trial --read-only-out takes this script's own trial output, and no other .evidence", () => {
+  function launched(env: Record<string, string> = {}) {
+    const home = tempHome();
+    const data = join(home, "data");
+    const evidence = join(data, "workspace", ".evidence");
+    mkdirSync(join(evidence, "other"), { recursive: true });
+    const deps = testDeps({
+      cwd: join(home),
+      env: { HOME: home, TARS_DATA_DIR: data, PATH: tempHome(), ...env },
+    });
+    return { data, evidence, own: join(evidence, "bark-push"), deps };
+  }
+  const trials = (data: string) =>
+    join(data, "scripts", "pending", "bark-push", "current", "trials");
+
+  test("mounts .evidence/<name> as a writable trial left it, relative to the workspace or absolute, and makes nothing", async () => {
+    for (const given of [".evidence/bark-push", "absolute"]) {
+      const { data, own, deps } = launched();
+      await submitted(join(data, "scripts"), plainScript("bark-push"));
+      mkdirSync(own);
+      writeFileSync(join(own, "market.db"), "");
+      const dir = given === "absolute" ? own : given;
+      expect(await run(["script", "trial", "bark-push", "--read-only-out", dir], deps)).toBe(1);
+      expect(deps.io.stderr[0]).toBe(`read-only out: ${own}`);
+      expect(readFileSync(join(own, "market.db"), "utf8")).toBe("");
+    }
+  });
+
+  test.each([
+    ["another script's evidence directory", ".evidence/other", "only this script's own"],
+    ["a directory below its own", ".evidence/bark-push/sub", "only this script's own"],
+    ["the .evidence root", ".evidence", "only this script's own"],
+    [
+      "its own, reached through another's with ..",
+      ".evidence/other/../bark-push/..",
+      "only this script's own",
+    ],
+    ["its own as a link to another's", "link", "must be a directory, not a link"],
+    ["its own before any trial wrote it", "missing", "does not exist"],
+  ])("refuses %s", async (_, given, message) => {
+    const { data, evidence, own, deps } = launched();
+    await submitted(join(data, "scripts"), plainScript("bark-push"));
+    if (given === "link") symlinkSync(join(evidence, "other"), own);
+    else if (given !== "missing") mkdirSync(join(own, "sub"), { recursive: true });
+    const dir = given === "link" || given === "missing" ? ".evidence/bark-push" : given;
+    expect(await run(["script", "trial", "bark-push", "--read-only-out", dir], deps)).toBe(1);
+    expect(deps.io.stderr.join("\n")).toContain(message);
+    expect(deps.io.stderr.join("\n")).not.toContain("read-only out:");
+    expect(existsSync(trials(data))).toBe(false);
+    if (given === "missing") expect(existsSync(own)).toBe(false);
+  });
+
+  test("refuses it in a data directory with no workspace yet, and makes none", async () => {
+    const home = tempHome();
+    const data = join(home, "data");
+    await submitted(join(data, "scripts"), plainScript("bark-push"));
+    const deps = testDeps({ env: { HOME: home, TARS_DATA_DIR: data, PATH: tempHome() } });
+    expect(
+      await run(["script", "trial", "bark-push", "--read-only-out", ".evidence/bark-push"], deps),
+    ).toBe(1);
+    expect(deps.io.stderr.join("\n")).toContain("does not exist");
+    expect(existsSync(join(data, "workspace"))).toBe(false);
+  });
+
+  test("refuses it where the evidence root is a link", async () => {
+    const { data, evidence, deps } = launched();
+    await submitted(join(data, "scripts"), plainScript("bark-push"));
+    const elsewhere = join(tempHome(), "ev");
+    mkdirSync(join(elsewhere, "bark-push"), { recursive: true });
+    rmSync(evidence, { recursive: true });
+    symlinkSync(elsewhere, evidence);
+    expect(
+      await run(["script", "trial", "bark-push", "--read-only-out", ".evidence/bark-push"], deps),
+    ).toBe(1);
+    expect(deps.io.stderr.join("\n")).toContain("must be a directory, not a link");
+    expect(existsSync(trials(data))).toBe(false);
+  });
+
+  test("refuses it for tars chat's child, which mounts only workspace/out", async () => {
+    const { data, own, deps } = launched({ TARS_OUT_ROOT_ONLY: "1" });
+    await submitted(join(data, "scripts"), plainScript("bark-push"));
+    mkdirSync(own);
+    expect(
+      await run(["script", "trial", "bark-push", "--read-only-out", ".evidence/bark-push"], deps),
+    ).toBe(1);
+    expect(deps.io.stderr.join("\n")).toContain(`must be under ${join(data, "workspace", "out")}`);
+    expect(existsSync(trials(data))).toBe(false);
+  });
 });
 
 describe("tars script trial refuses before the sandbox", () => {

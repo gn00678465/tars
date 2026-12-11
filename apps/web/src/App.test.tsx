@@ -4,7 +4,9 @@ import { act } from "react";
 import { afterEach, beforeAll, describe, expect, test, vi } from "vite-plus/test";
 import { App } from "./App.tsx";
 import { button, buttons, render } from "./render.ts";
-import { shortTime } from "./components/time.ts";
+import { hhmm } from "./components/time.ts";
+import { BOUND_NOTE } from "./components/RunSetupMenus.tsx";
+import { tarsMarkSelector } from "./components/TarsMark.tsx";
 import {
   drag,
   frame,
@@ -16,6 +18,7 @@ import {
   noticeTone,
 } from "./testing.ts";
 import { DAMPING, REST_PX } from "./usePullToRefresh.ts";
+import { STATUS } from "./wiki/fixtures.ts";
 
 /** A finger's way that moves the page past the rest. */
 const PULL_PX = REST_PX / DAMPING;
@@ -30,10 +33,31 @@ afterEach(() => {
   document.body.innerHTML = "";
 });
 
+/** The alert collects what came in one task (announce.ts): it speaks on the next one. */
+const tick = () => act(async () => new Promise((r) => setTimeout(r, 0)));
+
+/** A conversation's row in the sidebar, by its title; on a phone the drawer is under the body. */
+const convRow = (title: string) =>
+  [...document.querySelectorAll<HTMLButtonElement>(".side-bar .conv")].find(
+    (b) => b.querySelector("b")?.textContent === title,
+  ) as HTMLButtonElement;
+/** An item of the sidebar's navigation: 新對話, Knowledge, MCP 設定. */
+const navItem = (name: string) =>
+  [...document.querySelectorAll<HTMLButtonElement>('nav[aria-label="主要導覽"] button')].find(
+    (b) => b.textContent === name,
+  ) as HTMLButtonElement;
+const foot = (root: HTMLElement) => root.querySelector(".side-bar .foot2") as HTMLElement | null;
+/** ⋯ in the top bar: the status and spending sheet. */
+const more = (root: HTMLElement) =>
+  root.querySelector<HTMLButtonElement>(
+    '.top-bar [aria-label="開啟系統狀態與花費面板"]',
+  ) as HTMLButtonElement;
+const MORE = '[aria-label="開啟系統狀態與花費面板"]';
+
 test("connects, asks for the list after hello, and shows what the relay says", async () => {
   const h = socketHarness();
   const { root, unmount } = await render(<App socket={h.socket} now={h.now} />);
-  expect(root.textContent).toContain("連線中");
+  expect(foot(root)?.textContent).toBe("連線中");
   await act(async () => h.last().ready());
   expect(
     h
@@ -44,30 +68,50 @@ test("connects, asks for the list after hello, and shows what the relay says", a
   await act(async () =>
     h.last().receive(server("relay.status", { online: true, localSince: 1_800_000_000_000 })),
   );
-  expect(root.querySelector(".conn-pill")?.textContent).toBe("在線");
+  expect(foot(root)?.textContent).toBe("本機在線");
+  expect(foot(root)?.querySelector(".dot")?.className).toBe("dot");
   unmount();
 });
 
-test("the sidebar header carries the TARS mark (the idle sprite's first frame), not the old bars", async () => {
+test("the sidebar header says TARS, not the old bars", async () => {
   const h = socketHarness();
   const { root, unmount } = await render(<App socket={h.socket} now={h.now} />);
   await act(async () => h.last().ready());
-  expect(root.querySelectorAll(".sidebar-header .brand-mark .tars-mark")).toHaveLength(1);
+  expect(root.querySelector(".side-bar .head .brand")?.textContent).toBe("TARS");
+  expect(root.querySelector(`.side-bar .head .brand ${tarsMarkSelector("still")}`)).not.toBeNull();
   expect(root.querySelector(".tars-monolith")).toBeNull();
   unmount();
 });
 
-test("the pill as scene 5: which reconnect in a warn pill; a version mismatch says which side to update", async () => {
+test("TARS is in colour only while the local end is online: the page root says which", async () => {
   const h = socketHarness();
   const { root, unmount } = await render(<App socket={h.socket} now={h.now} />);
-  const pill = () => root.querySelector(".conn-pill") as HTMLElement;
+  const reachOf = () => root.querySelector(".app-viewport")?.getAttribute("data-reach");
+  expect(reachOf()).toBe("connecting");
+  await act(async () => h.last().ready());
+  await act(async () => h.last().receive(server("relay.status", { online: true })));
+  expect(reachOf()).toBe("online");
+  await act(async () => h.last().receive(server("relay.status", { online: false })));
+  expect(reachOf()).toBe("offline");
+  unmount();
+});
+
+test("reconnecting is offline on the foot and named in the sheet; a version mismatch says which side to update", async () => {
+  const h = socketHarness();
+  const { root, unmount } = await render(<App socket={h.socket} now={h.now} />);
   await act(async () => h.last().ready());
   await act(async () => {
     h.last().end(4001);
     await h.advance(1000);
   });
-  expect([pill().className, pill().textContent]).toEqual(["conn-pill warn", "重連中，第 1 次"]);
-  expect(pill().querySelector(".status-dot")?.className).toBe("status-dot active");
+  expect(foot(root)?.textContent).toBe("本機離線");
+  expect(foot(root)?.querySelector(".dot")?.className).toBe("dot off");
+  expect(root.querySelector(".offline-banner")).not.toBeNull();
+  // Which reconnect, in the sheet's connection row.
+  await act(async () => more(root).click());
+  expect(document.querySelector(".sheet-panel")?.textContent).toContain("重連中，第 1 次");
+  await act(async () => document.querySelector<HTMLButtonElement>('[aria-label="關閉"]')?.click());
+  await frame();
   const hello = h
     .last()
     .messages()
@@ -86,17 +130,12 @@ test("the pill as scene 5: which reconnect in a warn pill; a version mismatch sa
       p: { reason: "version", need: "client" },
     });
   });
-  expect([pill().className, pill().textContent]).toEqual([
-    "conn-pill warn",
-    "協定不合，請重新載入頁面重新載入",
-  ]);
   expect(root.querySelector(".composer .reason")?.textContent).toBe("協定不合，請重新載入頁面");
-  // The phone's status button does not say it a second time: a warn dot and 狀態.
-  const phone = root.querySelector(".topbar-right .mobile-only") as HTMLElement;
-  expect([phone.querySelector(".status-dot")?.className, phone.textContent]).toEqual([
-    "status-dot warn",
-    "狀態",
-  ]);
+  // The page is behind: the bar offers the reload, and no offline banner says it a second time.
+  expect(
+    buttons(root.querySelector(".top-bar") as HTMLElement).map((b) => b.textContent),
+  ).toContain("重新載入");
+  expect(root.querySelector(".offline-banner")).toBeNull();
   unmount();
 });
 
@@ -224,21 +263,18 @@ describe("the sidebar and the open conversation", () => {
     return { h, ...r };
   }
   const scroll = (root: HTMLElement) => root.querySelector(".thread-scroll") as HTMLElement;
-  const entry = (root: HTMLElement, title: string) =>
-    [...root.querySelectorAll<HTMLButtonElement>(".conv-item")].find(
-      (b) => b.querySelector(".conv-title")?.textContent === title,
-    ) as HTMLButtonElement;
+  const entry = (_root: HTMLElement, title: string) => convRow(title);
 
   test("before the list arrives it is loading; then 新對話 comes before it", async () => {
     const h = socketHarness();
     const { root, unmount } = await render(<App socket={h.socket} now={h.now} />);
     await act(async () => h.last().ready());
     await act(async () => h.last().receive(server("relay.status", { online: true })));
-    expect(root.querySelector(".conv-skeleton")).not.toBeNull();
+    expect(root.querySelector(".side-bar .skeleton")).not.toBeNull();
     unmount();
     const l = await listed();
-    expect(l.root.querySelector(".conv-skeleton")).toBeNull();
-    const fresh = l.root.querySelector(".new-chat-btn") as HTMLElement;
+    expect(l.root.querySelector(".side-bar .skeleton")).toBeNull();
+    const fresh = navItem("新對話");
     const first = entry(l.root, "對話 0");
     expect(fresh.compareDocumentPosition(first) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     // Nothing started yet: the page says it is connected (11-02).
@@ -252,17 +288,20 @@ describe("the sidebar and the open conversation", () => {
     expect(document.activeElement).toBe(scroll(root));
     const current = entry(root, "對話 30");
     expect(current.getAttribute("aria-current")).toBe("true");
-    expect(current.className).toContain("active");
-    expect(current.querySelector(".sg-tag")?.textContent).toBe("目前");
-    expect(entry(root, "對話 31").querySelector(".sg-tag")).toBeNull();
+    expect(current.className).toBe("conv on");
+    expect(entry(root, "對話 31").className).toBe("conv");
+    expect(entry(root, "對話 31").hasAttribute("aria-current")).toBe(false);
+    // 新對話 is no longer the screen shown.
+    expect(navItem("新對話").hasAttribute("aria-current")).toBe(false);
     unmount();
   });
 
   test("新對話 clears the mark and shows the empty state", async () => {
     const { root, unmount } = await listed();
     await act(async () => entry(root, "對話 1").click());
-    await act(async () => (root.querySelector(".new-chat-btn") as HTMLButtonElement).click());
-    expect(root.querySelector(".conv-item[aria-current]")).toBeNull();
+    await act(async () => navItem("新對話").click());
+    expect(root.querySelector(".side-bar .conv[aria-current]")).toBeNull();
+    expect(navItem("新對話").getAttribute("aria-current")).toBe("page");
     expect(root.querySelector(".empty-state h2")?.textContent).toBe("新對話");
     // 7-19: typing can start at once.
     expect(document.activeElement).toBe(root.querySelector("textarea"));
@@ -274,8 +313,10 @@ describe("the sidebar and the open conversation", () => {
     await act(async () =>
       h.last().receive(server("relay.status", { online: false, lastSeenAt: 1 })),
     );
-    expect(root.querySelector(".conv-offline-box")?.textContent).toContain("本機端離線");
-    expect(root.querySelector(".conn-pill")?.textContent).toContain("本機端離線");
+    expect(root.querySelector(".side-bar .offline-box")?.textContent).toContain("本機端離線");
+    expect(root.querySelector(".side-bar .conv")).toBeNull();
+    expect(foot(root)?.textContent).toBe("本機離線");
+    expect(root.querySelector(".offline-banner")).not.toBeNull();
     unmount();
   });
 
@@ -303,13 +344,16 @@ describe("the sidebar and the open conversation", () => {
       state,
       via: "remote",
     });
+  /** The approval card the dock shows; the dock holds every waiting one (The Dock Rule). */
   const pinnedCard = (root: HTMLElement) =>
-    root.querySelector(".composer-dock .approval-card") as HTMLElement | null;
+    root.querySelector(".composer-dock .dock .approval") as HTMLElement | null;
+  const dockOf = (root: HTMLElement) => root.querySelector(".composer-dock .dock");
 
   test("a screen reader hears a card come to wait, once; and each reply that comes, not old ones", async () => {
     const { h, root, unmount } = await listed();
     const alert = () => root.querySelector(".sr-only[role=alert]") as HTMLElement;
-    const polite = () => root.querySelector(".sr-only[aria-live=polite]") as HTMLElement;
+    const polite = () =>
+      root.querySelector(".app-viewport > .sr-only[aria-live=polite]") as HTMLElement;
     expect([alert().getAttribute("aria-live"), alert().textContent]).toEqual(["assertive", ""]);
     await act(async () => entry(root, "對話 1").click());
     await act(async () =>
@@ -357,13 +401,16 @@ describe("the sidebar and the open conversation", () => {
     expect(polite().textContent).toBe("新回覆");
 
     await act(async () => h.last().receive(request("conv-1")));
+    await tick();
     expect(alert().textContent).toBe(
       "需要核准：執行腳本 push，影響寫外部，不連線。預設焦點在拒絕按鈕。",
     );
     await act(async () => h.last().receive(resolved("approved")));
+    await tick();
     expect(alert().textContent).toBe("");
     // The local end's resend after a reconnect: not new, not said again.
     await act(async () => h.last().receive(request("conv-1")));
+    await tick();
     expect(alert().textContent).toBe("");
     unmount();
   });
@@ -373,11 +420,12 @@ describe("the sidebar and the open conversation", () => {
     const { h, root, unmount } = await listed();
     await act(async () => entry(root, "對話 1").click());
     await act(async () => h.last().receive(request("conv-1")));
+    expect(dockOf(root)).not.toBeNull();
     await act(async () => h.last().receive(resolved("approved")));
-    await act(async () => (root.querySelector(".new-chat-btn") as HTMLButtonElement).click());
-    expect(root.querySelector(".pinned-approvals")).toBeNull();
+    await act(async () => navItem("新對話").click());
+    expect(dockOf(root)).toBeNull();
     await act(async () => entry(root, "對話 2").click());
-    expect(root.querySelector(".pinned-approvals")).toBeNull();
+    expect(dockOf(root)).toBeNull();
     unmount();
   });
 
@@ -387,46 +435,47 @@ describe("the sidebar and the open conversation", () => {
     await act(async () => h.last().receive(request("conv-2")));
     expect(pinnedCard(root)).not.toBeNull();
     await act(async () => h.last().receive(resolved("denied")));
-    expect(root.querySelector(".pinned-approvals")).toBeNull();
+    expect(dockOf(root)).toBeNull();
     unmount();
   });
 
-  test("decided on another device while another waits: it stays with its result until closed", async () => {
+  test("decided on another device while another waits: it leaves the dock, the other is shown alone", async () => {
     const { h, root, unmount } = await listed();
     await act(async () => entry(root, "對話 1").click());
     await act(async () => h.last().receive(request("conv-2")));
     await act(async () => h.last().receive(requestN(3, "conv-3")));
+    expect(root.querySelector(".dock .pager .num")?.textContent).toBe("1／2");
     await act(async () => h.last().receive(resolved("denied")));
     const card = pinnedCard(root) as HTMLElement;
-    expect(card.textContent).toContain("已拒絕（在別處決定）");
-    // Behind the pager, its header names the conversation; the bar keeps 關閉 as ×.
-    expect(root.querySelector(".pager-name")?.textContent).toContain("對話 2");
-    await act(async () =>
-      root.querySelector<HTMLButtonElement>('.pinned-approvals button[aria-label="關閉"]')?.click(),
-    );
-    expect(pinnedCard(root)?.textContent).toContain("s3 @ v1");
+    expect(card.textContent).toContain("s3 @ v1");
+    expect(card.textContent).not.toContain("push @ v1");
+    // One left: no pager, its header names where it is from.
+    expect(root.querySelector(".dock .pager .num")).toBeNull();
+    expect(root.querySelector(".dock .from")?.textContent).toBe("待核准，來自「對話 3」");
     unmount();
   });
 
-  test("decided here while another waits, it stays too, saying it was this device", async () => {
+  test("decided here while another waits: it says it is being sent, then leaves for the other", async () => {
     const { h, root, unmount } = await listed();
     await act(async () => entry(root, "對話 1").click());
     await act(async () => h.last().receive(request("conv-2")));
     await act(async () => h.last().receive(requestN(3, "conv-3")));
     await act(async () =>
       buttons(pinnedCard(root) as HTMLElement)
-        .find((b) => b.textContent === "確認核准寫外部")
+        .find((b) => b.textContent === "允許一次")
         ?.click(),
     );
     const decide = h
       .last()
       .messages()
       .find((m) => m.kind === "approval.decide");
+    expect(decide?.p).toMatchObject({ approvalId: "approval-00000001", decision: "approved" });
+    expect(pinnedCard(root)?.textContent).toContain("送出決定中");
     await act(async () => h.last().receive(server("ack", {}, { re: decide?.id })));
+    expect(pinnedCard(root)?.textContent).toContain("等待結果");
     await act(async () => h.last().receive(resolved("approved")));
-    const card = pinnedCard(root) as HTMLElement;
-    expect(card.textContent).toContain("已核准");
-    expect(card.textContent).not.toContain("在別處決定");
+    expect(pinnedCard(root)?.textContent).toContain("s3 @ v1");
+    expect(root.querySelector(".dock .pager .num")).toBeNull();
     unmount();
   });
 
@@ -436,7 +485,7 @@ describe("the sidebar and the open conversation", () => {
     await act(async () => h.last().receive(request("conv-2")));
     const card = pinnedCard(root) as HTMLElement;
     expect(buttons(card).map((b) => [b.textContent, b.disabled])).toContainEqual([
-      "確認核准寫外部",
+      "允許一次",
       false,
     ]);
     const keys = ["y", "Y", "n", "N", "a", "A", "d", "D", "Enter", " "];
@@ -457,7 +506,7 @@ describe("the sidebar and the open conversation", () => {
   });
 
   describe("approved, then the connection dropped before the ack", () => {
-    const APPROVE = "確認核准寫外部";
+    const APPROVE = "允許一次";
     const pick = (root: HTMLElement, text: string) =>
       buttons(pinnedCard(root) as HTMLElement).find((b) => b.textContent?.startsWith(text));
     const sendApprove = async (h: ReturnType<typeof socketHarness>, root: HTMLElement) => {
@@ -504,7 +553,7 @@ describe("the sidebar and the open conversation", () => {
       await act(async () => h.last().receive(request("conv-2")));
       expect(pick(root, "拒絕")?.disabled).toBe(true);
       expect(pick(root, APPROVE)?.disabled).toBe(false);
-      expect(pinnedCard(root)?.textContent).toContain("你剛才選的是「核准」");
+      expect(pinnedCard(root)?.textContent).toContain("你剛才選的是「允許」");
       unmount();
     });
 
@@ -521,7 +570,7 @@ describe("the sidebar and the open conversation", () => {
     });
   });
 
-  describe("a card of this conversation sits under its tool call", () => {
+  describe("a decided card of this conversation leaves its record under its tool call", () => {
     const T = "turn-00000001";
     const user = { seq: 1, turn: T, kind: "user", text: "記帳", truncated: false };
     const call = {
@@ -551,16 +600,17 @@ describe("the sidebar and the open conversation", () => {
       state: "complete",
     };
     const item = (i: object) => server("item", { item: i }, { conv: "conv-1" });
+    /** The timeline's steps (opened), the record lines and the replies, in the page's order. */
     const order = (root: HTMLElement) =>
       [
         ...root.querySelectorAll(
-          ".thread-scroll .tool-step, .thread-scroll .approval-card, .thread-scroll .msg-assistant-text",
+          ".thread-scroll .tool-step, .thread-scroll .record, .thread-scroll .msg-assistant-text",
         ),
       ].map((e) =>
         e.classList.contains("tool-step")
           ? `tool:${e.querySelector(".tool-step-result")?.textContent}`
-          : e.classList.contains("approval-card")
-            ? "card"
+          : e.classList.contains("record")
+            ? `record:${e.querySelector(".what")?.textContent}`
             : e.textContent,
       );
     async function decidedThenReply(callId: string | undefined) {
@@ -585,21 +635,29 @@ describe("the sidebar and the open conversation", () => {
           p: { approval: { ...req.p.approval, ...(callId === undefined ? {} : { callId }) } },
         } as typeof req),
       );
+      // Waiting, it is in the dock, not the thread.
+      expect(root.querySelector(".thread-scroll .approval")).toBeNull();
+      expect(pinnedCard(root)).not.toBeNull();
       await act(async () => h.last().receive(resolved("approved")));
       await act(async () => h.last().receive(item(result)));
       await act(async () => h.last().receive(item(reply)));
+      // The timeline is closed until its line is pressed (M5-D7).
+      await act(async () =>
+        root.querySelector<HTMLButtonElement>(".thread-scroll button.proc.summary")?.click(),
+      );
       return opened;
     }
 
-    test("by callId: tool row (with its result), the card, then the reply", async () => {
+    test("by callId: tool row (with its result), the record, then the reply", async () => {
       const { root, unmount } = await decidedThenReply("call-00000001");
-      expect(order(root)).toEqual(["tool:完成", "card", "試跑成功"]);
+      expect(order(root)).toEqual(["tool:完成", "record:已核准並放行執行 · push", "試跑成功"]);
+      expect(pinnedCard(root)).toBeNull();
       unmount();
     });
 
     test("without callId (an older local end): after the item last when it came", async () => {
       const { root, unmount } = await decidedThenReply(undefined);
-      expect(order(root)).toEqual(["tool:完成", "card", "試跑成功"]);
+      expect(order(root)).toEqual(["tool:完成", "record:已核准並放行執行 · push", "試跑成功"]);
       unmount();
     });
 
@@ -649,9 +707,12 @@ describe("the sidebar and the open conversation", () => {
     await act(async () => entry(root, "對話 1").click());
     await act(async () => h.last().receive(request("conv-1")));
     await act(async () => h.last().receive(server("relay.status", { online: false })));
-    const card = root.querySelector(".approval-card") as HTMLElement;
-    const decide = card.querySelector(".approval-actions") as HTMLElement;
-    expect(buttons(decide).map((b) => b.disabled)).toEqual([true, true]);
+    const card = pinnedCard(root) as HTMLElement;
+    const decide = card.querySelector(".btns") as HTMLElement;
+    expect(buttons(decide).map((b) => [b.textContent, b.disabled])).toEqual([
+      ["拒絕（預設）", true],
+      ["允許一次", true],
+    ]);
     expect(card.textContent).toContain("離線，無法送出決定");
     unmount();
   });
@@ -661,7 +722,7 @@ describe("the sidebar and the open conversation", () => {
     await act(async () => entry(root, "對話 1").click());
     await act(async () => h.last().receive(request("conv-1")));
     h.socket.send = () => undefined;
-    const card = root.querySelector(".approval-card") as HTMLElement;
+    const card = pinnedCard(root) as HTMLElement;
     await act(async () =>
       buttons(card)
         .find((b) => b.textContent === "拒絕（預設）")
@@ -712,9 +773,11 @@ describe("the sidebar and the open conversation", () => {
       },
     });
   const denyOf = (root: HTMLElement, script: string) =>
-    [...root.querySelectorAll<HTMLElement>(".approval-card")]
+    [...root.querySelectorAll<HTMLElement>(".dock .approval")]
       .find((c) => c.textContent?.includes(`${script} @ `))
-      ?.querySelector<HTMLButtonElement>(".sg-btn-danger");
+      ?.querySelector<HTMLButtonElement>(".deny");
+  const shownScript = (root: HTMLElement) =>
+    root.querySelector(".dock .approval .csub")?.textContent;
 
   /** Whether a screen reader can reach it: nothing above it is aria-hidden or inert. */
   const exposed = (el: Element | null) => {
@@ -737,13 +800,11 @@ describe("the sidebar and the open conversation", () => {
         }));
       const { h, root, unmount } = await listed();
       if (!phone) await act(async () => entry(root, "對話 1").click());
-      const status = document.querySelector<HTMLButtonElement>(
-        phone ? '[aria-label="開啟系統狀態與花費面板"]' : "header .sg-btn.desktop-only",
-      );
-      await act(async () => status?.click());
+      await act(async () => document.querySelector<HTMLButtonElement>(MORE)?.click());
       await frame();
       expect(document.querySelector('[role="dialog"]')).not.toBeNull();
       await act(async () => h.last().receive(requestN(5, "conv-5")));
+      await tick();
       const alert = document.querySelector('[role="alert"][aria-live="assertive"]');
       expect(alert?.textContent).toContain("需要核准：執行腳本 s5");
       expect(exposed(alert)).toBe(true);
@@ -761,12 +822,12 @@ describe("the sidebar and the open conversation", () => {
     touch(scroll(root), "touchcancel", [], [{ y: 190 }]);
     return [moves.some((e) => e.defaultPrevented), pull];
   };
-  /** The same pull from the top edge: the connection pill, no control. */
+  /** The same pull from the top edge: the top bar's title, no control. */
   const pullOnEdge = (root: HTMLElement) => {
-    const pill = root.querySelector(".topbar .conn-pill") as HTMLElement;
-    const moves = drag(pill, PULL_PX + 20, true);
+    const title = root.querySelector(".top-bar .title") as HTMLElement;
+    const moves = drag(title, PULL_PX + 20, true);
     const pull = root.querySelector(".pull-indicator")?.getAttribute("data-pull");
-    touch(pill, "touchcancel", [], [{ y: 190 }]);
+    touch(title, "touchcancel", [], [{ y: 190 }]);
     return [moves.some((e) => e.defaultPrevented), pull];
   };
   const phoneMedia = () =>
@@ -777,8 +838,8 @@ describe("the sidebar and the open conversation", () => {
     }));
 
   test.each([
-    ["the desktop's status Dialog", false, "header .sg-btn.desktop-only"],
-    ["a phone's status Drawer", true, '[aria-label="開啟系統狀態與花費面板"]'],
+    ["the desktop's status Dialog", false, MORE],
+    ["a phone's status Drawer", true, MORE],
     ["a phone's conversation Sheet", true, '[aria-label="展開對話列表"]'],
   ])("no pull behind %s; closed, the pull is back", async (_, phone, opener) => {
     if (phone) phoneMedia();
@@ -805,19 +866,15 @@ describe("the sidebar and the open conversation", () => {
     }
   });
 
-  test("scrolled down, a pull from the bar or the header is taken; from the thread or a button it does not", async () => {
+  test("scrolled down, a pull from the top bar is taken; from the thread or a button it does not", async () => {
     const { root, unmount } = await listed();
     try {
       await act(async () => entry(root, "對話 1").click());
       Object.defineProperty(scroll(root), "scrollTop", { value: 900, configurable: true });
       expect(pullOnEdge(root)).toEqual([true, "ready"]);
-      const info = root.querySelector("[data-pull-edge] .conv-header-info") as HTMLElement;
-      expect(info.closest(".conv-header-bar")).not.toBeNull();
-      expect(drag(info, PULL_PX + 20, true).some((e) => e.defaultPrevented)).toBe(true);
-      touch(info, "touchcancel", [], [{ y: 190 }]);
+      expect(root.querySelector(".top-bar")?.hasAttribute("data-pull-edge")).toBe(true);
       expect(pullOn(root)).toEqual([false, "idle"]);
-      const menu = root.querySelector('.topbar [aria-label="展開對話列表"]') as HTMLElement;
-      expect(drag(menu, PULL_PX + 20).some((e) => e.defaultPrevented)).toBe(false);
+      expect(drag(more(root), PULL_PX + 20).some((e) => e.defaultPrevented)).toBe(false);
       expect(root.querySelector(".pull-indicator")?.getAttribute("data-pull")).toBe("idle");
     } finally {
       unmount();
@@ -830,6 +887,7 @@ describe("the sidebar and the open conversation", () => {
       await act(async () => entry(root, "對話 1").click());
       drag(scroll(root), 40, true);
       await act(async () => h.last().receive(requestN(5, "conv-5")));
+      await tick();
       const alert = document.querySelector('[role="alert"][aria-live="assertive"]');
       const bar = root.querySelector('.pull-indicator[role="status"]');
       expect(alert?.textContent).toContain("需要核准：執行腳本 s5");
@@ -852,7 +910,7 @@ describe("the sidebar and the open conversation", () => {
     unmount();
   });
 
-  test("decided elsewhere behind the pager: it stays shown, and the focus goes to no other card", async () => {
+  test("decided elsewhere behind the pager: the next one shows at once, and a press on it is held at first", async () => {
     const { h, root, unmount } = await listed();
     await act(async () => entry(root, "對話 1").click());
     for (const n of [2, 3]) await act(async () => h.last().receive(requestN(n, `conv-${n}`)));
@@ -866,30 +924,26 @@ describe("the sidebar and the open conversation", () => {
         }),
       ),
     );
-    expect(root.querySelector(".pager-meta")?.textContent).toContain("1/2");
-    expect(denyOf(root, "s3")).toBeUndefined();
-    expect(document.activeElement?.closest(".approval-card")).toBeNull();
-    unmount();
-  });
-
-  test("in this conversation too, the one decided last stays though it came first", async () => {
-    const { h, root, unmount } = await listed();
-    await act(async () => entry(root, "對話 1").click());
-    for (const n of [2, 3, 4, 5]) await act(async () => h.last().receive(requestN(n, "conv-1")));
-    for (const n of [3, 4, 5, 2])
-      await act(async () =>
-        h.last().receive(
-          server("approval.resolved", {
-            approvalId: `approval-0000000${n}`,
-            state: "approved",
-            via: "remote",
-          }),
-        ),
-      );
-    const shown = [...root.querySelectorAll(".thread-scroll .approval-card")].map(
-      (c) => c.querySelector(".approval-subtitle")?.textContent,
-    );
-    expect(shown).toEqual(["s4 @ v1", "s5 @ v1", "s2 @ v1"]);
+    expect(shownScript(root)).toBe("s3 @ v1");
+    expect(root.querySelector(".dock .pager .num")).toBeNull();
+    // The focus stays in the dock, not dropped on the page.
+    expect(document.activeElement?.closest(".dock")).not.toBeNull();
+    // A card put in the place of one that went was not read: a press on it is held for
+    // OTHER_CARD_MS, the wait starting again on each press; once they stop, it goes.
+    const decided = () =>
+      h
+        .last()
+        .messages()
+        .filter((m) => m.kind === "approval.decide");
+    await act(async () => denyOf(root, "s3")?.click());
+    await act(async () => h.advance(999));
+    await act(async () => denyOf(root, "s3")?.click());
+    expect(decided()).toEqual([]);
+    await act(async () => h.advance(1000));
+    await act(async () => denyOf(root, "s3")?.click());
+    expect(decided().map((m) => m.p)).toMatchObject([
+      { approvalId: "approval-00000003", decision: "denied" },
+    ]);
     unmount();
   });
 
@@ -898,18 +952,17 @@ describe("the sidebar and the open conversation", () => {
     await act(async () => entry(root, "對話 1").click());
     const area = root.querySelector("textarea") as HTMLTextAreaElement;
     area.focus();
-    await act(async () => h.last().receive(requestN(2, "conv-2")));
+    await act(async () => h.last().receive(requestN(2, `conv-2`)));
     expect(document.activeElement).toBe(area);
     unmount();
   });
 
-  test("four decided elsewhere: the one decided last stays though it came first", async () => {
+  test("decided elsewhere: those still waiting stay behind the pager in the order they came", async () => {
     const { h, root, unmount } = await listed();
     await act(async () => entry(root, "對話 1").click());
-    // One still waits (6), so the dock is there (owner, 2026-11-26).
     for (const n of [2, 3, 4, 5, 6])
       await act(async () => h.last().receive(requestN(n, `conv-${n}`)));
-    for (const n of [3, 4, 5, 2])
+    for (const n of [3, 4])
       await act(async () =>
         h.last().receive(
           server("approval.resolved", {
@@ -919,48 +972,55 @@ describe("the sidebar and the open conversation", () => {
           }),
         ),
       );
-    // Behind the pager, in the order they came: the first, then each with the next arrow.
+    // The first, then each with the next arrow.
+    const arrow = (name: string) =>
+      root.querySelector<HTMLButtonElement>(`.dock .pager [aria-label="${name}"]`);
     for (;;) {
-      const prev = root.querySelector<HTMLButtonElement>(".pager-prev");
+      const prev = arrow("上一張");
       if (prev === null || prev.getAttribute("aria-disabled") === "true") break;
       await act(async () => prev.click());
     }
     const shown = [];
     for (;;) {
-      const cards = root.querySelectorAll(".composer-dock .approval-card");
-      expect(cards).toHaveLength(1);
-      shown.push(cards[0]?.querySelector(".approval-subtitle")?.textContent);
-      const next = root.querySelector<HTMLButtonElement>(".pager-next");
+      expect(root.querySelectorAll(".composer-dock .approval")).toHaveLength(1);
+      shown.push([shownScript(root), root.querySelector(".dock .pager .num")?.textContent]);
+      const next = arrow("下一張");
       if (next === null || next.getAttribute("aria-disabled") === "true") break;
       await act(async () => next.click());
     }
-    expect(shown).toEqual(["s2 @ v1", "s4 @ v1", "s5 @ v1", "s6 @ v1"]);
+    expect(shown).toEqual([
+      ["s2 @ v1", "1／3"],
+      ["s5 @ v1", "2／3"],
+      ["s6 @ v1", "3／3"],
+    ]);
     unmount();
   });
 
-  test("a waiting card of this conversation is in the thread", async () => {
+  test("a waiting card of this conversation is in the dock, not the thread, and says no origin", async () => {
     const { h, root, unmount } = await listed();
     await act(async () => entry(root, "對話 1").click());
     await act(async () => h.last().receive(request("conv-1")));
-    expect(root.querySelector(".thread-scroll .approval-card")).not.toBeNull();
-    expect(root.querySelector(".composer-dock .approval-card")).toBeNull();
+    expect(pinnedCard(root)).not.toBeNull();
+    expect(root.querySelector(".thread-scroll .approval")).toBeNull();
+    expect(root.querySelector(".dock .from")).toBeNull();
     unmount();
   });
 
-  test("one from another conversation is pinned above the composer, says where, and jumps there", async () => {
+  test("one from another conversation is in the dock, says where, and jumps there", async () => {
     const { h, root, unmount } = await listed();
     await act(async () => entry(root, "對話 1").click());
     await act(async () => h.last().receive(request("conv-2")));
-    const pinned = root.querySelector(".composer-dock .approval-card") as HTMLElement;
-    expect(pinned.querySelector(".approval-origin-bar")?.textContent).toContain("對話 2");
-    expect(entry(root, "對話 2").querySelector(".sg-tag.wait")?.textContent).toBe("待核准");
+    expect(root.querySelector(".dock .from")?.textContent).toBe("待核准，來自「對話 2」");
+    expect(entry(root, "對話 2").querySelector(".pend")?.textContent).toBe("待核准");
     await act(async () =>
-      buttons(pinned)
+      buttons(dockOf(root) as HTMLElement)
         .find((b) => b.textContent === "跳至該對話")
         ?.click(),
     );
     expect(entry(root, "對話 2").getAttribute("aria-current")).toBe("true");
-    expect(root.querySelector(".thread-scroll .approval-card")).not.toBeNull();
+    // Now this conversation's: still in the dock, without the origin.
+    expect(pinnedCard(root)).not.toBeNull();
+    expect(root.querySelector(".dock .from")).toBeNull();
     unmount();
   });
 });
@@ -1004,11 +1064,13 @@ test("spend says 本期 and 估 until status says the period and source; a table
       }),
     );
   });
-  await act(async () => (root.querySelector(".topbar-right .sg-btn") as HTMLButtonElement).click());
+  await act(async () => more(root).click());
   const sheet = document.querySelector(".sheet-panel") as HTMLElement;
   expect(sheet.textContent).not.toMatch(/本月|累計/);
   expect(sheet.textContent?.match(/本期 1\.00 \/ [0-9,]+ USD 估/g)).toHaveLength(2);
-  await act(async () => (root.querySelector(".conv-item") as HTMLButtonElement).click());
+  await act(async () => document.querySelector<HTMLButtonElement>('[aria-label="關閉"]')?.click());
+  await frame();
+  await act(async () => convRow("甲").click());
   const usage = (costSource: string) => ({
     seq: 2,
     turn: "t",
@@ -1029,6 +1091,10 @@ test("spend says 本期 and 估 until status says the period and source; a table
         ),
       ),
   );
+  const line = () => root.querySelector<HTMLButtonElement>(".thread-scroll button.usage");
+  expect(line()?.textContent).toContain("估");
+  // Its figures open from the line.
+  await act(async () => line()?.click());
   expect(root.querySelector(".msg-usage-line")?.textContent).toContain("USD 估");
   await act(async () =>
     h
@@ -1041,7 +1107,7 @@ test("spend says 本期 and 估 until status says the period and source; a table
         ),
       ),
   );
-  expect(root.querySelector(".msg-usage-line")?.textContent).not.toContain("估");
+  expect(line()?.textContent).not.toContain("估");
   unmount();
 });
 
@@ -1089,7 +1155,7 @@ describe("the / menu and the certificate, from status", () => {
       ],
     });
     await type("/");
-    const names = [...root.querySelectorAll(".slash-cmd")].map((e) => e.textContent);
+    const names = [...root.querySelectorAll(".composer .slash .cmd")].map((e) => e.textContent);
     expect(names).toEqual(["/new", "/cost", "/help", "/tars-mode", "/memory"]);
     await type("/tars-mode 記一筆");
     await key("Enter");
@@ -1111,35 +1177,31 @@ describe("the / menu and the certificate, from status", () => {
     unmount();
   });
 
-  test("a certificate within 30 days is warned on the bar and dated in the sheet", async () => {
+  test("a certificate within 30 days is warned on ⋯ and dated in the sheet", async () => {
+    /** The warn dot on ⋯ and what it says to a screen reader. */
+    const warned = (root: HTMLElement) => {
+      const id = more(root).getAttribute("aria-describedby");
+      return [
+        more(root).querySelector(".dot.off") !== null,
+        id === null ? undefined : document.getElementById(id)?.textContent,
+      ];
+    };
     const { root, unmount } = await ready({ certExpiresAt: 1_800_000_000_000 + 10 * DAY });
-    const bar = root.querySelector(".topbar-right .desktop-only") as HTMLButtonElement;
-    expect(bar.textContent).toBe("憑證剩 10 天");
-    await act(async () => bar.click());
+    expect(warned(root)).toEqual([true, "憑證剩 10 天"]);
+    await act(async () => more(root).click());
     const sheet = document.querySelector(".sheet-panel") as HTMLElement;
     expect(sheet.textContent).toContain("本機端憑證30 天內到期");
     expect(sheet.textContent).toContain("（剩 10 天）");
-    // On a phone the button says it too, with a warn dot.
-    const phone = root.querySelector(".topbar-right .mobile-only") as HTMLElement;
-    expect([phone.querySelector(".status-dot")?.className, phone.textContent]).toEqual([
-      "status-dot warn",
-      "憑證剩 10 天",
-    ]);
-    // The sidebar footer carries it too (1-05).
-    const tag = root.querySelector(".sidebar-footer .sg-tag") as HTMLElement;
-    expect([tag.className, tag.textContent]).toEqual(["sg-tag warn", "憑證剩 10 天"]);
     unmount();
     const far = await ready({ certExpiresAt: 1_800_000_000_000 + 90 * DAY });
-    expect(far.root.querySelector(".topbar-right .desktop-only")?.textContent).toBe("花費與模型");
-    const ok = far.root.querySelector(".sidebar-footer .sg-tag") as HTMLElement;
-    expect([ok.className, ok.textContent]).toEqual(["sg-tag", "連線憑證正常"]);
+    expect(warned(far.root)).toEqual([false, undefined]);
     far.unmount();
     const gone = await ready({ certExpiresAt: 1_800_000_000_000 - DAY });
-    expect(gone.root.querySelector(".sidebar-footer .sg-tag")?.className).toBe("sg-tag error");
+    expect(warned(gone.root)).toEqual([true, "憑證已過期"]);
     gone.unmount();
-    // Not said yet: no footer.
+    // Not said yet: nothing to warn of.
     const unknown = await ready({});
-    expect(unknown.root.querySelector(".sidebar-footer")).toBeNull();
+    expect(warned(unknown.root)).toEqual([false, undefined]);
     unknown.unmount();
   });
 });
@@ -1164,17 +1226,18 @@ describe("the drawer and the status sheet hold the focus; Esc closes them", () =
     const { root, unmount } = await render(<App socket={h.socket} now={h.now} />);
     await act(async () => h.last().ready());
     const menu = root.querySelector('[aria-label="展開對話列表"]') as HTMLButtonElement;
-    // A popup under document.body, kept there closed and inert: Tab and a screen reader skip it.
-    const drawer = document.querySelector(".sidebar") as HTMLElement;
-    expect(drawer.hasAttribute("inert")).toBe(true);
+    // Closed, the drawer is not in the page: Tab and a screen reader cannot reach it.
+    expect(document.querySelector(".side-bar")).toBeNull();
     menu.focus();
     await act(async () => menu.click());
     await frame();
+    const drawer = document.querySelector(".side-bar") as HTMLElement;
     expect(drawer.getAttribute("role")).toBe("dialog");
-    expect(drawer.hasAttribute("inert")).toBe(false);
+    expect(drawer.getAttribute("aria-label")).toBe("對話列表");
     expect(drawer.contains(document.activeElement)).toBe(true);
     await press("Escape");
-    expect(drawer.hasAttribute("inert")).toBe(true);
+    await frame();
+    expect(document.querySelector(".side-bar")).toBeNull();
     expect(document.activeElement).toBe(menu);
     unmount();
     vi.unstubAllGlobals();
@@ -1184,10 +1247,11 @@ describe("the drawer and the status sheet hold the focus; Esc closes them", () =
     const h = socketHarness();
     const { root, unmount } = await render(<App socket={h.socket} now={h.now} />);
     await act(async () => h.last().ready());
-    const side = root.querySelector(".sidebar") as HTMLElement;
+    const side = root.querySelector(".side-bar") as HTMLElement;
     expect(side.getAttribute("role")).toBeNull();
+    expect(side.getAttribute("aria-label")).toBe("對話列表");
     await press("Escape");
-    expect(side.classList.contains("collapsed")).toBe(false);
+    expect(root.querySelector(".side-bar")).toBe(side);
     unmount();
   });
 
@@ -1195,7 +1259,7 @@ describe("the drawer and the status sheet hold the focus; Esc closes them", () =
     const h = socketHarness();
     const { root, unmount } = await render(<App socket={h.socket} now={h.now} />);
     await act(async () => h.last().ready());
-    const opener = root.querySelector(".topbar-right .desktop-only") as HTMLButtonElement;
+    const opener = more(root);
     opener.focus();
     await act(async () => opener.click());
     await frame();
@@ -1209,7 +1273,7 @@ describe("the drawer and the status sheet hold the focus; Esc closes them", () =
   });
 });
 
-test("往返延遲: measured from connecting, every half minute, and when the sheet opens; shown in the top bar", async () => {
+test("往返延遲: measured from connecting, every half minute, and when the sheet opens; shown on the sidebar's foot", async () => {
   // The frames too: Base UI asks for one when the sheet opens, and jsdom would build its frame
   // loop on the faked setInterval, which stops every later frame in this file. Nothing focused
   // leaves the page while they are faked, so jsdom's focus fixup does not start that loop here.
@@ -1226,9 +1290,8 @@ test("往返延遲: measured from connecting, every half minute, and when the sh
         .last()
         .messages()
         .filter((m) => m.kind === "status.get");
-    const pill = () => root.querySelector(".conn-pill") as HTMLElement;
     expect(asked()).toHaveLength(1);
-    expect(pill().querySelector(".conn-latency")).toBeNull();
+    expect(foot(root)?.textContent).toBe("本機在線");
     const status = {
       now: 1,
       providers: [],
@@ -1240,23 +1303,17 @@ test("往返延遲: measured from connecting, every half minute, and when the sh
     // A status nobody asked for (a broadcast) does not count.
     await act(async () => h.advance(100));
     await act(async () => h.last().receive(server("status", status)));
-    expect(pill().querySelector(".conn-latency")).toBeNull();
+    expect(foot(root)?.textContent).toBe("本機在線");
     await act(async () => h.advance(80));
     await act(async () => h.last().receive(server("status", status, { re: asked()[0]?.id ?? "" })));
-    const latency = pill().querySelector(".conn-latency") as HTMLElement;
-    expect([pill().textContent, latency.getAttribute("aria-hidden")]).toEqual([
-      "在線180 ms",
-      "true",
-    ]);
+    expect(foot(root)?.textContent).toBe("本機在線 · 延遲 180 ms");
 
     await act(async () => void vi.advanceTimersByTime(29_999));
     expect(asked()).toHaveLength(1);
     await act(async () => void vi.advanceTimersByTime(1));
     expect(asked()).toHaveLength(2);
 
-    await act(async () =>
-      (root.querySelector(".topbar-right .desktop-only") as HTMLButtonElement).click(),
-    );
+    await act(async () => more(root).click());
     expect(asked()).toHaveLength(3);
     const sheet = document.querySelector(".sheet-panel") as HTMLElement;
     expect(sheet.textContent).toContain("往返延遲180 ms");
@@ -1266,7 +1323,20 @@ test("往返延遲: measured from connecting, every half minute, and when the sh
   }
 });
 
-describe("another model: chosen for a new conversation, or continuing one", () => {
+/** The composer's model button (RunSetup), with its effort when the model takes one. */
+const modelPill = (root: HTMLElement) =>
+  root.querySelector<HTMLButtonElement>(".composer .pill.model") as HTMLButtonElement | null;
+/** The model menu (RunSetupMenus' ModelMenu): a popover on a desktop, a drawer on a phone. */
+const modelMenu = () => document.querySelector<HTMLElement>(".run-menu.model-menu");
+/** A model in the open menu, by its label. */
+const modelItem = (label: string) =>
+  [...document.querySelectorAll<HTMLButtonElement>(".model-menu .item")].find(
+    (b) => b.querySelector("b")?.textContent === label,
+  ) as HTMLButtonElement;
+const topTitle = (root: HTMLElement) => root.querySelector(".top-bar .title b")?.textContent;
+const topSub = (root: HTMLElement) => root.querySelector(".top-bar .title .sub")?.textContent;
+
+describe("another model: chosen for a new conversation, or forked from a reply", () => {
   const MODELS = [
     { provider: "anthropic", id: "model-a", label: "Model A", window: 200_000, isDefault: true },
     { provider: "anthropic", id: "model-b", label: "Model B", window: 100_000, isDefault: false },
@@ -1280,9 +1350,32 @@ describe("another model: chosen for a new conversation, or continuing one", () =
       provider: "anthropic",
       model: "model-b",
       updatedAt: 1,
-      parentId: "conv-1",
+      forkOf: "conv-1",
     },
   ];
+  /** 甲's content: a message and a complete reply at Pi entry 7, written at `at`. */
+  const snapshot = (at?: number) =>
+    server(
+      "conv.snapshot",
+      {
+        epoch: "epoch-1",
+        more: false,
+        items: [
+          { seq: 1, turn: "t1", kind: "user", text: "問", truncated: false },
+          {
+            seq: 2,
+            turn: "t1",
+            kind: "assistant",
+            text: "答",
+            truncated: false,
+            state: "complete",
+            entry: 7,
+            ...(at === undefined ? {} : { at }),
+          },
+        ],
+      },
+      { conv: "conv-1" },
+    );
   async function ready(models: boolean) {
     const h = socketHarness();
     const r = await render(<App socket={h.socket} now={h.now} />);
@@ -1316,31 +1409,36 @@ describe("another model: chosen for a new conversation, or continuing one", () =
         .messages()
         .filter((m) => m.kind === "turn.submit")
         .at(-1);
-    return { h, ...r, send, submitted };
+    /** 甲, opened with its content. */
+    const openFirst = async () => {
+      await act(async () => convRow("甲").click());
+      await act(async () => h.last().receive(snapshot()));
+    };
+    const forkButton = () =>
+      r.root.querySelector<HTMLButtonElement>('[aria-label="從此處分叉"]') as HTMLButtonElement;
+    return { h, ...r, send, submitted, openFirst, forkButton };
   }
 
   test("a local end that does not list models: no model control, no error", async () => {
     const { root, unmount } = await ready(false);
-    expect(root.querySelector(".run-seg")).toBeNull();
+    expect(modelPill(root)).toBeNull();
     expect(root.querySelector("[role=alert]:not(.sr-only)")).toBeNull();
     unmount();
   });
 
   test("a new conversation: the default shown, another picked, and the message names it", async () => {
     const { root, send, submitted, unmount } = await ready(true);
-    const seg = root.querySelector(".run-seg") as HTMLButtonElement;
-    expect(seg.textContent).toBe("Model A");
-    await act(async () => seg.click());
-    const menu = document.querySelector('[aria-label="選擇模型與推理強度"]') as HTMLElement;
-    const g = [...menu.querySelectorAll<HTMLButtonElement>(".model-menu-option")].find((b) =>
-      b.textContent?.startsWith("G"),
-    );
-    expect(g?.getAttribute("aria-disabled")).toBe("true");
-    expect(g?.textContent).toContain("這家 provider 沒有 API 金鑰");
-    // A new conversation switches in place: no sheet.
-    await act(async () => button(menu, "Model Bcontext 100K").click());
-    expect(document.querySelector("[aria-labelledby=model-sheet-title]")).toBeNull();
-    expect(root.querySelector(".run-seg")?.textContent).toBe("Model B");
+    const pill = modelPill(root) as HTMLButtonElement;
+    expect(pill.textContent).toBe("Model A");
+    await act(async () => pill.click());
+    expect(modelMenu()).not.toBeNull();
+    const g = modelItem("G");
+    expect(g.disabled).toBe(true);
+    expect(g.textContent).toContain("這家 provider 沒有 API 金鑰");
+    // A new conversation switches in place.
+    await act(async () => modelItem("Model B").click());
+    expect(modelMenu()).toBeNull();
+    expect(modelPill(root)?.textContent).toBe("Model B");
     expect(root.querySelector(".empty-state p")?.textContent).toBe(
       "目前用 Model B。要換模型或推理強度，在輸入框左下角選。送出第一則訊息後，模型就綁在這個對話上。",
     );
@@ -1375,110 +1473,155 @@ describe("another model: chosen for a new conversation, or continuing one", () =
       return { h, ...r };
     };
     const used = await start(MODELS);
-    expect(used.root.querySelector(".run-seg")?.textContent).toBe("Model B");
-    await act(async () => (used.root.querySelector(".new-chat-btn") as HTMLElement).click());
+    expect(modelPill(used.root)?.textContent).toBe("Model B");
+    await act(async () => navItem("新對話").click());
     expect(used.root.querySelector(".empty-state p")?.textContent).toContain("目前用 Model B。");
     used.unmount();
     // Model B can no longer be used: the local end's default.
     const gone = await start(
       MODELS.map((m) => (m.id === "model-b" ? { ...m, unusable: "no_key" } : m)),
     );
-    expect(gone.root.querySelector(".run-seg")?.textContent).toBe("Model A");
+    expect(modelPill(gone.root)?.textContent).toBe("Model A");
     gone.unmount();
-    // Where room is short the maker goes: the composer's button and the list, not the header.
+    // The maker's word goes on the button and under the top bar's name alike (desktop-01).
     const named = await start(
       MODELS.map((m) => (m.id === "model-b" ? { ...m, label: "Claude Model B" } : m)),
     );
-    expect(named.root.querySelector(".run-seg")?.textContent).toBe("Model B");
-    expect(named.root.querySelector(".conv-header-model")?.textContent).toBe("Claude Model B");
+    expect(modelPill(named.root)?.textContent).toBe("Model B");
+    expect(topSub(named.root)).toBe("Model B");
     named.unmount();
     // No models listed: the page says so instead of naming one.
     const none = await start([]);
-    await act(async () => (none.root.querySelector(".new-chat-btn") as HTMLElement).click());
+    await act(async () => navItem("新對話").click());
     expect(none.root.querySelector(".empty-state p")?.textContent).toBe(
       "還沒有可用的模型。請先在本機終端更新模型清單。",
     );
     none.unmount();
   });
 
-  test("/model opens the model menu on a new conversation and the continue sheet on one with messages", async () => {
-    const { root, send, submitted, unmount } = await ready(true);
+  test("T116 (d): /model opens the model menu; in a conversation with content the models are listed but off", async () => {
+    const { root, send, submitted, openFirst, unmount } = await ready(true);
     await send("/model");
-    expect(document.querySelector('[aria-label="選擇模型與推理強度"]')).not.toBeNull();
+    expect(modelMenu()).not.toBeNull();
+    expect(modelItem("Model B").disabled).toBe(false);
+    expect(document.querySelector(".switch-banner")).toBeNull();
     expect(submitted()).toBeUndefined();
-    await act(async () => (root.querySelector(".conv-item") as HTMLButtonElement).click());
+    await act(async () => {
+      document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    });
+    await frame();
+    await openFirst();
     await send("/model");
-    expect(document.querySelector("[aria-labelledby=model-sheet-title]")).not.toBeNull();
+    expect(modelMenu()).not.toBeNull();
+    expect([modelItem("Model A").disabled, modelItem("Model B").disabled]).toEqual([true, true]);
+    expect(document.querySelector(".switch-banner")?.textContent).toBe(
+      "推理強度可隨時調整；已有內容的對話若要換模型，請點回覆下方的分叉鈕。",
+    );
     expect(submitted()).toBeUndefined();
+    expect(modelPill(root)?.textContent).toBe("Model A");
     unmount();
   });
 
-  test("the header names the model and provider; continuing waits for a message", async () => {
-    const { root, unmount } = await ready(true);
-    // List entries name the model by its label, without the maker (1-04).
-    expect(
-      [...root.querySelectorAll(".conv-item .conv-meta span:first-child")].map(
-        (e) => e.textContent,
-      ),
-    ).toEqual(["Model A", "Model B", "接續自「甲」"]);
-    const header = () => root.querySelector(".conv-header-bar") as HTMLElement;
-    const fork = () => button(header(), "以另一個模型接續");
-    // A new conversation: its model, and nothing to carry yet (9-06).
-    expect(header().querySelector(".conv-header-model")?.textContent).toBe("Model A");
-    expect(header().querySelector(".sg-tag")?.textContent).toBe("Anthropic");
-    expect([fork().disabled, fork().title]).toEqual([true, "對話還沒有訊息，直接在輸入框換模型"]);
-    expect(fork().querySelector("svg")).not.toBeNull();
-    await act(async () => (root.querySelector(".conv-item") as HTMLButtonElement).click());
-    expect(header().querySelector(".conv-header-model")?.textContent).toBe("Model A");
-    expect([fork().disabled, fork().title]).toEqual([false, ""]);
+  test("the top bar names the conversation and, under it, its model", async () => {
+    const { root, openFirst, unmount } = await ready(true);
+    // A new conversation: its model, the one the next message goes to.
+    expect([topTitle(root), topSub(root)]).toEqual(["新對話", "Model A"]);
+    await openFirst();
+    expect([topTitle(root), topSub(root)]).toEqual(["甲", "Model A"]);
+    await act(async () => convRow("乙").click());
+    expect([topTitle(root), topSub(root)]).toEqual(["乙", "Model B"]);
     unmount();
   });
 
-  test("continuing: the cost said first, then a new conversation that carries this one", async () => {
-    const { h, root, send, submitted, unmount } = await ready(true);
-    await act(async () => (root.querySelector(".conv-item") as HTMLButtonElement).click());
-    expect(button(root, "以另一個模型接續").getAttribute("aria-expanded")).toBe("false");
-    await act(async () => button(root, "以另一個模型接續").click());
-    expect(button(root, "以另一個模型接續").getAttribute("aria-expanded")).toBe("true");
-    const sheet = document.querySelector("[aria-labelledby=model-sheet-title]") as HTMLElement;
-    expect(sheet.textContent).toContain("來源對話：甲（原模型 Model A）");
-    const a = [...sheet.querySelectorAll<HTMLButtonElement>(".model-option")][0];
-    expect([a?.disabled, a?.textContent?.includes("目前")]).toEqual([true, true]);
-    // Model B, the first one usable, is chosen: 40% of its 100K window.
-    expect(sheet.textContent).toContain("約 40,000 tokens，上限估計");
-    expect(sheet.textContent).toContain("工具輸出不會帶入");
-    await act(async () => button(sheet, "建立接續對話").click());
+  test("T116 (b) after a model is picked from 從此處分叉, the next turn.submit carries fork {conv, entry} and model", async () => {
+    const { root, send, submitted, openFirst, forkButton, unmount } = await ready(true);
+    await openFirst();
+    expect(forkButton().getAttribute("data-fork-entry")).toBe("7");
+    await act(async () => forkButton().click());
+    // The menu is fetched once the page is up (useMenus): it may come a moment after the press.
+    await frame();
+    expect(document.querySelector("#model-menu-title")?.textContent).toBe("從此處分叉");
+    await act(async () => modelItem("Model B").click());
+    expect(modelMenu()).toBeNull();
+    // The page is on the new conversation the first message makes.
     expect(root.querySelector(".empty-state")).not.toBeNull();
-    const banner = root.querySelector(".composer-wrap .task-notice.active") as HTMLElement;
-    expect(banner.textContent).toContain("下一則訊息會用 Model B 開新對話，接續「甲」");
-    expect(banner.textContent).toContain("新對話第一則請求以全價計費");
-    await act(async () => button(banner, "最後 3 回合").click());
+    const banner = root.querySelector(".composer-wrap .fork-bar") as HTMLElement;
+    expect(banner.querySelector(".what")?.textContent).toBe("從「甲」的這則回覆分叉");
+    expect(modelPill(root)?.textContent).toBe("Model B");
     await send("繼續");
-    expect(submitted()?.p).toMatchObject({ from: "conv-1", keepLast: 3 });
-    // Exactly the ref, not the sheet's whole model: toMatchObject let a label and a window through,
-    // and the local end refused the message as bad_message.
+    expect(submitted()?.p.fork).toStrictEqual({ conv: "conv-1", entry: 7 });
+    // Exactly the ref, not the menu's whole model: a label or a window, and the local end
+    // refuses the message as bad_message.
     expect(submitted()?.p.model).toStrictEqual({ provider: "anthropic", id: "model-b" });
-    expect(parseClient(JSON.stringify(submitted())).ok).toBe(true);
     expect(submitted()?.conv).toBeUndefined();
+    expect(parseClient(JSON.stringify(submitted())).ok).toBe(true);
+    unmount();
+  });
+
+  test("a fork refused: still here, with its banner and what to do; 取消 goes back to the conversation", async () => {
+    const { h, root, send, submitted, openFirst, forkButton, unmount } = await ready(true);
+    await openFirst();
+    await act(async () => forkButton().click());
+    await frame();
+    await act(async () => modelItem("Model B").click());
+    await send("繼續");
     const requestId = String(submitted()?.p.requestId);
     await act(async () =>
-      h.last().receive(server("turn", { requestId, state: "rejected", reason: "carry_over_stop" })),
+      h
+        .last()
+        .receive(server("turn", { requestId, state: "rejected", reason: "fork_point_invalid" })),
     );
-    // Refused: still here, with the choice, and what to do next.
     expect(root.querySelector("[role=alert]:not(.sr-only)")?.textContent).toContain(
-      "把帶入範圍改成更少的回合",
+      "這個對話還沒有可以分叉的完整回覆",
     );
-    expect(root.querySelector(".composer-wrap .task-notice.active")).not.toBeNull();
-    await act(async () => button(root, "取消").click());
+    expect(root.querySelector(".composer-wrap .fork-bar")).not.toBeNull();
+    await act(async () =>
+      button(root.querySelector(".composer-wrap .fork-bar") as HTMLElement, "取消").click(),
+    );
     expect(h.last().messages().at(-1)).toMatchObject({ kind: "conv.open", conv: "conv-1" });
-    expect(root.querySelector(".composer-wrap .task-notice.active")).toBeNull();
+    expect(root.querySelector(".composer-wrap .fork-bar")).toBeNull();
     unmount();
   });
 
-  test("no pull behind the model card or the continuing Popover", async () => {
-    const { root, unmount } = await ready(true);
+  test("T116 (c) no 以另一個模型接續 in the top bar or anywhere on the page", async () => {
+    const { root, openFirst, forkButton, unmount } = await ready(true);
+    /** The page's words: its text and what its controls say to a screen reader or on hover. */
+    const words = (el: Element) =>
+      [
+        el.textContent ?? "",
+        ...[...el.querySelectorAll("[aria-label], [title]")].flatMap((e) => [
+          e.getAttribute("aria-label") ?? "",
+          e.getAttribute("title") ?? "",
+        ]),
+      ].join("\n");
+    const none = () => {
+      expect(words(root.querySelector(".top-bar") as HTMLElement)).not.toContain(
+        "以另一個模型接續",
+      );
+      expect(words(document.body)).not.toContain("以另一個模型接續對話");
+    };
+    none();
+    await openFirst();
+    none();
+    // Nor in the menus a conversation with content opens.
+    await act(async () => modelPill(root)?.click());
+    expect(modelMenu()).not.toBeNull();
+    none();
+    await act(async () => {
+      document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    });
+    await frame();
+    await act(async () => forkButton().click());
+    await frame();
+    expect(modelMenu()).not.toBeNull();
+    none();
+    unmount();
+  });
+
+  test("no pull behind the model menu or the fork menu", async () => {
+    const { root, openFirst, forkButton, unmount } = await ready(true);
     try {
-      await act(async () => (root.querySelector(".conv-item") as HTMLButtonElement).click());
+      await openFirst();
       const main = root.querySelector(".thread-scroll") as HTMLElement;
       const pulled = () => {
         const moves = drag(main, PULL_PX + 20, true);
@@ -1486,27 +1629,50 @@ describe("another model: chosen for a new conversation, or continuing one", () =
         return moves.some((e) => e.defaultPrevented);
       };
       expect(pulled()).toBe(true);
-      await act(async () => (root.querySelector(".run-seg") as HTMLButtonElement).click());
-      expect(document.querySelector('[aria-label="選擇模型與推理強度"]')).not.toBeNull();
+      await act(async () => modelPill(root)?.click());
+      expect(modelMenu()).not.toBeNull();
       expect(pulled()).toBe(false);
       await act(async () => {
         document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
       });
       await frame();
-      await act(async () => button(root, "以另一個模型接續").click());
-      expect(document.querySelector("[aria-labelledby=model-sheet-title]")).not.toBeNull();
+      expect(modelMenu()).toBeNull();
+      expect(pulled()).toBe(true);
+      await act(async () => forkButton().click());
+      await frame();
+      expect(document.querySelector("#model-menu-title")?.textContent).toBe("從此處分叉");
       expect(pulled()).toBe(false);
     } finally {
       unmount();
     }
   });
 
-  test("the list says which conversation one continues", async () => {
-    const { root, unmount } = await ready(true);
-    const rows = [...root.querySelectorAll(".conv-item")].map((e) => e.textContent ?? "");
-    expect(rows[1]).toContain("接續自「甲」");
-    expect(rows[0]).not.toContain("接續自");
-    unmount();
+  test("T115 the reply's time under it is HH:MM in the local end's time zone", async () => {
+    const at = Date.UTC(2026, 10, 22, 5, 7);
+    const shown = async (timeZone: string) => {
+      const { h, root, unmount } = await ready(true);
+      await act(async () =>
+        h.last().receive(
+          server("status", {
+            now: at,
+            providers: [],
+            pricesWarn: false,
+            pendingApprovals: 0,
+            turnRunning: false,
+            notify: "ok",
+            timeZone,
+          }),
+        ),
+      );
+      await act(async () => convRow("甲").click());
+      await act(async () => h.last().receive(snapshot(at)));
+      const time = root.querySelector(".thread-scroll .acts .t")?.textContent;
+      const page = root.textContent ?? "";
+      unmount();
+      return [time, page.includes("※")];
+    };
+    expect(await shown("Asia/Taipei")).toEqual(["13:07", false]);
+    expect(await shown("UTC")).toEqual(["05:07", false]);
   });
 });
 
@@ -1561,92 +1727,77 @@ describe("cards from other conversations: set off, and told apart", () => {
       h.last().receive(server("relay.status", { online: true }));
       h.last().receive(server("conv.list.result", { convs: CONVS }));
     });
-    await act(async () =>
-      (
-        [...r.root.querySelectorAll<HTMLButtonElement>(".conv-item")].find((b) =>
-          b.textContent?.startsWith("其他"),
-        ) as HTMLButtonElement
-      ).click(),
-    );
-    const heads = () =>
-      [...r.root.querySelectorAll(".pinned-approvals .approval-origin-bar")].map((e) => ({
-        kind: e.querySelector(".approval-origin-text span")?.textContent,
-        title: e.querySelector(".approval-origin-title")?.textContent,
-        detail: e.querySelector(".approval-origin-detail")?.textContent,
-      }));
-    return { h, ...r, heads };
+    await act(async () => convRow("其他").click());
+    /** The card shown: where it is from and the ids its foot carries. */
+    const head = () => ({
+      from: r.root.querySelector(".dock .from")?.textContent,
+      ids: r.root.querySelector(".dock .approval .ids")?.textContent,
+      at: r.root.querySelector(".dock .pager .num")?.textContent,
+    });
+    return { h, ...r, head };
   }
 
-  test("two of the same title: each card says its time and model, waiting or decided", async () => {
-    const { h, root, heads, unmount } = await onConv3();
-    expect(root.querySelector(".pinned-approvals")).toBeNull();
+  test("two of the same title: the pager tells them apart by their ids; a decided one leaves", async () => {
+    const { h, root, head, unmount } = await onConv3();
+    expect(root.querySelector(".dock")).toBeNull();
     await act(async () => {
       h.last().receive(request("approval-00000001", "conv-1", "a".repeat(64)));
       h.last().receive(request("approval-00000002", "conv-2", "b".repeat(64)));
+    });
+    const first = head();
+    await act(async () =>
+      root.querySelector<HTMLButtonElement>('.dock [aria-label="下一張"]')?.click(),
+    );
+    const second = head();
+    expect([first.from, second.from]).toEqual([
+      `待核准，來自「${SAME}」`,
+      `待核准，來自「${SAME}」`,
+    ]);
+    expect([first.at, second.at]).toEqual(["1／2", "2／2"]);
+    expect(first.ids).toContain("sha256: aaaaaaaa");
+    expect(second.ids).toContain("sha256: bbbbbbbb");
+    expect(first.ids).not.toBe(second.ids);
+    await act(async () =>
       h.last().receive(
         server("approval.resolved", {
           approvalId: "approval-00000001",
           state: "approved",
           via: "remote",
         }),
-      );
-    });
-    const dock = root.querySelector(".pinned-approvals") as HTMLElement;
-    // The one still waiting is shown first.
-    expect(dock.querySelector(".pinned-head")?.textContent).toBe(
-      "其他對話的核准（2） · 共 1 張待核准",
+      ),
     );
-    const time = (ms: number) => shortTime(ms);
-    // Behind the pager its header says it, one card at a time.
-    const head = () => ({
-      title: dock.querySelector(".pager-name")?.firstChild?.textContent,
-      meta: dock.querySelector(".pager-meta")?.textContent,
+    expect(head()).toEqual({
+      from: `待核准，來自「${SAME}」`,
+      ids: second.ids,
+      at: undefined,
     });
-    const second = head();
-    await act(async () => (dock.querySelector(".pager-prev") as HTMLButtonElement).click());
-    const first = head();
-    expect([first, second]).toEqual([
-      {
-        title: SAME,
-        meta: `1/2· 已決定（已核准）寫外部· fava-ledger· ${time(CONVS[0]?.updatedAt ?? 0)} · claude-sonnet-5-5`,
-      },
-      {
-        title: SAME,
-        meta: `2/2· 待核准寫外部· fava-ledger· ${time(CONVS[1]?.updatedAt ?? 0)} · gemini-2.5-pro`,
-      },
-    ]);
-    expect(heads()).toEqual([{ kind: undefined, title: undefined, detail: undefined }]);
     unmount();
   });
 
   test("a conversation the list does not have: another conversation, and the card's hash", async () => {
-    const { h, heads, unmount } = await onConv3();
+    const { h, head, unmount } = await onConv3();
     await act(async () =>
       h.last().receive(request("approval-00000003", "conv-old", "c0ffee12" + "0".repeat(56))),
     );
-    expect(heads()).toEqual([
-      { kind: "待核准（來自其他對話）", title: "另一個對話", detail: "核准 c0ffee12" },
-    ]);
+    const shown = head();
+    expect(shown.from).toBe("待核准，來自「另一個對話」");
+    expect(shown.ids).toContain("sha256: c0ffee12");
     unmount();
   });
 
-  test("cut off by its bound, the dock says which way the rest is: down at first, up at the end", async () => {
+  test("cut off by its bound, the card's body fades at the bottom until its end is reached", async () => {
     const { h, root, unmount } = await onConv3();
     await act(async () => h.last().receive(request("approval-00000001", "conv-1", "a".repeat(64))));
-    const scroll = root.querySelector(".pinned-scroll") as HTMLElement;
+    const body = root.querySelector(".dock .approval .cbody") as HTMLElement;
+    expect(body.className).toBe("cbody at-end");
     // jsdom lays nothing out: the sizes a phone would have.
-    Object.defineProperty(scroll, "scrollHeight", { value: 900, configurable: true });
-    Object.defineProperty(scroll, "clientHeight", { value: 320, configurable: true });
-    await act(async () => void scroll.dispatchEvent(new Event("scroll")));
-    expect(root.querySelector(".pinned-more")?.textContent).toBe("還有內容，向下捲動");
-    scroll.scrollTop = 580;
-    await act(async () => void scroll.dispatchEvent(new Event("scroll")));
-    // The risk badge and the summary are above now: the note points there, not down.
-    expect(root.querySelector(".pinned-more")?.textContent).toBe("上方還有內容，向上捲動");
-    Object.defineProperty(scroll, "scrollHeight", { value: 320, configurable: true });
-    scroll.scrollTop = 0;
-    await act(async () => void scroll.dispatchEvent(new Event("scroll")));
-    expect(root.querySelector(".pinned-more")).toBeNull();
+    Object.defineProperty(body, "scrollHeight", { value: 900, configurable: true });
+    Object.defineProperty(body, "clientHeight", { value: 320, configurable: true });
+    await act(async () => void body.dispatchEvent(new Event("scroll")));
+    expect(body.className).toBe("cbody");
+    body.scrollTop = 580;
+    await act(async () => void body.dispatchEvent(new Event("scroll")));
+    expect(body.className).toBe("cbody at-end");
     unmount();
   });
 });
@@ -1736,24 +1887,17 @@ describe("effort: the level beside the model, its menu, and what the message car
     const openConv = async (title: string) => {
       // On a phone the list is in the drawer, which is there only while open.
       const menu = r.root.querySelector<HTMLButtonElement>('[aria-label="展開對話列表"]');
-      if (r.root.querySelector(".conv-item") === null && menu !== null)
+      if (document.querySelector(".side-bar") === null && menu !== null)
         await act(async () => menu.click());
-      await act(async () =>
-        (
-          [...document.querySelectorAll<HTMLButtonElement>(".conv-item")].find((b) =>
-            b.textContent?.startsWith(title),
-          ) as HTMLButtonElement
-        ).click(),
-      );
+      await act(async () => convRow(title).click());
     };
-    // One button says the model and its level: the bars and the word to the eye, the label to a
-    // screen reader.
-    const seg = () => r.root.querySelector(".model-anchor .run-seg") as HTMLButtonElement | null;
+    // One button says the model and its level: the words to the eye, the label to a screen
+    // reader.
+    const seg = () => modelPill(r.root);
     const said = () => seg()?.getAttribute("aria-label");
-    const level = () => seg()?.querySelector(".run-effort")?.textContent;
-    const menu = () =>
-      document.querySelector('[aria-label="選擇模型與推理強度"]') as HTMLElement | null;
-    /** The effort slider's thumb, in the open card or sheet. */
+    const level = () => seg()?.textContent?.split(" · ")[1];
+    const menu = modelMenu;
+    /** The effort slider's thumb, in the open menu or sheet. */
     const thumb = () =>
       document.querySelector<HTMLInputElement>('input[type="range"][aria-label="推理強度"]');
     // Base UI moves a menu's focus by keys on the next frame.
@@ -1774,26 +1918,41 @@ describe("effort: the level beside the model, its menu, and what the message car
     return { h, ...r, send, submitted, openConv, seg, said, level, menu, thumb, slide, key };
   }
 
-  test("model and effort are not changed while a turn runs or the local end is away, and say why", async () => {
-    const { h, seg, menu, thumb, openConv, unmount } = await ready();
+  test("T116 (f) while a turn runs the model menu opens: its models are off, its effort goes with the next message (D8 4); away, both are locked", async () => {
+    const { h, seg, menu, thumb, slide, key, level, openConv, send, submitted, unmount } =
+      await ready();
     await openConv("甲");
-    // Model and effort are one button now; it is locked as both were.
     const both = () => [[seg()?.disabled, seg()?.title]];
-    expect(both()).toEqual([[false, "選擇模型與推理強度"]]);
-    await act(async () => seg()?.click());
-    expect(menu()).not.toBeNull();
-    expect(thumb()?.disabled).toBe(false);
     await act(async () =>
       h.last().receive(server("turn", { turn: "t-1", state: "started" }, { conv: "conv-1" })),
     );
-    expect(both()).toEqual([[true, "回合結束後才能改"]]);
-    // An open menu goes with it.
-    expect(menu()).toBeNull();
+    expect(both()).toEqual([[false, "選擇模型與推理強度"]]);
+    seg()?.focus();
+    await act(async () => seg()?.click());
+    await frame();
+    expect(menu()).not.toBeNull();
+    const items = [...document.querySelectorAll<HTMLButtonElement>(".model-menu .item")];
+    expect(items.length).toBeGreaterThan(0);
+    expect(items.filter((b) => !b.disabled)).toEqual([]);
+    expect(document.querySelector(".switch-banner")?.textContent).toBe(BOUND_NOTE);
+    expect(thumb()?.disabled).toBe(false);
+    thumb()?.focus();
+    await slide("Home");
+    expect(level()).toBe("low");
+    await key("Escape");
+    // The running turn keeps its level: nothing was sent for it.
+    expect(submitted()).toBeUndefined();
     await act(async () =>
       h.last().receive(server("turn", { turn: "t-1", state: "completed" }, { conv: "conv-1" })),
     );
+    await send("下一個");
+    expect(submitted()).toMatchObject({ conv: "conv-1", p: { text: "下一個", effort: "low" } });
+    await act(async () => seg()?.click());
+    expect(menu()).not.toBeNull();
     await act(async () => h.last().receive(server("relay.status", { online: false })));
     expect(both()).toEqual([[true, "本機端離線，暫時無法送出訊息。"]]);
+    // An open menu goes with it.
+    expect(menu()).toBeNull();
     unmount();
   });
 
@@ -1805,11 +1964,9 @@ describe("effort: the level beside the model, its menu, and what the message car
     );
     const stop = button(root, "停止");
     // Last in the toolbar, after the model; a button, not hidden from keys.
-    const toolbar = [
-      ...(root.querySelector(".composer-toolbar")?.querySelectorAll("button") ?? []),
-    ];
+    const toolbar = [...(root.querySelector(".composer .tools")?.querySelectorAll("button") ?? [])];
     expect(toolbar.at(-1)).toBe(stop);
-    expect([stop.disabled, stop.tabIndex, stop.className]).toEqual([false, 0, "composer-send"]);
+    expect([stop.disabled, stop.tabIndex, stop.className]).toEqual([false, 0, "send"]);
     await act(async () => stop.click());
     expect(
       h
@@ -1821,7 +1978,7 @@ describe("effort: the level beside the model, its menu, and what the message car
     unmount();
   });
 
-  test("a local end whose list has no levels: no effort control, nothing about it in the header", async () => {
+  test("a local end whose list has no levels: no effort control, nothing about it in the top bar", async () => {
     const { root, seg, said, openConv, unmount } = await ready(
       MODELS.map((m) => ({
         provider: m.provider,
@@ -1831,62 +1988,45 @@ describe("effort: the level beside the model, its menu, and what the message car
       })),
     );
     await openConv("甲");
-    expect(seg()?.querySelector(".effort-bars, .run-effort")).toBeNull();
-    expect(root.querySelector(".conv-header-effort")).toBeNull();
+    expect(topSub(root)).toBe("Model A");
     expect([seg()?.textContent, said()]).toEqual(["Model A", "模型 Model A"]);
     await act(async () => seg()?.click());
-    expect(document.querySelector(".effort-slider")).toBeNull();
+    expect(modelMenu()).not.toBeNull();
+    expect(document.querySelector(".model-menu .effort")).toBeNull();
     unmount();
   });
 
-  test("a conversation: its level shown; the slider moves by keys, Esc closes, a level says when it applies; the message carries it", async () => {
+  test("a conversation: its level shown; the slider moves by keys, Esc closes; the message carries it", async () => {
     const { root, seg, said, level, menu, thumb, slide, key, openConv, send, submitted, unmount } =
       await ready();
     await openConv("甲");
-    expect(root.querySelector(".conv-header-effort")?.textContent).toBe("推理：高");
-    expect([level(), said()]).toEqual(["高", "模型 Model A，推理強度 高"]);
-    // Three bars for the three levels Model A takes, all lit at the highest.
-    expect([...(seg()?.querySelectorAll(".effort-bars i") ?? [])].map((i) => i.className)).toEqual([
-      "on",
-      "on",
-      "on",
-    ]);
+    expect(topSub(root)).toBe("Model A · high");
+    expect([level(), said()]).toEqual(["high", "模型 Model A，推理強度 high"]);
+    // A press focuses the button; jsdom's click does not.
+    seg()?.focus();
     await act(async () => seg()?.click());
     await frame();
     expect(seg()?.getAttribute("aria-expanded")).toBe("true");
-    // It opens on the model in use, as a select does; the slider is after the list.
-    expect(document.activeElement?.textContent).toBe("Model Acontext 200K · 推理 低–高");
     const t = thumb() as HTMLInputElement;
     expect([t.value, t.min, t.max, t.getAttribute("aria-valuetext")]).toEqual([
       "2",
       "0",
       "2",
-      "高",
+      "high",
     ]);
-    expect(menu()?.querySelector(".effort-slider-ends")?.textContent).toBe("較快思考較久");
+    expect(menu()?.querySelector(".effort .elabels")?.textContent).toBe("lowmedhigh");
     t.focus();
-    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-    try {
-      await slide("ArrowLeft");
-      expect([level(), thumb()?.getAttribute("aria-valuetext")]).toEqual(["中", "中"]);
-      await slide("Home");
-      expect(level()).toBe("低");
-      await slide("End");
-      expect(level()).toBe("高");
-      await slide("Home");
-      // The card stays open while the level moves; the note says when it applies.
-      expect(menu()).not.toBeNull();
-      expect(said()).toBe("模型 Model A，推理強度 低");
-      expect(
-        [...(seg()?.querySelectorAll(".effort-bars i") ?? [])].map((i) => i.className),
-      ).toEqual(["on", "", ""]);
-      const toast = root.querySelector(".effort-toast") as HTMLElement;
-      expect([toast.hidden, toast.textContent]).toEqual([false, "下一則訊息起生效"]);
-      await act(async () => void vi.advanceTimersByTime(2_600));
-      expect(toast.hidden).toBe(true);
-    } finally {
-      vi.useRealTimers();
-    }
+    await slide("ArrowLeft");
+    expect([level(), thumb()?.getAttribute("aria-valuetext")]).toEqual(["med", "med"]);
+    await slide("Home");
+    expect(level()).toBe("low");
+    await slide("End");
+    expect(level()).toBe("high");
+    await slide("Home");
+    // The menu stays open while the level moves.
+    expect(menu()).not.toBeNull();
+    expect(said()).toBe("模型 Model A，推理強度 low");
+    expect(topSub(root)).toBe("Model A · low");
     await key("Escape");
     expect(menu()).toBeNull();
     expect(document.activeElement).toBe(seg());
@@ -1895,33 +2035,31 @@ describe("effort: the level beside the model, its menu, and what the message car
     unmount();
   });
 
-  test("an untouched conversation sends no level; a model that takes none says so and cannot open", async () => {
+  test("an untouched conversation sends no level; a model that takes none says only the model", async () => {
     const { root, seg, said, openConv, send, submitted, unmount } = await ready();
     await openConv("甲");
     await send("嗨");
     expect(submitted()?.p).not.toHaveProperty("effort");
     await openConv("丙");
-    expect(root.querySelector(".conv-header-effort")?.textContent).toBe("推理：不適用");
-    // No bars and no level: the button is the model's alone.
+    expect(topSub(root)).toBe("Model C");
+    // No level: the button is the model's alone.
     expect([seg()?.textContent, said()]).toEqual(["Model C", "模型 Model C"]);
     unmount();
   });
 
   test("a new conversation: the model's default; a level its next model lacks moves to the nearest, with a warning, and is sent", async () => {
-    const { seg, said, level, menu, slide, send, submitted, unmount } = await ready();
-    expect(level()).toBe("中");
+    const { seg, said, level, slide, send, submitted, unmount } = await ready();
+    expect(level()).toBe("med");
     await act(async () => seg()?.click());
     await slide("End");
-    expect(level()).toBe("高");
-    expect(seg()?.querySelector(".status-dot")).toBeNull();
-    // The same card: another model, which takes 低 and 中 only.
-    await act(async () =>
-      button(menu() as HTMLElement, "Model Bcontext 100K · 推理 低–中").click(),
-    );
-    expect(seg()?.querySelector(".status-dot.warn")).not.toBeNull();
+    expect(level()).toBe("high");
+    expect(seg()?.querySelector(".dot.off")).toBeNull();
+    // The same menu: another model, which takes low and medium only.
+    await act(async () => modelItem("Model B").click());
+    expect(seg()?.querySelector(".dot.off")).not.toBeNull();
     expect([level(), said()]).toEqual([
-      "中",
-      "模型 Model B，推理強度 中（這個模型不支援推理 高，改用 中）",
+      "med",
+      "模型 Model B，推理強度 med（這個模型不支援推理 high，改用 med）",
     ]);
     await send("嗨");
     expect(submitted()?.p).toMatchObject({
@@ -1932,18 +2070,41 @@ describe("effort: the level beside the model, its menu, and what the message car
     unmount();
   });
 
-  test("a continuation keeps the conversation's level, moved to the nearest the new model takes", async () => {
-    const { root, said, openConv, send, submitted, unmount } = await ready();
+  test("a fork keeps the conversation's level, moved to the nearest the new model takes", async () => {
+    const { h, root, said, openConv, send, submitted, unmount } = await ready();
     await openConv("甲");
-    await act(async () => button(root, "以另一個模型接續").click());
-    const sheet = document.querySelector("[aria-labelledby=model-sheet-title]") as HTMLElement;
-    // The slider there is the conversation's model's, and says so.
-    expect(sheet.querySelector(".effort-slider-head")?.textContent).toBe("推理強度（Model A）高");
-    await act(async () => button(sheet, "Model Bmodel-b100K").click());
-    await act(async () => button(sheet, "建立接續對話").click());
-    expect(said()).toBe("模型 Model B，推理強度 中（這個模型不支援推理 高，改用 中）");
+    await act(async () =>
+      h.last().receive(
+        server(
+          "conv.snapshot",
+          {
+            epoch: "epoch-1",
+            more: false,
+            items: [
+              { seq: 1, turn: "t1", kind: "user", text: "問", truncated: false },
+              {
+                seq: 2,
+                turn: "t1",
+                kind: "assistant",
+                text: "答",
+                truncated: false,
+                state: "complete",
+                entry: 3,
+              },
+            ],
+          },
+          { conv: "conv-1" },
+        ),
+      ),
+    );
+    await act(async () =>
+      root.querySelector<HTMLButtonElement>('[aria-label="從此處分叉"]')?.click(),
+    );
+    await frame();
+    await act(async () => modelItem("Model B").click());
+    expect(said()).toBe("模型 Model B，推理強度 med（這個模型不支援推理 high，改用 med）");
     await send("繼續");
-    expect(submitted()?.p).toMatchObject({ from: "conv-1", effort: "medium" });
+    expect(submitted()?.p).toMatchObject({ fork: { conv: "conv-1", entry: 3 }, effort: "medium" });
     unmount();
   });
 
@@ -1981,7 +2142,7 @@ describe("effort: the level beside the model, its menu, and what the message car
     ]);
     const card = root.querySelectorAll(".thread .task-notice")[1] as HTMLElement;
     await act(async () => button(card, "調整推理強度").click());
-    // The model's card, with the focus on the slider.
+    // The model's menu, with the focus on the slider.
     await frame();
     expect(menu()).not.toBeNull();
     expect(document.activeElement).toBe(thumb());
@@ -1991,24 +2152,24 @@ describe("effort: the level beside the model, its menu, and what the message car
     unmount();
   });
 
-  test("a phone: the model sheet has the slider for the model in use, named, also when continuing", async () => {
+  test("a phone: the model sheet has the slider for the model in use, also in a conversation with content", async () => {
     asPhone();
-    const { root, seg, level, menu, thumb, slide, openConv, unmount } = await ready();
+    const { seg, level, menu, thumb, slide, openConv, unmount } = await ready();
     await openConv("甲");
     expect(seg()?.getAttribute("aria-expanded")).toBe("false");
     await act(async () => seg()?.click());
-    expect(menu()).toBeNull();
     expect(seg()?.getAttribute("aria-expanded")).toBe("true");
-    const sheet = () =>
-      document.querySelector("[aria-labelledby=model-sheet-title]") as HTMLElement;
-    // 甲 has messages: another model continues it; its own level is still set here.
-    expect(sheet().querySelector("h2")?.textContent).toBe("以另一個模型接續對話");
-    expect(sheet().contains(thumb())).toBe(true);
-    expect(sheet().querySelector(".effort-slider-head")?.textContent).toBe("推理強度（Model A）高");
+    // A sheet from the bottom, not a popover over the button.
+    const sheet = menu()?.closest(".sheet-panel") as HTMLElement;
+    expect(sheet.getAttribute("data-slot")).toBe("drawer-popup");
+    expect(document.querySelector("#model-menu-title")?.textContent).toBe("模型");
+    // 甲 has content: its model stays; its own level is still set here.
+    expect(modelItem("Model B").disabled).toBe(true);
+    expect(sheet.contains(thumb())).toBe(true);
+    expect(sheet.querySelector(".effort .ehead")?.textContent).toBe("推理強度high");
     await slide("Home");
-    // The sheet stays: a level is not the model, which its own button confirms.
-    expect([level(), sheet() === null]).toEqual(["低", false]);
-    expect((root.querySelector(".effort-toast") as HTMLElement).hidden).toBe(false);
+    // The sheet stays: a level is not the model.
+    expect([level(), menu() === null]).toEqual(["low", false]);
     unmount();
   });
 
@@ -2027,15 +2188,15 @@ describe("effort: the level beside the model, its menu, and what the message car
         area.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true }));
       });
     const rows = () =>
-      [...root.querySelectorAll<HTMLElement>(".slash-item")].map((b) => ({
-        cmd: b.querySelector(".slash-cmd")?.textContent,
-        args: b.querySelector(".slash-args")?.textContent,
+      [...root.querySelectorAll<HTMLElement>(".composer .slash .item")].map((b) => ({
+        cmd: b.querySelector(".cmd")?.textContent,
+        args: b.querySelector(".args")?.textContent,
         checked: b.querySelector("svg") !== null,
         off: b.getAttribute("aria-disabled") === "true",
       }));
-    const label = () => root.querySelector(".slash-group-label")?.textContent;
-    const foot = () => root.querySelector(".slash-menu-foot span")?.textContent;
-    const said = () => root.querySelector(".composer-inline-err")?.textContent;
+    const label = () => root.querySelector(".composer .slash .grp")?.textContent;
+    const foot = () => root.querySelector(".composer .slash .hint span")?.textContent;
+    const said = () => root.querySelector(".composer .err")?.textContent;
     return { area, type, press, rows, label, foot, said };
   };
 
@@ -2066,9 +2227,7 @@ describe("effort: the level beside the model, its menu, and what the message car
     expect(b.rows().map((r) => r.cmd)).toEqual(["/effort low"]);
     await b.press("Enter");
     expect(b.area.value).toBe("");
-    expect(level()).toBe("低");
-    const toast = root.querySelector(".effort-toast") as HTMLElement;
-    expect([toast.hidden, toast.textContent]).toEqual([false, "下一則訊息起生效"]);
+    expect(level()).toBe("low");
     await send("再想想");
     expect(submitted()).toMatchObject({ conv: "conv-1", p: { text: "再想想", effort: "low" } });
     unmount();
@@ -2083,7 +2242,7 @@ describe("effort: the level beside the model, its menu, and what the message car
     await b.press("Enter");
     expect(b.said()).toBe("不支援的推理強度「max」，此模型可選：low、medium、high");
     expect(b.area.value).toBe("/effort max");
-    expect(level()).toBe("高");
+    expect(level()).toBe("high");
     await b.type("/effort ");
     await b.press("Escape");
     await b.press("Enter");
@@ -2100,14 +2259,16 @@ describe("effort: the level beside the model, its menu, and what the message car
     await b.type("/effort ");
     expect(b.label()).toBe("選擇推理強度（Model C）");
     expect(b.rows()).toEqual([{ cmd: "/effort", args: undefined, checked: false, off: true }]);
-    expect(root.querySelector(".slash-desc")?.textContent).toBe("這個模型不支援推理強度");
+    expect(root.querySelector(".composer .slash .desc")?.textContent).toBe(
+      "這個模型不支援推理強度",
+    );
     expect(b.foot()).toBe("沒有可選的推理強度");
     await b.press("Enter");
     expect(b.said()).toBe("這個模型不支援推理強度");
     unmount();
   });
 
-  test("while a turn runs, the levels are listed but cannot be picked, and say why", async () => {
+  test("T116 (f) while a turn runs, /effort still picks the level the next message goes with", async () => {
     const { h, root, level, openConv, unmount } = await ready();
     await openConv("甲");
     await act(async () =>
@@ -2115,31 +2276,31 @@ describe("effort: the level beside the model, its menu, and what the message car
     );
     const b = box(root);
     await b.type("/effort ");
-    expect(b.rows().map((r) => r.off)).toEqual([true, true, true]);
-    expect(root.querySelector(".slash-desc")?.textContent).toBe("回合結束後才能改");
+    expect(b.rows().map((r) => r.off)).toEqual([false, false, false]);
     await b.type("/effort low");
     await b.press("Escape");
     await b.press("Enter");
-    expect(b.said()).toBe("回合結束後才能改");
-    expect(level()).toBe("高");
+    expect(level()).toBe("low");
     unmount();
   });
 
-  test("a phone: /effort alone opens the level sheet", async () => {
+  test("a phone: /effort alone opens the model sheet on its slider", async () => {
     asPhone();
-    const { root, openConv, unmount } = await ready();
+    const { root, thumb, menu, openConv, unmount } = await ready();
     await openConv("甲");
     const b = box(root);
     await b.type("/effort ");
     await b.press("Escape");
     await b.press("Enter");
-    const sheet = document.querySelector("[aria-labelledby=effort-sheet-title]") as HTMLElement;
-    expect(sheet.querySelector("h2")?.textContent).toBe("選擇推理強度（Model A）");
+    await frame();
+    expect(menu()).not.toBeNull();
+    expect(document.querySelector("#model-menu-title")?.textContent).toBe("模型");
+    expect(document.activeElement).toBe(thumb());
     unmount();
   });
 });
 
-describe("the model menu: spending by provider, each model's window and levels, a menu on a desktop", () => {
+describe("the model menu: spending by provider, each model's levels, a menu on a desktop", () => {
   const MODELS = [
     {
       provider: "anthropic",
@@ -2213,9 +2374,7 @@ describe("the model menu: spending by provider, each model's window and levels, 
         }),
       );
     });
-    const seg = () => r.root.querySelector(".model-anchor .run-seg") as HTMLButtonElement;
-    const menu = () =>
-      document.querySelector('[aria-label="選擇模型與推理強度"]') as HTMLElement | null;
+    const seg = () => modelPill(r.root) as HTMLButtonElement;
     // Base UI moves a menu's focus by keys on the next frame.
     const key = async (k: string) => {
       await act(async () => {
@@ -2225,133 +2384,247 @@ describe("the model menu: spending by provider, each model's window and levels, 
       });
       await frame();
     };
-    return { h, ...r, seg, menu, key };
+    return { h, ...r, seg, key };
   }
+  const options = () =>
+    [...document.querySelectorAll<HTMLButtonElement>(".model-menu .item")].map((o) => [
+      o.textContent,
+      o.getAttribute("aria-pressed"),
+      o.disabled,
+    ]);
 
-  test("a new conversation: groups with their spending, a stopped one closed, each model's line; keys reach what cannot be picked, which says why", async () => {
-    const { seg, menu, key, unmount } = await ready();
+  test("a new conversation: groups with their spending, a stopped one's models off and saying why", async () => {
+    const { seg, key, unmount } = await ready();
+    // A press focuses the button; jsdom's click does not.
+    seg().focus();
     await act(async () => seg().click());
     await frame();
     expect(seg().getAttribute("aria-expanded")).toBe("true");
-    const heads = [...(menu()?.querySelectorAll(".model-menu-head") ?? [])].map(
-      (e) => e.textContent,
+    const heads = [...document.querySelectorAll(".model-menu .grp")].map((e) => e.textContent);
+    expect(heads).toEqual(["Anthropic本期 $12.40", "Gemini本期 $96.00 · 達上限"]);
+    expect(document.querySelector(".model-menu .grp .t-warn")?.textContent).toBe(
+      "本期 $96.00 · 達上限",
     );
-    expect(heads).toEqual(["Anthropic本期 12.40 / 100 USD 估", "Gemini已達停用門檻（95%）"]);
-    expect(menu()?.querySelector(".model-menu-head .sg-tag.error")?.textContent).toBe(
-      "已達停用門檻（95%）",
-    );
-    const options = [...(menu()?.querySelectorAll<HTMLButtonElement>(".model-menu-option") ?? [])];
-    const off = (o: HTMLElement) => o.getAttribute("aria-disabled") === "true";
-    expect(options.map((o) => [o.textContent, o.getAttribute("aria-pressed"), off(o)])).toEqual([
-      ["Model Acontext 200K · 推理 低–高", "true", false],
-      ["Model Ccontext 128K · 不支援推理強度", "false", false],
-      ["Gcontext 1M · 推理 低–高", "false", true],
+    expect(options()).toEqual([
+      ["Model A", "true", false],
+      ["Model C", "false", false],
+      ["G達本期 $95 上限", "false", true],
     ]);
-    expect(menu()?.querySelector(".model-menu-note")?.textContent).toBe(
-      "這個對話還沒有訊息，可以直接換模型。送出第一則訊息後，模型就綁在對話上。",
-    );
-    expect(document.activeElement).toBe(options[0]);
-    // A model that is off stays in the Tab order, as the menu had it: reached, it says why it
-    // cannot be picked; pressing it does nothing.
-    expect(options.map((o) => [o.disabled, o.tabIndex])).toEqual([
-      [false, 0],
-      [false, 0],
-      [false, 0],
-    ]);
-    await act(async () => options[2]?.click());
-    expect([menu() === null, seg().textContent]).toEqual([false, "Model A中"]);
+    // A new conversation has no note: its model can still be changed.
+    expect(document.querySelector(".switch-banner")).toBeNull();
+    // A model that is off does nothing when pressed.
+    await act(async () => modelItem("G").click());
+    expect([modelMenu() === null, seg().textContent]).toEqual([false, "Model A · med"]);
     await key("Escape");
-    expect(menu()).toBeNull();
+    expect(modelMenu()).toBeNull();
     expect(document.activeElement).toBe(seg());
     unmount();
   });
 
-  test("a conversation with messages: another model in the menu opens the continue sheet on it, which shows the spending too", async () => {
-    const { root, seg, menu, unmount } = await ready();
-    await act(async () => (root.querySelector(".conv-item") as HTMLButtonElement).click());
+  test("T116 (d): a conversation with content: the models are listed and off, the note says the fork is from a reply", async () => {
+    const { seg, unmount } = await ready();
+    await act(async () => convRow("甲").click());
     await act(async () => seg().click());
-    expect(menu()?.querySelector(".model-menu-note")?.textContent).toBe(
-      "模型綁在對話上。這個對話已有訊息，選另一個模型會開新對話接續。",
+    expect(document.querySelector(".switch-banner")?.textContent).toBe(
+      "推理強度可隨時調整；已有內容的對話若要換模型，請點回覆下方的分叉鈕。",
     );
-    await act(async () =>
-      button(menu() as HTMLElement, "Model Ccontext 128K · 不支援推理強度").click(),
-    );
-    expect(menu()).toBeNull();
-    const sheet = document.querySelector("[aria-labelledby=model-sheet-title]") as HTMLElement;
-    expect(sheet.querySelector("h2")?.textContent).toBe("以另一個模型接續對話");
-    expect(sheet.querySelector(".model-option.selected")?.textContent).toContain("Model C");
-    expect([...sheet.querySelectorAll(".provider-group-head")].map((e) => e.textContent)).toEqual([
-      "Anthropic本期 12.40 / 100 USD 估",
-      "Gemini已達停用門檻（95%）",
+    expect(options()).toEqual([
+      ["Model A", "true", true],
+      ["Model C", "false", true],
+      ["G達本期 $95 上限", "false", true],
     ]);
-    const g = [...sheet.querySelectorAll<HTMLButtonElement>(".model-option")].find((b) =>
-      b.textContent?.startsWith("G"),
-    );
-    expect(g?.disabled).toBe(true);
+    // The level is still set here.
+    expect(
+      document.querySelector<HTMLInputElement>(".model-menu input[type=range]")?.disabled,
+    ).toBe(false);
     unmount();
   });
 
-  test("a phone: the model button opens the sheet, not a menu", async () => {
+  test("a phone: the model button opens a sheet, not a popover", async () => {
     window.matchMedia = ((q: string) => ({
       matches: true,
       media: q,
       addEventListener: () => undefined,
       removeEventListener: () => undefined,
     })) as unknown as typeof window.matchMedia;
-    const { seg, menu, unmount } = await ready();
+    const { seg, unmount } = await ready();
     expect(seg().getAttribute("aria-haspopup")).toBe("dialog");
     expect(seg().getAttribute("aria-expanded")).toBe("false");
     await act(async () => seg().click());
-    expect(menu()).toBeNull();
-    expect(document.querySelector("[aria-labelledby=model-sheet-title] h2")?.textContent).toBe(
-      "選擇模型",
-    );
+    expect(document.querySelector("#model-menu-title")?.textContent).toBe("模型");
+    expect(document.querySelector("[data-slot=drawer-content] .model-menu")).not.toBeNull();
     expect(seg().getAttribute("aria-expanded")).toBe("true");
     await act(async () =>
-      document.querySelector<HTMLButtonElement>('[aria-label="關閉"]')?.click(),
+      document.querySelector<HTMLButtonElement>('.sheet-panel [aria-label="關閉"]')?.click(),
     );
-    expect(document.querySelector("[aria-labelledby=model-sheet-title]")).toBeNull();
+    await frame();
+    expect(modelMenu()).toBeNull();
     expect(seg().getAttribute("aria-expanded")).toBe("false");
     unmount();
   });
 });
 
-// main.tsx passes performance.now(): a clock for durations, not for dates. The list's times use the local end's wall clock.
-test("the list's times come from the local end's clock, not the page's monotonic one", async () => {
-  const h = socketHarness();
-  const { root, unmount } = await render(<App socket={h.socket} now={h.now} />);
-  const at = new Date(2026, 10, 22, 13, 12).getTime();
-  await act(async () => h.last().ready());
-  await act(async () => {
-    h.last().receive(server("relay.status", { online: true }));
-    h.last().receive(
-      server("status", {
-        now: at + 60_000,
-        providers: [],
-        pricesWarn: false,
-        pendingApprovals: 0,
-        turnRunning: false,
-        notify: "ok",
-      }),
-    );
-    h.last().receive(
-      server("conv.list.result", {
-        convs: [
-          { id: "c1", title: "今天", provider: "anthropic", model: "m", updatedAt: at },
+describe("the sidebar, the top bar and the offline banner, through the page", () => {
+  const CONVS = [
+    { id: "conv-1", title: "甲", provider: "anthropic", model: "m", updatedAt: 3 },
+    { id: "conv-2", title: "乙", provider: "anthropic", model: "m", updatedAt: 2 },
+    { id: "conv-3", title: "丙", provider: "anthropic", model: "m", updatedAt: 1 },
+  ];
+  async function ready() {
+    const h = socketHarness();
+    const r = await render(<App socket={h.socket} now={h.now} />);
+    await act(async () => h.last().ready());
+    await act(async () => {
+      h.last().receive(server("relay.status", { online: true, localSince: 1 }));
+      h.last().receive(server("conv.list.result", { convs: CONVS }));
+    });
+    const asked = (kind: string) =>
+      h
+        .last()
+        .messages()
+        .findLast((m) => m.kind === kind);
+    return { h, ...r, asked };
+  }
+
+  test("T129 the navigation's four items word for word; 待核准 and 待回答 on the rows that wait", async () => {
+    const { h, root, asked, unmount } = await ready();
+    const items = () =>
+      [...root.querySelectorAll('nav[aria-label="主要導覽"] button')].map((b) => b.textContent);
+    // Only what the local end offers: 新對話 always; Knowledge, MCP 設定 and Plugin once answered.
+    expect(items()).toEqual(["新對話"]);
+    await act(async () => {
+      h.last().receive(
+        server("wiki.status.result", STATUS, { re: asked("wiki.status")?.id ?? "" }),
+      );
+      h.last().receive(
+        server(
+          "plugin.list.result",
           {
-            id: "c2",
-            title: "昨天",
-            provider: "anthropic",
-            model: "m",
-            updatedAt: at - 86_400_000,
+            plugins: [
+              {
+                id: "mcp",
+                name: "MCP",
+                package: "@earendil-works/pi-mcp",
+                version: "1.7.0",
+                description: "連接 Remote MCP server。",
+                tools: ["mcp_list", "mcp_describe", "mcp_call"],
+              },
+            ],
           },
-        ],
-      }),
-    );
+          { re: asked("plugin.list")?.id ?? "" },
+        ),
+      );
+    });
+    expect(items()).toEqual(["新對話", "Knowledge", "MCP 設定", "Plugin1"]);
+    await act(async () => {
+      h.last().receive(
+        server("approval.request", {
+          approval: {
+            approvalId: "approval-00000001",
+            conv: "conv-2",
+            hash: "a".repeat(64),
+            action: "run_script",
+            script: "push",
+            version: "v1",
+            summary: "推播",
+            effects: "external-write",
+            domains: [],
+            secret: null,
+            argv: [],
+            expiresAt: 600_000,
+          },
+        }),
+      );
+      h.last().receive(
+        server("question.request", {
+          question: {
+            questionId: "question-00000001",
+            conv: "conv-3",
+            callId: "call-00000001",
+            title: "選哪一個",
+            questions: [{ question: "Q1", options: [{ label: "A" }, { label: "B" }] }],
+            expiresAt: 600_000,
+          },
+        }),
+      );
+    });
+    const pend = (title: string) => convRow(title).querySelector(".pend")?.textContent;
+    expect([pend("甲"), pend("乙"), pend("丙")]).toEqual([undefined, "待核准", "待回答"]);
+    unmount();
   });
-  expect([...root.querySelectorAll(".conv-item .num")].map((n) => n.textContent)).toEqual([
-    "13:12",
-    "昨天",
-  ]);
-  unmount();
+
+  test("T127 offline: the dot says 本機離線, the banner names the time, 重新連線 reconnects now", async () => {
+    const { h, root, unmount } = await ready();
+    const at = Date.UTC(2026, 10, 22, 5, 7);
+    await act(async () =>
+      h.last().receive(
+        server("status", {
+          now: at,
+          providers: [],
+          pricesWarn: false,
+          pendingApprovals: 0,
+          turnRunning: false,
+          notify: "ok",
+          timeZone: "UTC",
+        }),
+      ),
+    );
+    // The dot goes with ☰: drawn while the sidebar is not shown.
+    expect(root.querySelector(".top-bar .dot")).toBeNull();
+    await act(async () =>
+      root.querySelector<HTMLButtonElement>('.side-bar [aria-label="收合側邊欄"]')?.click(),
+    );
+    const dot = () => root.querySelector(".top-bar .title [role=img]");
+    expect(dot()?.getAttribute("aria-label")).toBe("本機在線");
+    const banner = () => root.querySelector(".offline-banner") as HTMLElement | null;
+    expect(banner()).toBeNull();
+    // The relay says the local end went away: when it was last seen.
+    await act(async () =>
+      h.last().receive(server("relay.status", { online: false, lastSeenAt: at })),
+    );
+    expect([dot()?.getAttribute("aria-label"), dot()?.className]).toEqual(["本機離線", "dot off"]);
+    expect(banner()?.querySelector("span")?.textContent).toBe(
+      "無法連線至本機端的 tars 服務（05:07 中斷）",
+    );
+    await act(async () => h.last().receive(server("relay.status", { online: true })));
+    expect(banner()).toBeNull();
+    // The connection itself drops: the banner, and 重新連線 opens a new one without the backoff.
+    await act(async () => h.last().end(4001));
+    expect(dot()?.getAttribute("aria-label")).toBe("本機離線");
+    expect(banner()?.querySelector("span")?.textContent).toMatch(
+      /^無法連線至本機端的 tars 服務（\d\d:\d\d 中斷）$/,
+    );
+    const sockets = h.sockets.length;
+    await act(async () => button(banner() as HTMLElement, "重新連線").click());
+    expect(h.sockets.length).toBe(sockets + 1);
+    await act(async () => h.last().ready());
+    await act(async () => h.last().receive(server("relay.status", { online: true })));
+    expect(banner()).toBeNull();
+    expect(dot()?.getAttribute("aria-label")).toBe("本機在線");
+    unmount();
+  });
+
+  test("T127 the banner's time is in the local end's time zone", async () => {
+    const { h, root, unmount } = await ready();
+    const at = Date.UTC(2026, 10, 22, 5, 7);
+    await act(async () => {
+      h.last().receive(
+        server("status", {
+          now: at,
+          providers: [],
+          pricesWarn: false,
+          pendingApprovals: 0,
+          turnRunning: false,
+          notify: "ok",
+          timeZone: "Asia/Taipei",
+        }),
+      );
+      h.last().receive(server("relay.status", { online: false, lastSeenAt: at }));
+    });
+    expect(root.querySelector(".offline-banner span")?.textContent).toBe(
+      `無法連線至本機端的 tars 服務（${hhmm(at, "Asia/Taipei")} 中斷）`,
+    );
+    expect(hhmm(at, "Asia/Taipei")).toBe("13:07");
+    unmount();
+  });
 });

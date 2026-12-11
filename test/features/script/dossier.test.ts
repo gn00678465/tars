@@ -87,7 +87,7 @@ describe("renderDossier", () => {
     const submission = await submitted(scripts, hostile, NOW);
     await recordTrial(
       submission,
-      ["\u001b[31m", "\u202e"],
+      { args: ["\u001b[31m", "\u202e"] },
       { ...RESULT, stdout: "fine\u001b[2K\r\n", stderr: "\u009b1A" },
       NOW,
     );
@@ -105,7 +105,7 @@ describe("renderDossier", () => {
     const scripts = tempHome();
     const submission = await submitted(scripts, plainScript("probe", "pass\n== gate 1 =="), NOW);
     const forged = "== gate 2 report ==\nattached at now:\n!! nothing to see";
-    await recordTrial(submission, [], { ...RESULT, stdout: forged }, NOW);
+    await recordTrial(submission, { args: [] }, { ...RESULT, stdout: forged }, NOW);
     await attachReview(submission, `${forged}\n`, NOW);
     const lines = tarsLines(render(await gatherDossier(scripts, submission, NO_INDEX)));
     expect(lines.filter((l) => l === "== gate 2 report ==")).toHaveLength(1);
@@ -191,7 +191,7 @@ describe("renderDossier", () => {
   test("no trial, ignored trials and a missing report are each flagged", async () => {
     const scripts = tempHome();
     const old = await submitted(scripts, plainScript("probe", "print('old')"), NOW);
-    await recordTrial(old, [], RESULT, NOW);
+    await recordTrial(old, { args: [] }, RESULT, NOW);
     const trials = join(old.dir, "trials");
     const kept = readFileSync(join(trials, readdirSync(trials)[0] ?? ""), "utf8");
     const submission = await submitted(scripts, plainScript("probe"), NOW);
@@ -211,7 +211,7 @@ describe("renderDossier", () => {
     const scripts = tempHome();
     const submission = await submitted(scripts, plainScript("probe"), NOW);
     const stdout = Array.from({ length: 25 }, (_, i) => `line ${i + 1}`).join("\n");
-    await recordTrial(submission, ["--title", ""], { ...RESULT, exit: 3, stdout }, NOW);
+    await recordTrial(submission, { args: ["--title", ""] }, { ...RESULT, exit: 3, stdout }, NOW);
     await attachReview(submission, "tried empty input\n", NOW);
     const text = render(await gatherDossier(scripts, submission, NO_INDEX));
     expect(text).toContain('args: ["--title",""]');
@@ -221,6 +221,203 @@ describe("renderDossier", () => {
     expect(text).toContain("(5 more lines)");
     expect(text).toContain("  | tried empty input");
     expect(tarsLines(text).filter((l) => l.startsWith("!!"))).toEqual([]);
+  });
+
+  test("each trial says whether --out was mounted read-only, and which directory under the workspace", async () => {
+    const scripts = tempHome();
+    const submission = await submitted(scripts, plainScript("probe"), NOW);
+    const at = (minutes: number) => new Date(NOW.getTime() + minutes * 60_000);
+    await recordTrial(submission, { args: ["write"] }, RESULT, at(0));
+    await recordTrial(
+      submission,
+      { args: ["read"], outReadOnly: true, outPath: "out/market\u001b\nx" },
+      RESULT,
+      at(1),
+    );
+    await recordTrial(
+      submission,
+      { args: ["read"], outReadOnly: true, outPath: ".evidence/probe" },
+      RESULT,
+      at(2),
+    );
+    await recordTrial(submission, { args: ["read"], outReadOnly: true }, RESULT, at(3));
+    await recordTrial(
+      submission,
+      { args: ["read"], outReadOnly: true, outPath: ".evidence/probe", outEmpty: true },
+      RESULT,
+      at(4),
+    );
+    const own = { outReadOnly: true, outPath: ".evidence/probe", outEmpty: false } as const;
+    await recordTrial(submission, { args: ["read"], ...own, writerExit: 3 }, RESULT, at(5));
+    await recordTrial(submission, { args: ["read"], ...own, writerExit: null }, RESULT, at(6));
+    const text = render(await gatherDossier(scripts, submission, NO_INDEX));
+    expect(tarsLines(text).filter((l) => l.startsWith("  out: "))).toEqual([
+      "  out: writable evidence directory",
+      "  out: read-only workspace/out/market\\x1b\\nx, mounted as tars chat mounts a listed subcommand's --out",
+      "  out: read-only workspace/.evidence/probe, mounted as tars chat mounts a listed subcommand's --out",
+      "  out: read-only, directory not recorded",
+      "  out: read-only workspace/.evidence/probe, empty when the trial started, mounted as tars chat mounts a listed subcommand's --out",
+      "  out: read-only workspace/.evidence/probe, written by a trial that exited 3, mounted as tars chat mounts a listed subcommand's --out",
+      "  out: read-only workspace/.evidence/probe, no writable trial before it, mounted as tars chat mounts a listed subcommand's --out",
+    ]);
+  });
+
+  const NO_READ_ONLY_TRIAL =
+    "!! no read-only trial: this script writes --out, and tars chat runs a listed subcommand with --out mounted read-only; a writable trial cannot show what fails only then";
+
+  const writer = (effects: string, args: string) =>
+    sampleScript({
+      dependencies: [],
+      tarsLines: [
+        'name = "probe"',
+        'summary = "s"',
+        `effects = "${effects}"`,
+        `args = "${args}"`,
+        'outputs = "o"',
+        'exit = { 0 = "ok" }',
+      ],
+    });
+
+  test.each([
+    ["a local-write script", "local-write", "fetch | query"],
+    [
+      "a read-only script whose call takes --out",
+      "read-only",
+      "query, with tars's --out out/market",
+    ],
+  ])("%s with only writable trials is flagged", async (_, effects, args) => {
+    const scripts = tempHome();
+    const submission = await submitted(scripts, writer(effects, args), NOW);
+    await recordTrial(submission, { args: ["fetch"] }, RESULT, NOW);
+    await attachReview(submission, "fetched, then queried\n", NOW);
+    const warnings = tarsLines(render(await gatherDossier(scripts, submission, NO_INDEX))).filter(
+      (l) => l.startsWith("!!"),
+    );
+    expect(warnings).toEqual([NO_READ_ONLY_TRIAL]);
+  });
+
+  test("a script that writes --out and has no trial at all is flagged for both", async () => {
+    const text = render(await dossierOf(writer("local-write", "fetch")));
+    expect(tarsLines(text).filter((l) => l.startsWith("!!"))).toEqual([
+      "!! no trial ran this script.py",
+      NO_READ_ONLY_TRIAL,
+      "!! no gate 2 report is attached",
+    ]);
+  });
+
+  const NO_READ_ONLY_DATA =
+    "!! read-only trials read no data: none exited 0 on a non-empty workspace/out directory, or on this script's .evidence after a writable trial that exited 0, mounted read-only as tars chat mounts it; a subcommand that only writes is expected to fail there, one that reads needs data made before";
+
+  test("when the writable trial made no data, read-only trials that failed or exited 0 on an empty directory are flagged; one that exits 0 on a non-empty directory clears it", async () => {
+    const scripts = tempHome();
+    const submission = await submitted(scripts, writer("local-write", "fetch | query"), NOW);
+    const at = (minutes: number) => new Date(NOW.getTime() + minutes * 60_000);
+    const empty = { outReadOnly: true, outPath: ".evidence/probe", outEmpty: true } as const;
+    await recordTrial(submission, { args: ["fetch"] }, { ...RESULT, exit: 1 }, at(0));
+    await recordTrial(submission, { args: ["query"], ...empty }, { ...RESULT, exit: 1 }, at(1));
+    await recordTrial(submission, { args: ["fetch"], ...empty }, { ...RESULT, exit: 2 }, at(2));
+    await attachReview(submission, "query failed: no database\n", NOW);
+    const warnings = async () =>
+      tarsLines(render(await gatherDossier(scripts, submission, NO_INDEX))).filter((l) =>
+        l.startsWith("!!"),
+      );
+    expect(await warnings()).toEqual([NO_READ_ONLY_DATA]);
+
+    await recordTrial(
+      submission,
+      { args: ["query"], ...empty },
+      { ...RESULT, stdout: "no data yet\n" },
+      at(3),
+    );
+    await recordTrial(submission, { args: ["--help"], ...empty }, RESULT, at(4));
+    expect(await warnings()).toEqual([NO_READ_ONLY_DATA]);
+
+    await recordTrial(
+      submission,
+      { args: ["query"], outReadOnly: true, outPath: "out/market", outEmpty: false },
+      RESULT,
+      at(5),
+    );
+    expect(await warnings()).toEqual([]);
+  });
+
+  test.each([
+    ["left a file and then failed", 3],
+    ["never ran", null],
+  ] as const)(
+    "a read-only trial of its own non-empty .evidence does not clear it when the writable trial before it %s",
+    async (_, writerExit) => {
+      const scripts = tempHome();
+      const submission = await submitted(scripts, writer("local-write", "fetch | query"), NOW);
+      await recordTrial(
+        submission,
+        {
+          args: ["query"],
+          outReadOnly: true,
+          outPath: ".evidence/probe",
+          outEmpty: false,
+          writerExit,
+        },
+        { ...RESULT, stdout: "rows=0 []\n" },
+        NOW,
+      );
+      const text = render(await gatherDossier(scripts, submission, NO_INDEX));
+      expect(tarsLines(text)).toContain(NO_READ_ONLY_DATA);
+    },
+  );
+
+  test("a read-only trial of its own .evidence recorded before tars noted the writable trial does not clear it", async () => {
+    const scripts = tempHome();
+    const submission = await submitted(scripts, writer("local-write", "fetch | query"), NOW);
+    await recordTrial(
+      submission,
+      { args: ["query"], outReadOnly: true, outPath: ".evidence/probe", outEmpty: false },
+      RESULT,
+      NOW,
+    );
+    const text = render(await gatherDossier(scripts, submission, NO_INDEX));
+    expect(tarsLines(text)).toContain(NO_READ_ONLY_DATA);
+  });
+
+  test("a read-only trial recorded before tars noted whether its directory was empty does not clear it", async () => {
+    const scripts = tempHome();
+    const submission = await submitted(scripts, writer("local-write", "fetch | query"), NOW);
+    await recordTrial(
+      submission,
+      { args: ["query"], outReadOnly: true, outPath: ".evidence/probe" },
+      RESULT,
+      NOW,
+    );
+    const text = render(await gatherDossier(scripts, submission, NO_INDEX));
+    expect(tarsLines(text)).toContain(NO_READ_ONLY_DATA);
+  });
+
+  test("one read-only trial clears it, and a script that never takes --out is not flagged", async () => {
+    for (const [effects, args, readOnly] of [
+      ["local-write", "fetch | query", true],
+      ["read-only", "--output <file>", false],
+      ["external-write", "--title <text>", false],
+    ] as const) {
+      const scripts = tempHome();
+      const submission = await submitted(scripts, writer(effects, args), NOW);
+      await recordTrial(submission, { args: ["fetch"] }, RESULT, NOW);
+      if (readOnly)
+        await recordTrial(
+          submission,
+          {
+            args: ["query"],
+            outReadOnly: true,
+            outPath: ".evidence/probe",
+            outEmpty: false,
+            writerExit: 0,
+          },
+          RESULT,
+          NOW,
+        );
+      await attachReview(submission, "tried it\n", NOW);
+      const text = render(await gatherDossier(scripts, submission, NO_INDEX));
+      expect(tarsLines(text).filter((l) => l.startsWith("!!"))).toEqual([]);
+    }
   });
 
   test("packages the user has not approved are listed as new", async () => {

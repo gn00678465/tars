@@ -7,21 +7,21 @@ import { refuseInSession } from "../agent/cli.ts";
 import type { ChatContext } from "../agent/chat.ts";
 import { LINK_KEYS, loadConfig, type NotifyConfig, type TarsConfig } from "../agent/config.ts";
 import { acquireLock, openDb } from "../agent/db.ts";
-import { createEngine, sleepAbortable } from "../agent/engine.ts";
+import { openEngine, startSummary, type EngineHost } from "../agent/host.ts";
 import { createLog } from "../agent/log.ts";
 import { reconcileAfterTurn } from "../agent/openrouter-key.ts";
 import { loopbackUrl } from "../agent/provider.ts";
-import { reconcileAtStart, reconcileSummary } from "../agent/reconcile.ts";
 import * as approvals from "../agent/approvals.ts";
 import { runSelf } from "../agent/tars-tool.ts";
 import { loadScript, scriptsLayout } from "../script/library.ts";
+import { scriptRuntime } from "../script/runtime.ts";
 import { secretName } from "../script/secret.ts";
-import { wikiSpend } from "../wiki/db.ts";
 import { AccessVerifier, realTimers, Registry, type Timers } from "./access.ts";
 import { Dispatch, DROP } from "./dispatch.ts";
 import { bunSocket, Link, type LinkInit, type LinkSocket } from "./link.ts";
 import { NOTIFY_TIMEOUT_MS, Notifier } from "./notify.ts";
-import { linkSend, type Hub } from "./remote-frontend.ts";
+import { broadcast, linkSend, message, type Hub } from "./remote-frontend.ts";
+import { ScriptGate } from "./scripts.ts";
 import {
   readStatus,
   STATUS_EVERY_MS,
@@ -120,29 +120,24 @@ export async function serve(ctx: ServeContext): Promise<number> {
   const { config } = await loadConfig(paths);
   const settings = linkSettings(config, ctx.env, warn);
   const lock = await acquireLock(paths, ctx.now(), "serve");
-  const db = await openDb(paths);
+  const db = await openDb(paths, { notice: (l) => ctx.io.err(l) });
   const timers = ctx.timers ?? realTimers;
   const stops: (() => void)[] = [];
+  let host: EngineHost | undefined;
   try {
-    const summary = reconcileSummary(await reconcileAtStart(db, paths.data, ctx.now()));
-    if (summary !== undefined) ctx.io.err(summary);
     const log = createLog(paths.agentLog, () => ctx.now());
+    const appUrl = config.link?.app_url;
+    // Every page with the Plugin page open sees each change, the engine's needs_auth included;
+    // the hub exists only further down.
+    let mcpChanged = () => {};
+    host = await openEngine(db, paths, ctx, log, warn, {
+      ...(appUrl === undefined ? {} : { appUrl }),
+      onChange: () => mcpChanged(),
+    });
+    for (const line of startSummary(host.report)) ctx.io.err(line);
+    const { engine } = host;
     const now = () => ctx.now().getTime();
     const startedAt = now();
-    const engine = createEngine({
-      db,
-      paths,
-      env: ctx.env,
-      secrets: ctx.secrets,
-      adapterFor: ctx.adapterFor,
-      selfCommand: ctx.selfCommand,
-      approveCommand: (name) => ctx.approveCommand(name),
-      now: () => ctx.now(),
-      sleep: sleepAbortable,
-      log,
-      warn,
-      otherSpend: (provider, cfg, at) => wikiSpend(paths, db, provider, cfg, at),
-    });
     // Undefined while the keyring has no certificate: there is nothing to connect with.
     let link: Link | undefined;
     const keyringSince = now();
@@ -166,8 +161,7 @@ export async function serve(ctx: ServeContext): Promise<number> {
       timers,
       log,
       turnRunning: () => dispatch?.current !== undefined,
-      turnMayRunTool: () =>
-        dispatch?.current !== undefined && !dispatch.current.frontend.awaitingApproval,
+      turnMayRunTool: () => dispatch?.mayRunTool() ?? false,
     });
     stops.push(
       () => notifier.dispose(),
@@ -181,6 +175,9 @@ export async function serve(ctx: ServeContext): Promise<number> {
       lookup: wireLookup(db),
       send: linkSend(registry, (f) => link?.send(f)),
     };
+    const mcp = host.mcp;
+    mcpChanged = () =>
+      broadcast(hub, () => message(hub, "mcp.list.result", { servers: mcp.list() }));
     const verifier = new AccessVerifier(
       {
         teamDomain: settings.teamDomain,
@@ -233,6 +230,21 @@ export async function serve(ctx: ServeContext): Promise<number> {
       warn,
       log,
     };
+    const runtime = scriptRuntime(ctx.env, process.cwd());
+    const scripts = new ScriptGate({
+      scriptsDir: paths.scripts,
+      gate: () => ({
+        scriptsDir: paths.scripts,
+        toolchain: runtime.toolchain(),
+        osv: runtime.osv(),
+        outDirRules: runtime.outDirRules,
+        now: () => ctx.now(),
+        hosts: runtime.hosts,
+      }),
+      now,
+      log,
+    });
+    await scripts.recover();
     // Read with the keys the link uses; the page shows it on the status bar.
     let certExpiresAt: number | undefined;
     dispatch = new Dispatch({
@@ -251,6 +263,10 @@ export async function serve(ctx: ServeContext): Promise<number> {
       changed,
       certExpiresAt: () => certExpiresAt,
       secrets: ctx.secrets,
+      mcp,
+      scripts,
+      env: ctx.env,
+      warn,
     });
 
     const d = dispatch;
@@ -329,6 +345,7 @@ export async function serve(ctx: ServeContext): Promise<number> {
     return 0;
   } finally {
     for (const stop of stops.toReversed()) stop();
+    await host?.close();
     db.close();
     lock.release();
   }

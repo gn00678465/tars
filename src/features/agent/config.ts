@@ -29,7 +29,6 @@ export interface Limits {
   readonly price_refuse_days: number;
   readonly context_warn_ratio: number;
   readonly context_compact_ratio: number;
-  readonly context_stop_ratio: number;
   readonly auto_compact: boolean;
   readonly compact_keep_recent_tokens: number;
   readonly compact_max_output_tokens: number;
@@ -53,6 +52,8 @@ export interface LinkConfig {
   readonly access_team_domain?: string;
   readonly access_aud?: string;
   readonly owner_email?: string;
+  /** https://<host>[:port] of the web page, for its MCP sign-in callback; tars serve runs without it. */
+  readonly app_url?: string;
 }
 
 export const LINK_KEYS = ["url", "access_team_domain", "access_aud", "owner_email"] as const;
@@ -74,11 +75,22 @@ export const DEFAULT_NOTIFY: NotifyConfig = {
   on_connect: true,
 };
 
+/** Voice input from the page (serve/voice.ts): turned into text by OpenRouter. */
+export interface VoiceConfig {
+  /** An OpenRouter transcription model's slug. */
+  readonly model: string;
+  /** ISO-639-1, or "" to let the model detect the language. */
+  readonly language: string;
+}
+
+export const DEFAULT_VOICE: VoiceConfig = { model: "openai/gpt-4o-transcribe", language: "" };
+
 export interface TarsConfig {
   readonly providers: Partial<Record<Provider, ProviderConfig>>;
   readonly limits: Limits;
   readonly chat: ChatConfig;
   readonly wiki: WikiConfig;
+  readonly voice: VoiceConfig;
   /** Absent without a [link] section. */
   readonly link?: LinkConfig;
   /** Absent without a [notify] section. */
@@ -86,6 +98,9 @@ export interface TarsConfig {
   /** [hosts]: what a script's domains = ["host:<name>"] resolves to. */
   readonly hosts: Hosts;
 }
+
+/** tool_result_bytes's ceiling; Pi's own output limit sits above it so only tars cuts a result. */
+export const TOOL_RESULT_BYTES_MAX = 1048576;
 
 export const DEFAULT_LIMITS: Limits = {
   turn_cap_usd: 1,
@@ -98,7 +113,6 @@ export const DEFAULT_LIMITS: Limits = {
   price_refuse_days: 90,
   context_warn_ratio: 0.6,
   context_compact_ratio: 0.75,
-  context_stop_ratio: 0.85,
   auto_compact: true,
   compact_keep_recent_tokens: 20000,
   compact_max_output_tokens: 4096,
@@ -151,7 +165,6 @@ price_warn_days = 30
 price_refuse_days = 90
 context_warn_ratio = 0.60
 context_compact_ratio = 0.75
-context_stop_ratio = 0.85
 auto_compact = true
 compact_keep_recent_tokens = 20000
 compact_max_output_tokens = 4096
@@ -162,7 +175,7 @@ effort = "medium"        # low | medium | high | xhigh | max
 provider = "anthropic"   # 不帶 --model 時用哪一家
 # delete_archived_after_days = 90   # 封存超過這麼多天的對話，tars chat --delete-archived 會刪掉內容（保留花費）；不設是關閉
 
-# 網頁的 Auto 不出卡就執行的唯讀子指令：腳本名 = [-- 後第一個詞]。先確認那些子指令沒有寫檔或上傳的旗標。
+# 網頁的 Auto 不出卡就執行的唯讀子指令：腳本名 = [-- 後第一個詞]。帶 --out 時，--out 唯讀。先確認那些子指令沒有上傳的旗標。
 # [chat.auto_subcommands]
 # 腳本名稱 = ["query"]
 
@@ -171,12 +184,17 @@ daily_cap_usd = 1        # 同步的每日上限（UTC 日）
 monthly_cap_usd = 10     # 同步的每月上限（UTC 月）
 model = ""               # 空字串：Anthropic 在 models.json 的預設模型。或 "<provider>/<id>"
 
+[voice]
+model = "openai/gpt-4o-transcribe"   # 網頁語音輸入用的 OpenRouter 轉文字模型
+language = ""            # 空字串：自動偵測。或 ISO-639-1，例如 "zh"
+
 # 遠端入口（tars serve）。拿掉每行開頭的 # 再填值；還有 < > 的值 tars serve 不接受。
 # [link]
 # url = "wss://link.<OWNER_DOMAIN>/link"
 # access_team_domain = "<TEAM>.cloudflareaccess.com"
 # access_aud = "<ACCESS_AUD>"
 # owner_email = "<OWNER_EMAIL>"
+# app_url = "https://<APP_HOST>"   # 網頁授權 MCP server 的回呼網址，和 Worker 的 APP_HOST 相同
 
 # [notify]
 # script = ""                                    # 入庫腳本的名稱；空字串是不通知
@@ -222,7 +240,7 @@ export function parseConfig(toml: unknown): {
   const warnings: string[] = [];
   const top = isRecord(toml) ? toml : {};
   for (const key of Object.keys(top))
-    if (!["providers", "limits", "chat", "wiki", "link", "notify", "hosts"].includes(key))
+    if (!["providers", "limits", "chat", "wiki", "voice", "link", "notify", "hosts"].includes(key))
       problems.push(`unknown section [${key}]`);
 
   const providers: Partial<Record<Provider, ProviderConfig>> = {};
@@ -259,6 +277,7 @@ export function parseConfig(toml: unknown): {
   };
   fields.rejectUnknown();
   const wiki = parseWiki(section(top, "wiki", problems), problems);
+  const voice = parseVoice(section(top, "voice", problems), problems);
   const link =
     top.link === undefined ? undefined : parseLink(section(top, "link", problems), problems);
   const notify =
@@ -270,6 +289,7 @@ export function parseConfig(toml: unknown): {
       limits,
       chat,
       wiki,
+      voice,
       ...(link === undefined ? {} : { link }),
       ...(notify === undefined ? {} : { notify }),
       hosts,
@@ -304,8 +324,18 @@ function parseLink(table: Record<string, unknown>, problems: string[]): LinkConf
     );
     if (value !== undefined) link[key] = value;
   }
+  // Not in LINK_KEYS: tars serve starts without it, only the web sign-in needs it.
+  const appUrl = f.optionalText("app_url", isAppOrigin, "https://<host>[:port], nothing else");
+  if (appUrl !== undefined) link.app_url = appUrl;
   f.rejectUnknown();
   return link;
+}
+
+/** An https origin as written: no path, query, fragment, credentials or template placeholder. */
+export function isAppOrigin(value: string): boolean {
+  if (/[<>]/.test(value) || !URL.canParse(value)) return false;
+  const url = new URL(value);
+  return url.protocol === "https:" && url.origin === value;
 }
 
 const isNotifyArg = (a: unknown) =>
@@ -363,6 +393,26 @@ function parseWiki(table: Record<string, unknown>, problems: string[]): WikiConf
   return wiki;
 }
 
+function parseVoice(table: Record<string, unknown>, problems: string[]): VoiceConfig {
+  const f = new Fields("voice", table, problems);
+  const voice: VoiceConfig = {
+    model: f.text(
+      "model",
+      DEFAULT_VOICE.model,
+      (v) => /^[\w.-]+\/[\w.:-]+$/.test(v),
+      `an OpenRouter model slug, "<vendor>/<model>"`,
+    ),
+    language: f.text(
+      "language",
+      DEFAULT_VOICE.language,
+      (v) => v === "" || /^[a-z]{2}$/.test(v),
+      `"" or a two-letter ISO-639-1 code`,
+    ),
+  };
+  f.rejectUnknown();
+  return voice;
+}
+
 function section(top: Record<string, unknown>, key: string, problems: string[]) {
   const value = top[key];
   if (value === undefined) return {};
@@ -402,13 +452,12 @@ function parseLimits(table: Record<string, unknown>, problems: string[]): Limits
     max_requests_per_turn: f.int("max_requests_per_turn", 1, 100, d.max_requests_per_turn),
     max_output_tokens: f.int("max_output_tokens", 1024, 200000, d.max_output_tokens),
     max_input_tokens: f.int("max_input_tokens", 10000, Number.MAX_SAFE_INTEGER, d.max_input_tokens),
-    tool_result_bytes: f.int("tool_result_bytes", 1024, 1048576, d.tool_result_bytes),
+    tool_result_bytes: f.int("tool_result_bytes", 1024, TOOL_RESULT_BYTES_MAX, d.tool_result_bytes),
     approval_timeout_s: f.int("approval_timeout_s", 10, 86400, d.approval_timeout_s),
     price_warn_days: f.int("price_warn_days", 1, Number.MAX_SAFE_INTEGER, d.price_warn_days),
     price_refuse_days: f.int("price_refuse_days", 1, Number.MAX_SAFE_INTEGER, d.price_refuse_days),
     context_warn_ratio: f.ratio("context_warn_ratio", d.context_warn_ratio),
     context_compact_ratio: f.ratio("context_compact_ratio", d.context_compact_ratio),
-    context_stop_ratio: f.ratio("context_stop_ratio", d.context_stop_ratio),
     auto_compact: f.bool("auto_compact", d.auto_compact),
     compact_keep_recent_tokens: f.int(
       "compact_keep_recent_tokens",
@@ -428,13 +477,8 @@ function parseLimits(table: Record<string, unknown>, problems: string[]): Limits
   if (problems.length > before) return limits;
   if (limits.price_warn_days > limits.price_refuse_days)
     problems.push("[limits] needs 1 ≤ price_warn_days ≤ price_refuse_days");
-  if (
-    limits.context_warn_ratio > limits.context_compact_ratio ||
-    limits.context_compact_ratio > limits.context_stop_ratio
-  )
-    problems.push(
-      "[limits] needs 0 < context_warn_ratio ≤ context_compact_ratio ≤ context_stop_ratio ≤ 1",
-    );
+  if (limits.context_warn_ratio > limits.context_compact_ratio)
+    problems.push("[limits] needs 0 < context_warn_ratio ≤ context_compact_ratio ≤ 1");
   return limits;
 }
 

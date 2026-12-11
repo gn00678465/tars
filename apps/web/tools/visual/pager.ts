@@ -1,26 +1,34 @@
-// The approval pager (M4-P4b) as a browser lays it out, at a desktop's and a phone's width: what
-// jsdom cannot show. On the scene "別的對話的待核准卡" (one card from another conversation),
-// cards are pushed to it:
-// - one card: no pager, the dock as before;
-// - two: the header and its arrows at least 44 px, ‹ off at the first card and › at the last,
-//   no wrapping; a card changed to starts at its top, and where the last one's buttons were is
-//   no button of it; decided, it stays shown, back at its top with its × in sight;
-// - decided by Enter: the card's focus ring, inside the dock that clips; an arrow off reads at
-//   4.5:1, one pressed changes its fill and does not move;
-// - eleven, the last decided and writing outside, its script long: 寫外部 whole, the script
-//   ending in an ellipsis on a phone;
-// - three, one writing outside: its tag, each arrow's count of what waits that way, and no
-//   badge over the other arrow;
-// - a phone, one card taller than the dock: scrolled to its end, the header still shows and
-//   both buttons can be pressed.
-// Only the pager: a conversation has one card waiting at a time (engine.ts runCalls), so the
-// thread has nothing to page.
+// The M5 dock's pager (D14, The Dock Rule) as a browser lays it out, at a desktop's and a
+// phone's width: what jsdom cannot show. Every card that waits is in the dock above the
+// composer, one shown at a time: two or more page behind ‹ n／m › (44 px arrows on a phone, 36 px
+// on a desktop, as desktop-01 and 02 draw them); a card from another conversation says where it
+// is from and has 跳至該對話 (and, on a phone, × to fold it). On the scene "別的對話的待核准卡"
+// (the reading club's card while the roasting conversation is open), cards are pushed to it:
+// - one card: no pager, 待核准，來自「…」 and 跳至該對話 at the size of its width, × on a phone
+//   only; the risk and the summary in sight, the focus on 拒絕（預設）; the body's fade only when
+//   there is more below;
+// - two: the arrows' size and order, ‹ off at 1／2 and › at 2／2, no wrapping; a card changed to
+//   starts at its body's top, and a press where the last one's 允許一次 was is held 1000 ms, then
+//   sent. Decided, the card stays shown, its buttons off, saying 等待結果…, and the focus on no
+//   button; its result in, it leaves and the other takes its place, held 1000 ms as well. Before
+//   M5 a decided card stayed in the pager with ×; in M5 it leaves and the thread keeps its line;
+// - decided by Enter: the card's frame has its focus ring, whole on all four sides (the dock
+//   clips nothing of it); an arrow off reads at 4.5:1 on the card, deny's words on deny at 4.5:1;
+//   on a desktop an arrow on hover has a fill of its own and a press does not move it (M5 has no
+//   pressed fill: the M4 check of one is gone);
+// - eleven, a long script name: the pager row stays one line with 1／11 … 11／11 whole, and the
+//   page is no wider than the screen (M5 has no script line nor 寫外部 tag in the pager);
+// - three, the second reading only and the third writing outside: 允許一次 in the warning colour
+//   only on the third, 高風險 said in words (M5 has no per-arrow counts);
+// - a phone, one card whose 細節 is taller than its body: the body scrolls to its end, and the
+//   pager and both buttons stay on the screen.
 //   node tools/visual/pager.ts
 // Needs Chromium (CHROMIUM, default /usr/bin/chromium). Writes to .visual/pager/.
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
+import type { WireApproval } from "@tars/protocol";
 import { type Browser, chromium, type Page } from "playwright-core";
-import { buildTree, COLLECT, serve, type Violation, zodProbe } from "./page.ts";
+import { buildTree, COLLECT, serve, takeStep, type Violation, zodProbe } from "./page.ts";
 import { approval, NOW, SCENES } from "./scenes.ts";
 
 const web = resolve(import.meta.dirname, "../..");
@@ -32,6 +40,9 @@ const { url, server } = await serve(join(dir, "build"));
 const { isProbe } = zodProbe(join(dir, "build"), url);
 const scene = SCENES.findIndex((s) => s.name === "別的對話的待核准卡") + 1;
 if (scene === 0) throw new Error("no scene 別的對話的待核准卡");
+/** The scene's own card: the first in the dock. */
+const FIRST = (SCENES[scene - 1]?.pushes?.[0]?.p as { approval?: WireApproval })?.approval;
+if (FIRST === undefined) throw new Error("the scene pushes no card");
 
 const browser: Browser = await chromium.launch({
   executablePath: process.env.CHROMIUM ?? "/usr/bin/chromium",
@@ -47,11 +58,20 @@ const EXTRA = {
   "c-other": { ...approval("c-other"), effects: "read", domains: [], secret: null },
   "c-fts": { ...approval("c-fts"), script: "fts-tokenize" },
 };
-/** A card of many arguments: on a phone, taller than the dock's 40dvh. */
+/** A card of many arguments: 細節 opened, taller than the body's min(300px, 38dvh). */
 const TALL = {
   ...approval("c-old"),
   argv: Array.from({ length: 40 }, (_, i) => `--arg-${i}=${"x".repeat(12)}`),
 };
+
+const DOCK = "section.dock";
+const CARD = `${DOCK} .dock-page`;
+const PREV = `${CARD} [aria-label="上一張"]`;
+const NEXT = `${CARD} [aria-label="下一張"]`;
+const NUM = `${CARD} .pager .num`;
+const BODY = `${CARD} .cbody`;
+const DENY = `${CARD} button.deny`;
+const APPROVE = `${CARD} .split .act`;
 
 const bad: string[] = [];
 let checks = 0;
@@ -91,6 +111,12 @@ async function open(w: Width, more: (object & { conv: string })[]) {
   await page.clock.pauseAt(NOW + 1_000);
   await page.goto(`${url}/?scene=${scene}`, { waitUntil: "load" });
   await page.clock.runFor(400);
+  // The roasting conversation, open (on a phone, through the drawer).
+  const s = SCENES[scene - 1];
+  for (const step of (w.hasTouch ? s?.phone : undefined) ?? s?.steps ?? []) {
+    await takeStep(page, step);
+    await page.clock.runFor(400);
+  }
   for (const a of more) await push(page, a);
   await page.clock.runFor(300);
   return { context, page, problems };
@@ -110,8 +136,9 @@ const box = async (page: Page, sel: string) => {
   if (b === null) throw new Error(`no ${sel}`);
   return b;
 };
-const meta = (page: Page) => page.locator(".pager-meta").textContent();
-const off = (page: Page, sel: string) => page.locator(sel).getAttribute("aria-disabled");
+const num = (page: Page) => page.locator(NUM).textContent();
+const off = (page: Page, sel: string) =>
+  page.locator(sel).evaluate((e) => e.hasAttribute("data-disabled"));
 /** What is under a point: a button's text and whether it is off, or nothing. */
 const under = (page: Page, [x, y]: [number, number]) =>
   page.evaluate(
@@ -185,9 +212,6 @@ const colorOf = (page: Page, sel: string) =>
     return [...c.getImageData(0, 0, 1, 1).data].slice(0, 3);
   });
 type Box = { x: number; y: number; width: number; height: number };
-const overlap = (a: Box, b: Box) =>
-  a.x < b.x + b.width && b.x < a.x + a.width && a.y < b.y + b.height && b.y < a.y + a.height;
-
 const sent = (page: Page) =>
   page.evaluate(() =>
     ((globalThis as { visualSent?: { kind: string; p: unknown }[] }).visualSent ?? [])
@@ -202,14 +226,37 @@ const pressAt = async (page: Page, touch: boolean, spot: [number, number]) => {
   if (touch) await page.touchscreen.tap(...spot);
   else await page.mouse.click(...spot);
 };
+const center = (b: Box): [number, number] => [b.x + b.width / 2, b.y + b.height / 2];
+/** Whether a box is inside the viewport. */
+const onScreen = (w: Width, b: Box | null) =>
+  b !== null &&
+  b.y >= 0 &&
+  b.y + b.height <= w.viewport.height &&
+  b.x >= 0 &&
+  b.x + b.width <= w.viewport.width;
 
 for (const w of WIDTHS) {
-  // One card: the dock as before, no pager.
+  const phone = w.hasTouch;
+  // One card from another conversation: no pager, where it is from, 跳至該對話.
   {
     const { context, page, problems } = await open(w, []);
-    const pager = await page.locator(".pager").count();
-    const paged = await page.locator(".pinned-approvals.paged").count();
-    check(`${w.name} one card: no pager header`, pager === 0 && paged === 0, { pager, paged });
+    const pager = await page.locator(NUM).count();
+    const arrows = await page.locator(`${PREV}, ${NEXT}`).count();
+    const origin = await page.locator(`${CARD} .label.from`).textContent();
+    const jump = await box(page, `${CARD} button:has-text("跳至該對話")`);
+    const foldAt = page.locator(`${CARD} [aria-label="收合為通知條"]`);
+    const fold = (await foldAt.count()) === 0 ? null : await foldAt.boundingBox();
+    check(
+      `${w.name} one card: no pager, 待核准，來自「讀書會十二月選書」`,
+      pager === 0 && arrows === 0 && origin === "待核准，來自「讀書會十二月選書」",
+      { pager, arrows, origin },
+    );
+    check(
+      `${w.name} one card: 跳至該對話 ${phone ? "44" : "36"} px tall, × ${phone ? "44×44" : "absent"}`,
+      jump.height === (phone ? 44 : 36) &&
+        (phone ? fold !== null && fold.width >= 44 && fold.height >= 44 : fold === null),
+      { jump: jump.height, fold: fold === null ? null : [fold.width, fold.height] },
+    );
     await page.screenshot({ path: join(shots, `${w.name}-1-one.png`) });
     for (const p of [...problems, ...(await violations(page))]) bad.push(`${w.name} one: ${p}`);
     await context.close();
@@ -218,20 +265,17 @@ for (const w of WIDTHS) {
   // Changed to by ›, card 2 is held 1000 ms: pressed at once, nothing; 1000 ms on, it is sent.
   {
     const { context, page, problems } = await open(w, [EXTRA["c-other"]]);
-    await page.locator(".pager-next").click();
-    const approve = page.locator(".pinned-approvals .approval-actions button").nth(1);
-    await approve.scrollIntoViewIfNeeded();
-    const b = await approve.boundingBox();
-    if (b === null) throw new Error("no approve button");
-    const at: [number, number] = [b.x + b.width / 2, b.y + b.height / 2];
-    await pressAt(page, w.hasTouch, at);
+    await page.locator(NEXT).click();
+    await page.locator(APPROVE).scrollIntoViewIfNeeded();
+    const at = center(await box(page, APPROVE));
+    await pressAt(page, phone, at);
     const atOnce = await sent(page);
     await page.clock.runFor(1_000);
-    await pressAt(page, w.hasTouch, at);
+    await pressAt(page, phone, at);
     const later = await sent(page);
-    const want = `approved@${approval("c-other").approvalId}`;
+    const want = `approved@${EXTRA["c-other"].approvalId}`;
     check(
-      `${w.name} changed to: approve at once is held, 1000 ms on it is sent`,
+      `${w.name} changed to: 允許一次 at once is held, 1000 ms on it is sent`,
       atOnce.length === 0 && later.length === 1 && later[0] === want,
       { atOnce, later },
     );
@@ -242,154 +286,141 @@ for (const w of WIDTHS) {
   // Two cards.
   {
     const { context, page, problems } = await open(w, [EXTRA["c-other"]]);
-    const head = await box(page, ".pager");
-    const prev = await box(page, ".pager-prev");
-    const next = await box(page, ".pager-next");
-    check(`${w.name} two: header at least 44 px tall`, head.height >= 44, head.height);
-    check(
-      `${w.name} two: arrows at least 44×44`,
-      [prev, next].every((b) => b.width >= 44 && b.height >= 44),
-      [prev, next].map((b) => [b.width, b.height]),
+    const [prev, next, n, jump] = await Promise.all(
+      [PREV, NEXT, NUM, `${CARD} button:has-text("跳至該對話")`].map((sel) => box(page, sel)),
     );
-    const order =
-      w.name === "phone" ? prev.x > head.x + head.width / 2 : prev.x < head.x + head.width / 2;
+    const size = phone ? 44 : 36;
     check(
-      `${w.name} two: ‹ ${w.name === "phone" ? "at the right, by ›" : "at the left"}`,
-      order && next.x > prev.x,
-      { prev: prev.x, next: next.x },
+      `${w.name} two: arrows ${size}×${size}`,
+      [prev!, next!].every((b) => b.width === size && b.height === size),
+      [prev!, next!].map((b) => [b.width, b.height]),
+    );
+    check(
+      `${w.name} two: ‹, 1／2, › in a row, left of 跳至該對話`,
+      prev!.x < n!.x &&
+        n!.x < next!.x &&
+        next!.x + next!.width <= jump!.x &&
+        Math.abs(center(prev!)[1] - center(next!)[1]) < 1,
+      { prev: prev!.x, num: n!.x, next: next!.x, jump: jump!.x },
     );
     const startOk =
-      (await meta(page))?.includes("1/2") === true &&
-      (await off(page, ".pager-prev")) === "true" &&
-      (await off(page, ".pager-next")) !== "true";
-    check(`${w.name} two: starts at 1/2, ‹ off and › on`, startOk, await meta(page));
+      (await num(page)) === "1／2" && (await off(page, PREV)) && !(await off(page, NEXT));
+    check(`${w.name} two: starts at 1／2, ‹ off and › on`, startOk, await num(page));
     await page.screenshot({ path: join(shots, `${w.name}-2-first.png`) });
 
-    // ‹ at the first does nothing: no wrapping to the last. Forced: Playwright waits for an
-    // arrow off (aria-disabled) to come on, where a hand presses it anyway.
-    await page.locator(".pager-prev").click({ force: true });
-    check(
-      `${w.name} two: ‹ at the first stays`,
-      (await meta(page))?.includes("1/2") === true,
-      await meta(page),
-    );
+    // ‹ at the first does nothing: no wrapping to the last. Forced: it is off.
+    await page.locator(PREV).click({ force: true });
+    check(`${w.name} two: ‹ at the first stays`, (await num(page)) === "1／2", await num(page));
 
-    // Scrolled to the first card's buttons, then changed: the second starts at its top, and where
-    // the first's buttons were is none of the second's.
-    // 細節 opened (the argv behind it since 2026-11-26), so the first card is taller than the dock.
-    await page.locator(".pinned-approvals .approval-details-toggle").click();
-    const approve = page.locator(".pinned-approvals .approval-actions button").nth(1);
-    await approve.scrollIntoViewIfNeeded();
-    const was = await approve.boundingBox();
-    if (was === null) throw new Error("no approve button");
-    const spot: [number, number] = [was.x + was.width / 2, was.y + was.height / 2];
-    await page.locator(".pager-next").click();
+    // 細節 opened and the body scrolled to its end, then changed: the second starts at its body's
+    // top, and a press where the first's 允許一次 was is held.
+    await page.locator(`${CARD} .toggle`).click();
+    await page.locator(BODY).evaluate((e) => {
+      e.scrollTop = e.scrollHeight;
+    });
+    await page.locator(APPROVE).scrollIntoViewIfNeeded();
+    const spot = center(await box(page, APPROVE));
+    await page.locator(NEXT).click();
     await page.clock.runFor(100);
-    const top = await page.locator(".pinned-scroll").evaluate((e) => e.scrollTop);
-    check(`${w.name} two: changed to, the card starts at its top`, top === 0, top);
-    // Card 2 may fit the dock, its buttons where card 1's were: a press there at once is held.
-    await pressAt(page, w.hasTouch, spot);
+    const top = await page.locator(BODY).evaluate((e) => e.scrollTop);
+    check(`${w.name} two: changed to, the card starts at its body's top`, top === 0, top);
+    await pressAt(page, phone, spot);
     const held = await sent(page);
     check(
-      `${w.name} two: pressed where card 1's approve was, at once: nothing sent`,
+      `${w.name} two: pressed where card 1's 允許一次 was, at once: nothing sent`,
       held.length === 0,
       { there: await under(page, spot), held },
     );
     check(
       `${w.name} two: at the last, › off`,
-      (await meta(page))?.includes("2/2") === true && (await off(page, ".pager-next")) === "true",
-      { meta: await meta(page), next: await off(page, ".pager-next") },
+      (await num(page)) === "2／2" && (await off(page, NEXT)),
+      { num: await num(page), next: await off(page, NEXT) },
     );
-    await page.locator(".pager-next").click({ force: true });
-    check(
-      `${w.name} two: › at the last stays`,
-      (await meta(page))?.includes("2/2") === true,
-      await meta(page),
-    );
+    await page.locator(NEXT).click({ force: true });
+    check(`${w.name} two: › at the last stays`, (await num(page)) === "2／2", await num(page));
     await page.screenshot({ path: join(shots, `${w.name}-3-second.png`) });
 
-    // Back to the first, decide it at its buttons, and its result comes: it stays shown.
-    await page.locator(".pager-prev").click();
-    // Changed to, it is held 1000 ms like any card changed to.
+    // Back to the first, decided at its 允許一次: it stays shown, waiting for its result.
+    await page.locator(PREV).click();
     await page.clock.runFor(1_000);
-    const first = page.locator(".pinned-approvals .approval-actions button").nth(1);
-    await first.scrollIntoViewIfNeeded();
-    const at = await first.boundingBox();
-    if (at === null) throw new Error("no approve button");
-    const press: [number, number] = [at.x + at.width / 2, at.y + at.height / 2];
-    await pressAt(page, w.hasTouch, press);
-    const back = await page.locator(".pinned-scroll").evaluate((e) => e.scrollTop);
-    check(`${w.name} two: decided, the card is back at its top`, back === 0, back);
-    await page.clock.runFor(1_500);
-    const sentMeta = await meta(page);
-    await page.evaluate(
-      (m) => (globalThis as { visualPush?: (m: unknown) => void }).visualPush?.(m),
-      {
-        kind: "approval.resolved",
-        p: { approvalId: approval("c-ledger").approvalId, state: "approved", via: "remote" },
-      },
-    );
-    await page.clock.runFor(3_000);
-    const doneMeta = await meta(page);
+    await page.locator(APPROVE).scrollIntoViewIfNeeded();
+    const press = center(await box(page, APPROVE));
+    await pressAt(page, phone, press);
+    await page.clock.runFor(300);
+    const waiting = {
+      num: await num(page),
+      status: await page.locator(`${CARD} .tags .tag`).textContent(),
+      deny: await page.locator(DENY).isDisabled(),
+      approve: await page.locator(APPROVE).isDisabled(),
+      sent: await sent(page),
+    };
     check(
-      `${w.name} two: decided, it stays shown (no moving on)`,
-      sentMeta?.includes("1/2") === true &&
-        sentMeta.includes("等待本機回應") &&
-        doneMeta?.includes("1/2") === true &&
-        doneMeta.includes("已決定（已核准）"),
-      { sentMeta, doneMeta },
+      `${w.name} two: decided, it stays shown at 1／2, 等待結果…, both buttons off`,
+      waiting.num === "1／2" &&
+        waiting.status === "等待結果…" &&
+        waiting.deny &&
+        waiting.approve &&
+        JSON.stringify(waiting.sent) === JSON.stringify([`approved@${FIRST.approvalId}`]),
+      waiting,
     );
     const focus = await page.evaluate(() => {
       const a = document.activeElement;
       return a?.tagName === "BUTTON" ? `button ${a.textContent?.trim()}` : (a?.className ?? "");
     });
     check(`${w.name} two: decided, the focus is on no button`, !focus.startsWith("button"), focus);
-    const pressedAgain = await under(page, press);
-    check(
-      `${w.name} two: decided, where it was pressed is no button to decide or close`,
-      !/核准執行|拒絕|跳至該對話/.test(pressedAgain) &&
-        (await page.locator('.pinned-approvals button[aria-label="關閉"]').boundingBox()) !==
-          null &&
-        !overlap(
-          { x: press[0], y: press[1], width: 1, height: 1 },
-          (await page.locator('.pinned-approvals button[aria-label="關閉"]').boundingBox())!,
-        ),
-      pressedAgain,
-    );
-    const shut = await page.locator('.pinned-approvals button[aria-label="關閉"]').boundingBox();
-    const view = await page.locator(".pinned-scroll").boundingBox();
-    check(
-      `${w.name} two: decided, its × is in sight in the dock`,
-      shut !== null &&
-        view !== null &&
-        shut.y >= view.y &&
-        shut.y + shut.height <= view.y + view.height,
-      { shut, view },
-    );
     await page.screenshot({ path: join(shots, `${w.name}-4-decided.png`) });
+    // Its result in: it leaves, the other is put in its place, and is held 1000 ms too.
+    await page.evaluate(
+      (m) => (globalThis as { visualPush?: (m: unknown) => void }).visualPush?.(m),
+      {
+        kind: "approval.resolved",
+        p: { approvalId: FIRST.approvalId, state: "approved", via: "remote" },
+      },
+    );
+    await page.clock.runFor(300);
+    const left = {
+      pager: await page.locator(NUM).count(),
+      ids: await page.locator(`${CARD} .ids`).textContent(),
+      under: await under(page, press),
+    };
+    await pressAt(page, phone, press);
+    const after = await sent(page);
+    check(
+      `${w.name} two: its result in, the other alone in its place, a press there at once held`,
+      left.pager === 0 &&
+        left.ids?.includes(EXTRA["c-other"].approvalId.slice(-8)) === true &&
+        after.length === 1,
+      { ...left, sent: after },
+    );
+    await page.screenshot({ path: join(shots, `${w.name}-5-left.png`) });
     for (const p of [...problems, ...(await violations(page))]) bad.push(`${w.name} two: ${p}`);
     await context.close();
   }
 
-  // The focus ring of the card's box after a decision by keyboard, inside the clipping dock; the
-  // arrows' contrast when off, and their fill when pressed, nothing moving.
+  // The focus ring of the card's frame after a decision by keyboard, whole on its four sides; the
+  // arrows' contrast when off, deny's words, and on a desktop the arrow's hover and press.
   {
     const { context, page, problems } = await open(w, [EXTRA["c-other"]]);
-    const approve = page.locator(".pinned-approvals .approval-actions button").nth(1);
-    await approve.focus();
+    await page.locator(APPROVE).focus();
     await page.keyboard.press("Enter");
     await page.clock.runFor(300);
     const visible = await page
-      .locator(".pager-card")
+      .locator(CARD)
       .evaluate((e) => document.activeElement === e && e.matches(":focus-visible"));
-    check(`${w.name} ring: decided by Enter, the box has :focus-visible`, visible, visible);
-    const clip = await box(page, ".pinned-scroll");
+    check(`${w.name} ring: decided by Enter, the frame has :focus-visible`, visible, visible);
+    // The ring is a 4 px box-shadow outside the frame: the frame and 4 px around it.
+    const frame = await box(page, CARD);
+    const clip = {
+      x: frame.x - 4,
+      y: frame.y - 4,
+      width: frame.width + 8,
+      height: frame.height + 8,
+    };
     const on = await page.screenshot({ clip });
-    // For a person to look at: the whole dock, and its top left corner four times as big.
     const whole = await page.screenshot({ path: join(shots, `${w.name}-7-ring.png`) });
     await zoom(
       whole,
-      { x: clip.x - 12, y: clip.y - 8, width: 96, height: 64 },
+      { x: clip.x, y: clip.y, width: 96, height: 64 },
       4,
       join(shots, `${w.name}-7-ring-zoom.png`),
     );
@@ -397,14 +428,22 @@ for (const w of WIDTHS) {
     await page.clock.runFor(100);
     const offShot = await page.screenshot({ clip });
     const [a, b] = [await pixels(on), await pixels(offShot)];
-    // Changed pixels in a 4 px band at each side the dock shows of the box: its top, left, right.
-    const band = (side: "top" | "left" | "right") => {
+    // Changed pixels in the 4 px band at each side, as a share of the side's length.
+    const band = (side: "top" | "bottom" | "left" | "right") => {
       let n = 0;
-      const len = side === "top" ? a.width : a.height;
+      const across = side === "top" || side === "bottom";
+      const len = across ? a.width : a.height;
       for (let i = 0; i < len; i++) {
         let hit = false;
         for (let d = 0; d < 4 && !hit; d++) {
-          const [x, y] = side === "top" ? [i, d] : side === "left" ? [d, i] : [a.width - 1 - d, i];
+          const [x, y] =
+            side === "top"
+              ? [i, d]
+              : side === "bottom"
+                ? [i, a.height - 1 - d]
+                : side === "left"
+                  ? [d, i]
+                  : [a.width - 1 - d, i];
           const k = (y * a.width + x) * 4;
           const diff =
             Math.abs((a.data[k] ?? 0) - (b.data[k] ?? 0)) +
@@ -416,47 +455,73 @@ for (const w of WIDTHS) {
       }
       return Math.round((n / len) * 100);
     };
-    const sides = { top: band("top"), left: band("left"), right: band("right") };
+    const sides = {
+      top: band("top"),
+      bottom: band("bottom"),
+      left: band("left"),
+      right: band("right"),
+    };
+    const whole4 = Object.values(sides).every((v) => v >= 90);
     check(
-      `${w.name} ring: the ring shows on the box's top, left and right (% of each side)`,
-      Object.values(sides).every((v) => v >= 90),
+      `${w.name} ring: the ring shows on all four sides of the frame (% of each side)`,
+      whole4,
       sides,
     );
-    // Off: ‹ at the first. The glyph's colour against the dock under it.
-    const arrowShot = await pixels(await page.locator(".pager-prev").screenshot());
+    // Off: ‹ at the first. The glyph's colour against the card under it.
+    const arrowShot = await pixels(await page.locator(PREV).screenshot());
     const under0 = arrowShot.data.slice(
       (2 * arrowShot.width + 2) * 4,
       (2 * arrowShot.width + 2) * 4 + 3,
     );
-    const glyph = await colorOf(page, ".pager-prev");
+    const glyph = await colorOf(page, PREV);
     const ratio = Math.round(contrast(glyph, under0) * 100) / 100;
-    check(`${w.name} arrow off: glyph at least 4.5:1 on the dock`, ratio >= 4.5, {
+    check(`${w.name} arrow off: glyph at least 4.5:1 on the card`, ratio >= 4.5, {
       ratio,
       glyph,
-      dock: under0,
+      card: under0,
     });
-    if (!w.hasTouch) {
-      const next = await box(page, ".pager-next");
-      const fill = () =>
-        page.locator(".pager-next").evaluate((e) => getComputedStyle(e).backgroundColor);
-      await page.mouse.move(next.x + next.width / 2, next.y + next.height / 2);
+    // Deny's words on deny, read on its own fill (the first card is decided: the second's).
+    await page.locator(NEXT).click();
+    await page.clock.runFor(1_000);
+    const denyFill = await page.locator(DENY).evaluate((e) => {
+      const c = new OffscreenCanvas(1, 1).getContext("2d");
+      if (c === null) throw new Error("no canvas");
+      c.fillStyle = getComputedStyle(e).backgroundColor;
+      c.fillRect(0, 0, 1, 1);
+      return [...c.getImageData(0, 0, 1, 1).data].slice(0, 3);
+    });
+    const denyText = await colorOf(page, DENY);
+    const denyRatio = Math.round(contrast(denyText, denyFill) * 100) / 100;
+    check(`${w.name} deny: 拒絕（預設） at least 4.5:1 on its fill`, denyRatio >= 4.5, {
+      denyRatio,
+      text: denyText,
+      fill: denyFill,
+    });
+    if (!phone) {
+      await page
+        .locator(PREV)
+        .hover({ position: { x: 1, y: 1 } })
+        .catch(() => {});
+      await page.mouse.move(0, 0);
+      const fill = () => page.locator(PREV).evaluate((e) => getComputedStyle(e).backgroundColor);
+      const rest = await fill();
+      const prev = await box(page, PREV);
+      await page.mouse.move(...center(prev));
       const hover = await fill();
       await page.mouse.down();
-      const pressed = await fill();
-      const still = await box(page, ".pager-next");
+      const still = await box(page, PREV);
       await page.mouse.up();
       check(
-        `${w.name} arrow pressed: a fill of its own, not moved`,
-        pressed !== hover && JSON.stringify(still) === JSON.stringify(next),
-        { hover, pressed, moved: JSON.stringify(still) !== JSON.stringify(next) },
+        `${w.name} arrow: a fill of its own on hover, not moved when pressed`,
+        hover !== rest && JSON.stringify(still) === JSON.stringify(prev),
+        { rest, hover, moved: JSON.stringify(still) !== JSON.stringify(prev) },
       );
     }
     for (const p of [...problems, ...(await violations(page))]) bad.push(`${w.name} ring: ${p}`);
     await context.close();
   }
 
-  // Eleven, the last decided and writing outside, its script long: the second line at its
-  // longest. 寫外部 is whole; the script ends in an ellipsis.
+  // Eleven, the script's name long: the pager row stays one line, 11／11 whole.
   {
     const many = Array.from({ length: 10 }, (_, i) => ({
       ...approval(`c-long-${i}`),
@@ -464,35 +529,22 @@ for (const w of WIDTHS) {
       script: "nightly-offsite-backup-with-a-long-name",
     }));
     const { context, page, problems } = await open(w, many);
-    await page.evaluate(
-      (m) => (globalThis as { visualPush?: (m: unknown) => void }).visualPush?.(m),
-      {
-        kind: "approval.resolved",
-        p: { approvalId: "ap-long-9", state: "approved", via: "remote" },
-      },
-    );
-    await page.clock.runFor(300);
-    for (let i = 0; i < 10; i++) await page.locator(".pager-next").click();
-    const line = await box(page, ".pager-meta");
-    const tag = await box(page, ".pager-meta .sg-tag.warn");
-    const script = await page
-      .locator(w.hasTouch ? ".pager-script-sub" : ".pager-script-main")
-      .evaluate((e) => ({
-        cut: e.scrollWidth > e.clientWidth,
-        ellipsis: getComputedStyle(e).textOverflow,
-      }));
+    const first = await num(page);
+    for (let i = 0; i < 10; i++) await page.locator(NEXT).click();
+    const row = await box(page, `${CARD} .pager`);
+    const n = await page
+      .locator(NUM)
+      .evaluate((e) => ({ text: e.textContent, cut: e.scrollWidth > e.clientWidth }));
+    const wide = await page.evaluate(() => document.documentElement.scrollWidth - innerWidth);
     check(
-      `${w.name} long: 11/11 decided, 寫外部 whole in its line`,
-      (await meta(page))?.includes("11/11") === true &&
-        tag.x + tag.width <= line.x + line.width + 0.5,
-      { meta: await meta(page), tagEnd: tag.x + tag.width, lineEnd: line.x + line.width },
+      `${w.name} long: 1／11 to 11／11, the pager one line, the page no wider than the screen`,
+      first === "1／11" &&
+        n.text === "11／11" &&
+        !n.cut &&
+        row.height <= (phone ? 44 : 36) &&
+        wide <= 0,
+      { first, num: n, row: row.height, wide },
     );
-    if (w.hasTouch)
-      check(
-        "phone long: the script, cut, ends in an ellipsis",
-        script.cut && script.ellipsis === "ellipsis",
-        script,
-      );
     await page.screenshot({ path: join(shots, `${w.name}-8-long.png`) });
     for (const p of [...problems, ...(await violations(page))]) bad.push(`${w.name} long: ${p}`);
     await context.close();
@@ -501,125 +553,128 @@ for (const w of WIDTHS) {
   // Three: the second reads only, the third writes outside.
   {
     const { context, page, problems } = await open(w, [EXTRA["c-other"], EXTRA["c-fts"]]);
-    const badge = (sel: string) => page.locator(`${sel} .pager-badge`).textContent();
+    const look = async () => ({
+      num: await num(page),
+      ext: await page.locator(`${CARD} .split.ext`).count(),
+      risk: await page.locator(`${CARD} .risk`).textContent(),
+      effect: await page.locator(`${CARD} .sum .tag`).first().textContent(),
+    });
+    await page.locator(NEXT).click();
+    const second = await look();
     check(
-      `${w.name} three: › counts 2 waiting that way`,
-      (await badge(".pager-next")) === "2",
-      await badge(".pager-next"),
+      `${w.name} three: the second reads only, 允許一次 not in the warning colour`,
+      second.num === "2／3" && second.ext === 0 && second.effect !== "寫外部",
+      second,
     );
-    await page.locator(".pager-next").click();
-    // In the middle both arrows have a badge: neither stands over the other arrow.
-    const [pb, nb, pa, na] = await Promise.all(
-      [".pager-prev .pager-badge", ".pager-next .pager-badge", ".pager-prev", ".pager-next"].map(
-        (sel) => box(page, sel),
-      ),
-    );
+    await page.locator(NEXT).click();
+    const third = await look();
     check(
-      `${w.name} three: no badge over the other arrow`,
-      !overlap(pb!, na!) && !overlap(nb!, pa!),
-      { prevBadge: [pb!.x, pb!.width], next: na!.x, nextBadge: nb!.x, prev: pa!.x + pa!.width },
+      `${w.name} three: the third writes outside, 允許一次 in the warning colour, 高風險 in words`,
+      third.num === "3／3" &&
+        third.ext === 1 &&
+        third.risk === "高風險" &&
+        third.effect === "寫外部",
+      third,
     );
-    const readOnly = await page.locator(".pager .sg-tag.warn").count();
-    check(`${w.name} three: the second reads only, no 寫外部`, readOnly === 0, readOnly);
-    await page.locator(".pager-next").click();
-    const tag = await page.locator(".pager .sg-tag.warn").textContent();
-    check(
-      `${w.name} three: the third, 寫外部, and ‹ counts 2`,
-      tag === "寫外部" && (await badge(".pager-prev")) === "2",
-      { tag, prev: await badge(".pager-prev") },
-    );
-    await page.screenshot({ path: join(shots, `${w.name}-5-three-external.png`) });
+    await page.screenshot({ path: join(shots, `${w.name}-6-three-external.png`) });
     for (const p of [...problems, ...(await violations(page))]) bad.push(`${w.name} three: ${p}`);
     await context.close();
   }
 }
 
-// A card from another conversation comes (one, so no pager; its own sticky bar): the dock is not
-// scrolled to reach deny, so the risk badge and the summary line are inside what the dock shows.
+// A card from another conversation comes (one, so no pager): its risk and summary are in sight
+// without scrolling, deny has the focus, and the body's fade shows only when there is more.
 for (const w of [
   ...WIDTHS,
   { name: "phone320", viewport: { width: 320, height: 700 }, isMobile: true, hasTouch: true },
 ]) {
+  // The scene's card decided elsewhere and gone, then another comes while the conversation is
+  // read: the one that comes alone takes the focus.
   const { context, page, problems } = await open(w, []);
-  const seen = await page.locator(".pinned-scroll").evaluate((dock) => {
-    const d = dock.getBoundingClientRect();
-    const bar = dock.querySelector(".approval-origin-bar")?.getBoundingClientRect();
-    const top = Math.max(d.top, bar?.bottom ?? d.top);
-    // What the fade of the 「還有內容」 note covers is not in sight either.
-    const more = dock.parentElement?.querySelector(".pinned-more")?.getBoundingClientRect();
-    const bottom = Math.min(d.bottom, more?.top ?? d.bottom);
-    const inside = (sel: string) => {
-      const r = dock.querySelector(sel)?.getBoundingClientRect();
-      return r !== undefined && r.height > 0 && r.top >= top - 1 && r.bottom <= bottom + 1;
-    };
-    return {
-      badge: inside(".approval-risk"),
-      summary: inside(".approval-summary"),
-      scrollTop: dock.scrollTop,
-      sight: [Math.round(top), Math.round(bottom)],
-      summaryAt: [".approval-risk", ".approval-summary"].map((sel) => {
-        const r = dock.querySelector(sel)?.getBoundingClientRect();
-        return r === undefined ? null : [Math.round(r.top), Math.round(r.bottom)];
-      }),
-      focus: document.activeElement?.textContent ?? "",
-    };
-  });
-  const [note, below] = await page.evaluate(() => {
-    const d = document.querySelector(".pinned-scroll");
-    return [
-      document.querySelector(".pinned-more")?.textContent ?? null,
-      d !== null && d.scrollHeight - d.clientHeight > 1,
-    ] as const;
-  });
-  if (w.name === "phone320")
-    // Known limit (2026-11-26): at 320 px the sticky bar takes three lines, and the dock's 40dvh
-    // has no room left for them; the note says the rest is below.
-    console.log(`KNOWN ${w.name} arrival: badge and summary below the dock's sight`, seen, note);
-  else
-    check(
-      `${w.name} arrival: risk badge and summary in the dock's sight, deny has the focus`,
-      seen.badge && seen.summary && seen.focus === "拒絕（預設）",
-      seen,
-    );
-  check(
-    `${w.name} arrival: the note says the rest is below, and only when it is`,
-    note === (below ? "還有內容，向下捲動" : null),
-    { note, below },
+  await page.evaluate(
+    (m) => (globalThis as { visualPush?: (m: unknown) => void }).visualPush?.(m),
+    {
+      kind: "approval.resolved",
+      p: { approvalId: FIRST.approvalId, state: "approved", via: "remote" },
+    },
   );
-
+  await page.clock.runFor(300);
+  const arrive: WireApproval = { ...FIRST, approvalId: "ap-arrive" };
+  await push(page, arrive);
+  await page.clock.runFor(300);
+  const seen = await page.locator(BODY).evaluate((body) => {
+    const d = body.getBoundingClientRect();
+    const inside = (sel: string) => {
+      const r = body.closest(".dock-page")?.querySelector(sel)?.getBoundingClientRect();
+      return r !== undefined && r.height > 0 && r.top >= 0 && r.bottom <= innerHeight;
+    };
+    const sum = body.querySelector(".sum")?.getBoundingClientRect();
+    return {
+      badge: inside(".risk"),
+      summary: sum !== undefined && sum.top >= d.top - 1 && sum.bottom <= d.bottom + 1,
+      focus: document.activeElement?.textContent ?? "",
+      more: body.scrollHeight - body.clientHeight > 1,
+      fade: !body.classList.contains("at-end"),
+    };
+  });
+  check(
+    `${w.name} arrival: risk and summary in sight, deny has the focus`,
+    seen.badge && seen.summary && seen.focus === "拒絕（預設）",
+    seen,
+  );
+  check(
+    `${w.name} arrival: the body's fade only when there is more below`,
+    seen.fade === seen.more,
+    { more: seen.more, fade: seen.fade },
+  );
   await page.screenshot({ path: join(shots, `${w.name}-7-arrival.png`) });
   for (const p of [...problems, ...(await violations(page))]) bad.push(`${w.name} arrival: ${p}`);
   await context.close();
 }
 
-// A phone, the card taller than the dock.
+// A phone, 細節 taller than the card's body.
 {
   const w = WIDTHS[1];
   const { context, page, problems } = await open(w, [TALL]);
-  await page.locator(".pager-next").click();
-  // The argv is behind 細節 (owner, 2026-11-26): opened, its forty arguments make the card tall.
-  await page.locator(".pinned-approvals .approval-details-toggle").click();
+  await page.locator(NEXT).click();
+  await page.locator(`${CARD} .toggle`).click();
   await page.clock.runFor(100);
   const sizes = await page
-    .locator(".pinned-scroll")
+    .locator(BODY)
     .evaluate((e) => ({ scroll: e.scrollHeight, client: e.clientHeight }));
-  check("phone tall: the card is taller than the dock", sizes.scroll > sizes.client * 1.5, sizes);
-  await page.locator(".pinned-scroll").evaluate((e) => {
+  check(
+    "phone tall: 細節 opened, the body is taller than it shows",
+    sizes.scroll > sizes.client * 1.5,
+    sizes,
+  );
+  const fadeBefore = await page.locator(BODY).evaluate((e) => !e.classList.contains("at-end"));
+  await page.locator(BODY).evaluate((e) => {
     e.scrollTop = e.scrollHeight;
   });
   await page.clock.runFor(100);
-  const head = await page.locator(".pager").boundingBox();
-  const inView = (b: { y: number; height: number } | null) =>
-    b !== null && b.y >= 0 && b.y + b.height <= w.viewport.height;
-  const buttons = page.locator(".pinned-approvals .approval-actions button");
-  const deny = await buttons.nth(0).boundingBox();
-  const approve = await buttons.nth(1).boundingBox();
-  check("phone tall: scrolled to its end, the header still shows", inView(head), head);
-  check("phone tall: both buttons in sight to press", inView(deny) && inView(approve), {
-    deny,
-    approve,
-  });
-  await page.screenshot({ path: join(shots, "phone-6-tall-scrolled.png") });
+  // The body learns it is at its end from its scroll event, which comes with a frame.
+  await page
+    .locator(`${BODY}.at-end`)
+    .waitFor({ timeout: 2_000 })
+    .catch(() => {});
+  const head = await page.locator(`${CARD} .pager`).boundingBox();
+  const deny = await page.locator(DENY).boundingBox();
+  const approve = await page.locator(APPROVE).boundingBox();
+  const atEnd = await page.locator(BODY).evaluate((e) => e.classList.contains("at-end"));
+  check(
+    "phone tall: the fade until its end; scrolled there, no fade, the pager on the screen",
+    fadeBefore && atEnd && onScreen(w, head),
+    { fadeBefore, atEnd, head },
+  );
+  check(
+    "phone tall: both buttons on the screen to press",
+    onScreen(w, deny) && onScreen(w, approve),
+    {
+      deny,
+      approve,
+    },
+  );
+  await page.screenshot({ path: join(shots, "phone-9-tall-scrolled.png") });
   for (const p of [...problems, ...(await violations(page))]) bad.push(`phone tall: ${p}`);
   await context.close();
 }

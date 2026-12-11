@@ -1,0 +1,377 @@
+/*
+ * The shell ($D/prototype/proto.css .top .side .drawer .offline-banner): the top bar, the sidebar
+ * as a column or a drawer, and the offline banner. Scoped under their roots: the prototype's short
+ * names (.top, .list, .conv) are used elsewhere in the page.
+ */
+
+.dot.idle {
+  background: var(--fg-3);
+}
+
+/* Top bar */
+.top-bar {
+  height: 52px;
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 0 4px;
+  border-bottom: 1px solid var(--line);
+  background: var(--bg);
+  color: var(--fg);
+}
+.top-bar .title {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  line-height: 1.25;
+  padding-left: 4px;
+}
+.top-bar .line {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.top-bar .line b {
+  min-width: 0;
+  font-weight: 500;
+  font-size: 15px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.top-bar .sub {
+  font-size: 12px;
+  color: var(--fg-3);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.top-bar .more {
+  position: relative;
+}
+.top-bar .more .dot {
+  position: absolute;
+  top: 9px;
+  right: 9px;
+}
+@media (min-width: 768px) {
+  .top-bar {
+    padding: 0 16px 0 20px;
+  }
+}
+@media (max-width: 767px) {
+  .top-bar .icon-btn {
+    width: 44px;
+    height: 44px;
+  }
+  .top-bar .sub {
+    display: none;
+  }
+}
+
+/* Offline banner (mobile-12) */
+.offline-banner {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 12px;
+  background: var(--warn-soft);
+  border-bottom: 1px solid color-mix(in srgb, var(--warn) 35%, transparent);
+  font-size: 13px;
+  color: var(--warn);
+}
+.offline-banner span {
+  flex: 1;
+  min-width: 0;
+}
+.offline-banner .btn {
+  padding: 0 12px;
+  font-size: 12px;
+  border-color: color-mix(in srgb, var(--warn) 45%, transparent);
+  background: transparent;
+  color: var(--warn);
+}
+.offline-banner .btn:hover {
+  background: color-mix(in srgb, var(--warn) 12%, transparent);
+  border-color: var(--warn);
+}
+
+/* Sidebar */
+.side-bar {
+  width: 272px;
+  height: 100%;
+  min-height: 0;
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  background: var(--side);
+  border-right: 1px solid var(--line);
+  color: var(--fg);
+}
+/* The drawer is shadcn's sheet: these replace its own size, fill, shadow and spacing. */
+.side-bar.drawer[data-slot] {
+  width: 312px;
+  max-width: 84%;
+  padding: 0;
+  gap: 0;
+  background: var(--side);
+  border-right: 1px solid var(--line-strong);
+  box-shadow: 12px 0 32px rgb(0 0 0 / 55%);
+  font-family: inherit;
+  font-size: inherit;
+  line-height: inherit;
+  color: var(--fg);
+}
+.side-bar .head {
+  height: 52px;
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0 8px 0 16px;
+  border-bottom: 1px solid var(--line);
+}
+.side-bar .brand {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+}
+.side-bar .nav {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 8px;
+  border-bottom: 1px solid var(--line);
+}
+.side-bar .nav-item {
+  height: 36px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: var(--r-sm);
+  background: none;
+  font-size: 13.5px;
+  font-weight: 500;
+  color: var(--fg);
+  text-align: left;
+  cursor: pointer;
+}
+.side-bar .nav-item.sub {
+  font-weight: 400;
+  color: var(--fg-2);
+}
+.side-bar .nav-item:hover,
+.side-bar .nav-item.on {
+  background: var(--raised-2);
+  color: var(--fg);
+}
+.side-bar .nav-count {
+  margin-left: auto;
+  min-width: 20px;
+  padding: 1px 6px;
+  border-radius: var(--radius-pill);
+  background: var(--raised);
+  font-size: 11.5px;
+  font-variant-numeric: tabular-nums;
+  text-align: center;
+  color: var(--fg-3);
+}
+.side-bar .sec-hd {
+  align-self: flex-start;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 12px 18px 6px;
+  border: 0;
+  border-radius: var(--r-sm);
+  background: none;
+  font-size: 12px;
+  color: var(--fg-3);
+  cursor: pointer;
+}
+.side-bar .sec-hd:hover {
+  color: var(--fg-2);
+}
+.side-bar .sec-hd[aria-expanded="false"] svg {
+  rotate: -90deg;
+}
+.side-bar .list,
+.side-bar .wiki-side {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 0 8px 8px;
+}
+.side-bar .list {
+  /* Room for the first row's focus ring (--ring, 4px out), which the scroller would cut. */
+  padding-top: 4px;
+}
+.side-bar .wiki-side {
+  padding-top: 8px;
+}
+.side-bar .row {
+  position: relative;
+}
+.side-bar .conv {
+  width: 100%;
+  min-height: 36px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 10px;
+  border: 0;
+  border-radius: var(--r-sm);
+  background: none;
+  font-size: 13.5px;
+  color: var(--fg-2);
+  text-align: left;
+  cursor: pointer;
+}
+.side-bar .conv b {
+  flex: 1;
+  min-width: 0;
+  font-weight: 400;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.side-bar .conv:hover {
+  background: var(--raised);
+  color: var(--fg);
+}
+.side-bar .conv.on {
+  background: var(--raised-2);
+  color: var(--fg);
+}
+.side-bar .conv.on b {
+  font-weight: 500;
+}
+.side-bar .pend {
+  flex: none;
+  padding: 0 6px;
+  border: 1px solid var(--warn);
+  border-radius: 999px;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--warn);
+  white-space: nowrap;
+}
+/* Archive: shown on hover or focus where there is a pointer to hover with. */
+.side-bar .row.has-archive .conv {
+  padding-right: 44px;
+}
+.side-bar .archive {
+  position: absolute;
+  top: 50%;
+  right: 4px;
+  width: 32px;
+  height: 32px;
+  translate: 0 -50%;
+  color: var(--fg-3);
+  opacity: 0;
+}
+.side-bar .row:hover .archive,
+.side-bar .row:focus-within .archive {
+  opacity: 1;
+}
+.side-bar .archive:disabled {
+  cursor: not-allowed;
+}
+.side-bar .row:hover .archive:disabled,
+.side-bar .row:focus-within .archive:disabled {
+  opacity: 0.4;
+}
+@media (hover: none), (max-width: 767px) {
+  .side-bar .row.has-archive .conv {
+    padding-right: 52px;
+  }
+  .side-bar .archive {
+    width: 44px;
+    height: 44px;
+    opacity: 1;
+  }
+  .side-bar .archive:disabled {
+    opacity: 0.4;
+  }
+}
+.side-bar .skeleton {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 10px;
+}
+.side-bar .skeleton span {
+  height: 12px;
+  border-radius: var(--r-xs);
+  background: var(--raised-2);
+}
+.side-bar .skeleton span:nth-child(2) {
+  width: 70%;
+}
+.side-bar .offline-box {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 12px 8px;
+  font-size: 13px;
+  color: var(--fg-2);
+}
+.side-bar .offline-box strong {
+  font-weight: 500;
+  color: var(--warn);
+}
+.side-bar .foot2 {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 10px 16px;
+  border-top: 1px solid var(--line);
+  font-size: 12px;
+  color: var(--fg-3);
+}
+.side-bar .foot2 .dot {
+  margin-right: 6px;
+  vertical-align: 1px;
+}
+.side-bar :is(.nav-item, .sec-hd, .conv):focus-visible {
+  outline: none;
+  box-shadow: var(--ring);
+}
+
+/* The drawer's targets at a finger's 44px. */
+.side-bar.drawer .head {
+  height: 48px;
+  padding: 0 4px 0 16px;
+}
+.side-bar.drawer .head .icon-btn {
+  width: 44px;
+  height: 44px;
+}
+.side-bar.drawer .nav-item {
+  height: auto;
+  min-height: 44px;
+  font-size: 14px;
+}
+.side-bar.drawer .sec-hd {
+  min-height: 40px;
+  padding-block: 8px;
+}
+.side-bar.drawer .conv {
+  min-height: 44px;
+  font-size: 14px;
+}

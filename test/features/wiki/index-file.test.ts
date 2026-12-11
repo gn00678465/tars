@@ -1,15 +1,10 @@
 import { describe, expect, test } from "bun:test";
 import { mkdirSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { buildActiveHistory } from "../../../src/features/agent/compaction.ts";
-import type { Item, UserItem, WikiIndexBody } from "../../../src/features/agent/types.ts";
 import {
-  activeWikiIndex,
   loadWikiIndexBlock,
   MAX_INDEX_BYTES,
-  PENDING_SEQ,
   renderIndexFile,
-  requestHistory,
   type IndexedPage,
 } from "../../../src/features/wiki/index-file.ts";
 import { isolatedPaths } from "../agent/db-fixture.ts";
@@ -132,118 +127,5 @@ describe("loadWikiIndexBlock", () => {
     writeFileSync(join(real, "index.md"), renderIndexFile(PAGES));
     symlinkSync(real, paths.wiki);
     expect(await loadWikiIndexBlock(paths)).toBeUndefined();
-  });
-});
-
-const BODY: WikiIndexBody = {
-  text: "<wiki-index>x</wiki-index>",
-  indexSha256: "h",
-  pages: 1,
-  listed: 1,
-};
-const user = (seq: number, text: string, turnId = `t${seq}`): Item => ({
-  seq,
-  turnId,
-  step: 0,
-  kind: "user",
-  body: { text },
-});
-const answer = (seq: number, turnId: string): Item => ({
-  seq,
-  turnId,
-  step: 1,
-  kind: "assistant",
-  body: { text: "ok", state: "complete", native: null },
-});
-const index = (seq: number, text = BODY.text, turnId = `t${seq + 1}`): Item => ({
-  seq,
-  turnId,
-  step: 0,
-  kind: "wiki_index",
-  body: { ...BODY, text },
-});
-const compaction = (seq: number, firstKeptSeq: number): Item => ({
-  seq,
-  turnId: `k${seq}`,
-  step: 1,
-  kind: "compaction",
-  body: {
-    firstKeptSeq,
-    summary: "s",
-    tokensBefore: 1,
-    replacedCount: 1,
-    trigger: "manual",
-    usageId: 1,
-  },
-});
-
-describe("activeWikiIndex", () => {
-  test("without a compaction, the last index", () => {
-    expect(activeWikiIndex([index(1), user(2, "a")])?.seq).toBe(1);
-    expect(activeWikiIndex([user(1, "a")])).toBeUndefined();
-  });
-
-  test("an index before the latest compaction no longer counts", () => {
-    expect(
-      activeWikiIndex([index(1), user(2, "a"), answer(3, "t2"), user(4, "b"), compaction(5, 4)]),
-    ).toBeUndefined();
-  });
-
-  test("two in one generation: the later one", () => {
-    expect(
-      activeWikiIndex([compaction(5, 4), index(6, "a"), user(7, "x"), index(8, "b")])?.seq,
-    ).toBe(8);
-  });
-});
-
-describe("requestHistory", () => {
-  const pending: UserItem = {
-    seq: PENDING_SEQ,
-    turnId: "",
-    step: 0,
-    kind: "user",
-    body: { text: "now" },
-  };
-
-  test("a stored index sits right before its turn's user message", () => {
-    const items = [index(1), user(2, "a"), answer(3, "t2"), user(4, "b"), answer(5, "t4")];
-    const h = requestHistory(items, { pending });
-    expect(h.map((i) => [i.seq, i.kind])).toEqual([
-      [1, "user"],
-      [2, "user"],
-      [3, "assistant"],
-      [4, "user"],
-      [5, "assistant"],
-      [PENDING_SEQ, "user"],
-    ]);
-    expect(h[0]?.kind === "user" && h[0].body.text).toBe(BODY.text);
-  });
-
-  test("a fresh index goes right before the pending message", () => {
-    const h = requestHistory([user(1, "a"), answer(2, "t1")], { pending, fresh: BODY });
-    expect(h.map((i) => i.seq)).toEqual([1, 2, PENDING_SEQ - 1, PENDING_SEQ]);
-  });
-
-  test("with neither, it is buildActiveHistory plus the pending message", () => {
-    const items = [compaction(3, 1), user(1, "a"), answer(2, "t1")].toSorted(
-      (a, b) => a.seq - b.seq,
-    );
-    expect(requestHistory(items, { pending })).toEqual([...buildActiveHistory(items), pending]);
-  });
-
-  test("a fresh index next to a stored one is a programming error", () => {
-    expect(() => requestHistory([index(1), user(2, "a")], { fresh: BODY })).toThrow();
-  });
-
-  const carry: UserItem = { ...pending, body: { text: "earlier", carriedFrom: "conv-old" } };
-
-  test("carried text, then the fresh index, then the message", () => {
-    const h = requestHistory([], { pending, fresh: BODY, carry });
-    expect(h.map((i) => i.seq)).toEqual([PENDING_SEQ - 2, PENDING_SEQ - 1, PENDING_SEQ]);
-    expect(h.map((i) => i.kind === "user" && i.body.text)).toEqual(["earlier", BODY.text, "now"]);
-  });
-
-  test("carried text into a conversation that has items is a programming error", () => {
-    expect(() => requestHistory([user(1, "a")], { pending, carry })).toThrow();
   });
 });

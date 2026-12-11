@@ -1,4 +1,5 @@
-export const PROTOCOL_VERSION = 1;
+/** 2: WireContext has no stopRatio (stage 23). */
+export const PROTOCOL_VERSION = 2;
 /** One message; the DO, the local end and the page all take it from here. */
 export const MESSAGE_BYTES = 262_144;
 /**
@@ -19,6 +20,12 @@ export const RUNNING_TEXT_BYTES = 65_536;
 export const DELTA_BYTES = 16_384;
 export const ID_CHARS = 64;
 export const ARGV_ITEMS = 64;
+/** hello.pending 與每則 pending.check 的 id 上限（核准與提問合計）。 */
+export const PENDING_IDS = 64;
+/** 一個對話的此對話皆允許規則上限；本機端 grants 與 conv.access 共用。 */
+export const MAX_CONVERSATION_ALLOWS = 64;
+/** conv.access's label of one rule, in UTF-16 units. */
+export const ALLOW_LABEL_CHARS = 120;
 export const ARGV_CHARS = 4_096;
 /** An approval card's action line, in UTF-16 units as .max() counts: a longer one is not sent. */
 export const ACTION_TEXT_CHARS = 200;
@@ -31,8 +38,6 @@ export const MODELS = 200;
 /** A model's effort levels in models.result, and one level's name. */
 export const EFFORT_LEVELS = 8;
 export const EFFORT_NAME = 16;
-/** turn.submit's keepLast: the turns a continuation carries at most. */
-export const KEEP_LAST = 1_000;
 
 /**
  * The knowledge base (wiki.*). The page's own rules live in the local end's wiki/page.ts

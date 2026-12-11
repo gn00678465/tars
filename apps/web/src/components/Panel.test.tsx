@@ -1,11 +1,11 @@
 // @vitest-environment jsdom
-import type { WireModel } from "@tars/protocol";
-import { act, createRef, useRef, useState } from "react";
+import { act, createRef, useEffect, useRef, useState } from "react";
 import { afterEach, expect, test } from "vite-plus/test";
 import { button, render } from "../render.ts";
 import { frame, press } from "../testing.ts";
-import { ModelSheet } from "./ModelSheet.tsx";
+import { initial } from "../state.ts";
 import { Panel } from "./Panel.tsx";
+import { StatusSheet } from "./StatusBar.tsx";
 
 afterEach(() => {
   document.body.innerHTML = "";
@@ -100,54 +100,6 @@ test.each([
   expect(popup()).toBeNull();
 });
 
-const MODELS: WireModel[] = [
-  {
-    provider: "anthropic",
-    id: "claude-sonnet-5-5",
-    label: "Claude Sonnet 5.5",
-    window: 200_000,
-    isDefault: true,
-    effortLevels: ["low", "medium", "high"],
-    defaultEffort: "medium",
-  },
-  {
-    provider: "openai",
-    id: "gpt-6",
-    label: "GPT-6",
-    window: 400_000,
-    isDefault: false,
-    effortLevels: ["low", "medium", "high"],
-    defaultEffort: "medium",
-  },
-];
-
-test.each([
-  ["a phone's Drawer", true],
-  ["a Dialog", false],
-])("ModelSheet in %s: the default chosen first, another picked and confirmed", async (_, phone) => {
-  const confirmed: unknown[] = [];
-  await render(
-    <ModelSheet
-      models={MODELS}
-      picked={undefined}
-      phone={phone}
-      onConfirm={(m) => confirmed.push(m)}
-      onClose={() => undefined}
-    />,
-  );
-  await frame();
-  const option = (label: string) =>
-    [...document.querySelectorAll(".model-option")].find((o) =>
-      o.textContent?.startsWith(label),
-    ) as HTMLButtonElement;
-  expect(option("Claude Sonnet 5.5").getAttribute("aria-pressed")).toBe("true");
-  await act(async () => option("GPT-6").click());
-  expect(option("GPT-6").getAttribute("aria-pressed")).toBe("true");
-  expect(option("Claude Sonnet 5.5").getAttribute("aria-pressed")).toBe("false");
-  await act(async () => button(document.body, "使用這個模型").click());
-  expect(confirmed).toEqual([{ provider: "openai", id: "gpt-6" }]);
-});
-
 test("an anchor not in the page gets the centred Dialog, not a Popover at the corner", async () => {
   await render(
     <Panel
@@ -165,10 +117,48 @@ test("an anchor not in the page gets the centred Dialog, not a Popover at the co
   expect(popup()?.getAttribute("data-slot")).toBe("dialog-content");
 });
 
-test("its anchor gone while open: still one popup, Esc closes it, nothing left hidden", async () => {
+/** A fake matchMedia for one query whose answer the test flips, telling its listeners. */
+function fakeMedia(matches: boolean) {
+  const listeners = new Set<() => void>();
+  const list = {
+    get matches() {
+      return matches;
+    },
+    addEventListener: (_: string, l: () => void) => void listeners.add(l),
+    removeEventListener: (_: string, l: () => void) => void listeners.delete(l),
+  };
+  return {
+    matchMedia: () => list,
+    flip: () =>
+      act(async () => {
+        matches = !matches;
+        for (const l of listeners) l();
+      }),
+  };
+}
+
+/** As App's useMedia: the answer now, then each change. */
+function usePhone(media: ReturnType<typeof fakeMedia>) {
+  const [phone, setPhone] = useState(() => media.matchMedia().matches);
+  useEffect(() => {
+    const list = media.matchMedia();
+    const change = () => setPhone(list.matches);
+    list.addEventListener("change", change);
+    return () => list.removeEventListener("change", change);
+  }, [media]);
+  return phone;
+}
+
+/** What a modal left behind on the page once nothing is open. */
+const leftHidden = () =>
+  [...document.querySelectorAll('[aria-hidden="true"], [inert], [data-base-ui-inert]')].map((e) =>
+    e.outerHTML.slice(0, 80),
+  );
+
+test("its anchor gone while open: the Popover closes, nothing left hidden; reopened, a Dialog", async () => {
   function Host(props: { anchor: boolean }) {
     const at = useRef<HTMLButtonElement>(null);
-    const [open, setOpen] = useState(true);
+    const [open, setOpen] = useState(false);
     return (
       <>
         {props.anchor ? (
@@ -176,7 +166,9 @@ test("its anchor gone while open: still one popup, Esc closes it, nothing left h
             錨點
           </button>
         ) : null}
-        <span>頁面</span>
+        <button type="button" onClick={() => setOpen(true)}>
+          打開
+        </button>
         {open ? (
           <Panel
             phone={false}
@@ -192,16 +184,58 @@ test("its anchor gone while open: still one popup, Esc closes it, nothing left h
       </>
     );
   }
-  const { rerender, unmount } = await render(<Host anchor />);
-  await rerender(<Host anchor />);
+  const { root, rerender } = await render(<Host anchor />);
+  await press(button(root, "打開"));
   await frame();
   expect(popup()?.getAttribute("data-slot")).toBe("popover-content");
   await rerender(<Host anchor={false} />);
   await frame();
-  expect(document.querySelectorAll('[role="dialog"]')).toHaveLength(1);
+  expect(popup()).toBeNull();
+  expect(leftHidden()).toEqual([]);
+  await press(button(root, "打開"));
+  await frame();
+  expect(popup()?.getAttribute("data-slot")).toBe("dialog-content");
   expect(popup()?.contains(document.activeElement)).toBe(true);
   await key("Escape");
   expect(popup()).toBeNull();
-  expect(document.querySelector("[aria-hidden=true], [inert]")).toBeNull();
-  unmount();
+  expect(leftHidden()).toEqual([]);
 });
+
+test.each([
+  ["a phone turned wide", true],
+  ["a desktop narrowed to a phone", false],
+])(
+  "T122: StatusSheet open on %s closes, leaves nothing hidden, and opens again",
+  async (_, start) => {
+    const media = fakeMedia(start);
+    function Host() {
+      const phone = usePhone(media);
+      const [open, setOpen] = useState(false);
+      return (
+        <>
+          <button type="button" onClick={() => setOpen(true)}>
+            打開
+          </button>
+          {open ? (
+            <StatusSheet state={initial} phone={phone} onClose={() => setOpen(false)} />
+          ) : null}
+        </>
+      );
+    }
+    const { root } = await render(<Host />);
+    await press(button(root, "打開"));
+    await frame();
+    expect(popup()?.getAttribute("data-slot")).toBe(start ? "drawer-popup" : "dialog-content");
+    await media.flip();
+    await frame();
+    expect(popup()).toBeNull();
+    expect(leftHidden()).toEqual([]);
+    await press(button(root, "打開"));
+    await frame();
+    expect(popup()?.getAttribute("data-slot")).toBe(start ? "dialog-content" : "drawer-popup");
+    expect(popup()?.contains(document.activeElement)).toBe(true);
+    await key("Escape");
+    expect(popup()).toBeNull();
+    expect(leftHidden()).toEqual([]);
+  },
+);

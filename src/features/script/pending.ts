@@ -46,7 +46,22 @@ export interface TrialRecord extends SandboxResult {
   /** sha256 of the script.py the trial ran. */
   readonly script: string;
   readonly args: readonly string[];
+  /** Records written before the read-only trial existed lack it; they all wrote to .evidence. */
+  readonly outReadOnly: boolean;
+  /** The read-only directory relative to the workspace; read-only records made before it was kept lack it. */
+  readonly outPath?: string;
+  /** Whether the read-only directory held nothing when the trial started; older records lack it. */
+  readonly outEmpty?: boolean;
+  /**
+   * Only for a read-only trial of the script's own .evidence/<name>: the exit of the latest
+   * writable trial before it, which wrote what is there, or null when none ran. That script
+   * wrote it, so a file left there before failing for want of a key says nothing of data.
+   */
+  readonly writerExit?: number | null;
 }
+
+/** A read-only trial's outPath when it mounted the script's own .evidence/<name>. */
+export const ownEvidencePath = (name: string) => join(".evidence", name);
 
 export type Review =
   | { readonly kind: "missing" }
@@ -207,14 +222,24 @@ export async function removeSubmission(
 
 export async function recordTrial(
   submission: Submission,
-  args: readonly string[],
+  run: {
+    readonly args: readonly string[];
+    readonly outReadOnly?: boolean;
+    readonly outPath?: string;
+    readonly outEmpty?: boolean;
+    readonly writerExit?: number | null;
+  },
   outcome: SandboxResult,
   now: Date,
 ): Promise<void> {
   const record: TrialRecord = {
     time: now.toISOString(),
     script: submission.scriptSha,
-    args,
+    args: run.args,
+    outReadOnly: run.outReadOnly === true,
+    ...(run.outPath === undefined ? {} : { outPath: run.outPath }),
+    ...(run.outEmpty === undefined ? {} : { outEmpty: run.outEmpty }),
+    ...(run.writerExit === undefined ? {} : { writerExit: run.writerExit }),
     ...outcome,
   };
   const trials = join(submission.dir, "trials");
@@ -361,12 +386,29 @@ function parseTrial(text: string): TrialRecord | undefined {
     return undefined;
   }
   if (!isRecord(value)) return undefined;
-  const { time, script, args, exit, stdout, stderr, truncated, ms } = value;
+  const {
+    time,
+    script,
+    args,
+    outReadOnly = false,
+    outPath,
+    outEmpty,
+    writerExit,
+    exit,
+    stdout,
+    stderr,
+    truncated,
+    ms,
+  } = value;
   if (
     typeof time !== "string" ||
     typeof script !== "string" ||
     !Array.isArray(args) ||
     !args.every((a): a is string => typeof a === "string") ||
+    typeof outReadOnly !== "boolean" ||
+    (outPath !== undefined && typeof outPath !== "string") ||
+    (outEmpty !== undefined && typeof outEmpty !== "boolean") ||
+    (writerExit !== undefined && writerExit !== null && typeof writerExit !== "number") ||
     typeof exit !== "number" ||
     typeof stdout !== "string" ||
     typeof stderr !== "string" ||
@@ -374,7 +416,20 @@ function parseTrial(text: string): TrialRecord | undefined {
     typeof ms !== "number"
   )
     return undefined;
-  return { time, script, args, exit, stdout, stderr, truncated, ms };
+  return {
+    time,
+    script,
+    args,
+    outReadOnly,
+    ...(outPath === undefined ? {} : { outPath }),
+    ...(outEmpty === undefined ? {} : { outEmpty }),
+    ...(writerExit === undefined ? {} : { writerExit }),
+    exit,
+    stdout,
+    stderr,
+    truncated,
+    ms,
+  };
 }
 
 function parseReview(text: string | undefined, scriptSha: string): Review {

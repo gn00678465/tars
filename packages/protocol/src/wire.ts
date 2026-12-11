@@ -18,11 +18,21 @@ import {
   SKILLS,
   TOOL_TEXT_BYTES,
 } from "./limits.ts";
+import { partCount } from "./part.ts";
+import { wireVoiceStatus } from "./voice.ts";
+import {
+  MCP_ARGUMENTS_CHARS,
+  MCP_CARD_DESCRIPTION_CHARS,
+  MCP_URL_CHARS,
+  mcpName,
+  mcpReasons,
+} from "./plugin.ts";
 
 // .max() counts UTF-16 units and the limits are bytes, so these are the second line: the local
 // end cuts by bytes before sending, and every parse checks the whole message's bytes first.
 
-const base = { seq: z.number().int(), turn: id };
+/** at: when the local end wrote the item (items.created_at, epoch ms); absent from older ends. */
+const base = { seq: z.number().int(), turn: id, at: z.number().optional() };
 const count = z.number().int().nonnegative();
 
 /**
@@ -53,14 +63,14 @@ export const wireItem = z.discriminatedUnion("kind", [
      */
     uiCall: id.optional(),
   }),
-  /** The text carried over from an earlier conversation, as a marker: `from` is that one's id. */
-  z.strictObject({ ...base, kind: z.literal("carried"), from: id }),
   z.strictObject({
     ...base,
     kind: z.literal("assistant"),
     text: z.string().max(ITEM_TEXT_BYTES),
     truncated: z.boolean(),
     state: z.enum(["complete", "truncated", "aborted", "incomplete"]),
+    /** The Pi entry it was projected from: what turn.submit's fork.entry names. */
+    entry: z.number().int().nonnegative().optional(),
   }),
   z.strictObject({
     ...base,
@@ -89,6 +99,23 @@ export const wireItem = z.discriminatedUnion("kind", [
      * the page is deployed first.
      */
     autoBasis: id.optional(),
+    /**
+     * With autoBasis: the action this call ran, as its card would have said it (C5): a script's
+     * action line or summary, an MCP call's server/tool. Absent once the content was deleted.
+     */
+    autoAction: z.string().max(ACTION_TEXT_CHARS).optional(),
+    /**
+     * The call ran on a card the owner approved, on the page or the terminal: the page's record
+     * line once the card itself is gone, after a reload or on another device. A page older than
+     * it refuses an item that has it: the page is deployed first.
+     */
+    approved: z.literal(true).optional(),
+    /**
+     * With status interrupted: the call may have written before the local end stopped — an
+     * external-write script, or an MCP call that needed approval. The local end decides, as the
+     * page cannot tell either from the item (M5 D7).
+     */
+    unknownWrite: z.literal(true).optional(),
   }),
   z.strictObject({
     ...base,
@@ -119,7 +146,6 @@ export const wireItem = z.discriminatedUnion("kind", [
     kind: z.literal("compaction"),
     text: z.string().max(ITEM_TEXT_BYTES),
     truncated: z.boolean(),
-    at: z.number().optional(),
     trigger: z.enum(["manual", "auto"]).optional(),
     /** The context's tokens before it. */
     beforeTokens: count.optional(),
@@ -148,10 +174,7 @@ export const wireModelRef = z.strictObject({
 export const wireModel = z.strictObject({
   ...wireModelRef.shape,
   label: z.string().max(128),
-  /**
-   * The effective window in tokens, for a usable one: what a continuation's carried text is at
-   * most 40% of.
-   */
+  /** The effective window in tokens, for a usable one. */
   window: z.number().int().positive().optional(),
   /** The model a new conversation gets when none is named. */
   isDefault: z.boolean(),
@@ -172,12 +195,14 @@ export const wireConv = z.strictObject({
   provider: z.string().max(32),
   model: z.string().max(128),
   updatedAt: z.number(),
-  parentId: id.optional(),
+  /** The conversation it was forked from, and at which of its Pi entries. */
+  forkOf: id.optional(),
+  forkEntry: z.number().int().nonnegative().optional(),
   /** Its effort level, which its next turn is sent with unless the model takes another. */
   effort: wireEffort.optional(),
 });
 
-export const wireApproval = z.strictObject({
+const scriptCard = z.strictObject({
   approvalId: id,
   conv: id,
   hash: z.string().length(64),
@@ -196,6 +221,10 @@ export const wireApproval = z.strictObject({
   secret: z.string().max(128).nullable(),
   argv: z.array(z.string().max(ARGV_CHARS)).max(ARGV_ITEMS),
   expiresAt: z.number(),
+  /** The subcommand is one the script's metadata marks dangerous: always a card (M5-D8). */
+  dangerous: z.literal(true).optional(),
+  /** The local end lets this card be approved for the whole conversation (M5-D9). */
+  allowConversation: z.literal(true).optional(),
   /**
    * The tool_call item this approval is for, so the page draws the card under it. Optional: a
    * local end older than the field sends none. A page older than the field refuses a card that
@@ -205,12 +234,42 @@ export const wireApproval = z.strictObject({
 });
 
 /**
+ * A call to an owner's MCP server: shown whole, arguments included; the hash binds the server's
+ * id and generation and the definitions read, none of which the page needs. A page older than
+ * this card refuses it, so the page is deployed before the local end is updated.
+ */
+const mcpCard = z.strictObject({
+  approvalId: id,
+  conv: id,
+  hash: z.string().length(64),
+  action: z.literal("mcp_call"),
+  server: mcpName,
+  serverUrl: z.string().max(MCP_URL_CHARS),
+  tool: z.string().min(1).max(128),
+  title: z.string().max(200).optional(),
+  description: z.string().max(MCP_CARD_DESCRIPTION_CHARS),
+  arguments: z.string().max(MCP_ARGUMENTS_CHARS),
+  reasons: mcpReasons,
+  toolsSha256: z.string().length(64),
+  pinnedSha256: z.string().length(64),
+  expiresAt: z.number(),
+  callId: id.optional(),
+  allowConversation: z.literal(true).optional(),
+});
+
+export const wireApproval = z.discriminatedUnion("action", [scriptCard, mcpCard]);
+
+type CardFields<T> = T extends unknown
+  ? Omit<T, "approvalId" | "conv" | "hash" | "expiresAt">
+  : never;
+
+/**
  * Why an approval card with these fields could not reach a browser whole, or undefined when it
  * can. Checked before the approval exists: a card cut to fit would let the owner approve
  * something other than what runs, and one over the limits never shows at all.
  */
 export function approvalProblem(
-  fields: Omit<z.infer<typeof wireApproval>, "approvalId" | "conv" | "hash" | "expiresAt">,
+  fields: CardFields<z.infer<typeof wireApproval>>,
 ): string | undefined {
   // The fields tars fills in later, at their largest.
   const big = "0".repeat(ID_CHARS);
@@ -226,6 +285,22 @@ export function approvalProblem(
   const m = { v: PROTOCOL_VERSION, id: big, kind: "approval.request", p: { approval: card } };
   return utf8Bytes(JSON.stringify(m)) > MESSAGE_BYTES ? "message" : undefined;
 }
+
+/**
+ * What a drawn call draws: a ui_show screen as the local end filled in its data, or the whole
+ * input of an older chart_show or dashboard_show call, which its tool_call item cut at
+ * TOOL_TEXT_BYTES. missing: no such drawn call in the conversation, or nothing kept within the
+ * limit, so the tool refused it.
+ */
+export const toolInputRequest = z.strictObject({ callId: id });
+export const toolInputResult = z.strictObject({
+  callId: id,
+  input: z.discriminatedUnion("kind", [
+    /** The input's JSON text follows in `parts` text.part messages (part.ts). */
+    z.strictObject({ kind: z.literal("parts"), parts: partCount }),
+    z.strictObject({ kind: z.literal("missing") }),
+  ]),
+});
 
 export const wireRunning = z.strictObject({
   turn: id,
@@ -270,7 +345,6 @@ export const wireContext = z.strictObject({
   estimated: z.literal(true).optional(),
   warnRatio: z.number(),
   compactRatio: z.number(),
-  stopRatio: z.number(),
   autoCompact: z.boolean(),
 });
 
@@ -337,6 +411,29 @@ export const wireStatus = z.strictObject({
    * page older than it refuses a status that has it (strictObject): the page is deployed first.
    */
   approvalMode: z.enum(["manual", "auto"]).optional(),
+  /** The local end's time zone (IANA), which the page formats the local end's times in. */
+  timeZone: z.string().max(64).optional(),
+  /**
+   * The local end takes conv.access.set, conv.allow.revoke, approval.decide's scope,
+   * turn.submit's fullAccess and pending.check: the page offers them only when this is here.
+   */
+  access: z.literal(true).optional(),
+  /** The local end takes voice.transcribe: ready, or why not. Absent from an older local end. */
+  voice: wireVoiceStatus.optional(),
+  /**
+   * Submissions with gate 2's report attached, waiting for the owner's 入庫核可. Present when the
+   * local end takes script.*: the page offers the page for them only then.
+   */
+  scriptsAwaiting: z.number().int().nonnegative().optional(),
+});
+
+/** A turn's times in conv.snapshot, by the local end's clock (epoch ms). */
+export const wireTurnTime = z.strictObject({
+  turn: id,
+  startedAt: z.number(),
+  endedAt: z.number().optional(),
+  /** interrupted only for a turn the local end's restart cut off. */
+  state: z.string().max(32),
 });
 
 export type WireItem = z.infer<typeof wireItem>;

@@ -7,14 +7,15 @@ import {
   FRAME_BYTES,
   EFFORT_LEVELS,
   EFFORT_NAME,
-  KEEP_LAST,
   MESSAGE_BYTES,
   MODELS,
   parseClient,
   parseFrame,
   parseRelayFrame,
   parseServer,
+  parseVersionNack,
   PRICE_WARNS,
+  PROTOCOL_VERSION,
   SKILL_TEXT,
   SKILLS,
   skillInvocationText,
@@ -24,6 +25,7 @@ import {
   UI_KEY,
   UI_VALUE,
   type Parsed,
+  PENDING_IDS,
 } from "../src/index.ts";
 import { CLIENT, CONN, context, ID, ITEMS, msg, SERVER, status } from "./fixtures.ts";
 
@@ -72,6 +74,17 @@ describe("limits", () => {
     expect(reason(parseClient(JSON.stringify({ ...CLIENT.hello, id: "x".repeat(65) })))).toBe(
       "bad_message",
     );
+  });
+});
+
+describe("hello's pending", () => {
+  test("up to PENDING_IDS approval ids; more, or one that is not an id, is refused", () => {
+    const hello = (pending: unknown) => JSON.stringify({ ...CLIENT.hello, p: { pending } });
+    expect(reason(parseClient(hello([])))).toBe("ok");
+    expect(reason(parseClient(hello(Array(PENDING_IDS).fill(ID))))).toBe("ok");
+    expect(reason(parseClient(hello(Array(PENDING_IDS + 1).fill(ID))))).toBe("bad_message");
+    expect(reason(parseClient(hello([""])))).toBe("bad_message");
+    expect(reason(parseClient(hello(ID)))).toBe("bad_message");
   });
 });
 
@@ -152,23 +165,27 @@ describe("status's skills and certificate expiry", () => {
   });
 });
 
-describe("turn.submit's model, from and keepLast; models.result", () => {
+describe("turn.submit's model and fork; models.result", () => {
   const with_ = (extra: Record<string, unknown>) =>
     JSON.stringify(msg("turn.submit", { requestId: ID, text: "hi", ...extra }));
   const model = { provider: "gemini", id: "g" };
 
-  test("all three optional: a new conversation on a model, a continuation, the last turns only", () => {
+  test("both optional: a new conversation on a model, a fork from the last reply or an entry", () => {
     expect(reason(parseClient(with_({})))).toBe("ok");
     expect(reason(parseClient(with_({ model })))).toBe("ok");
-    expect(reason(parseClient(with_({ model, from: ID })))).toBe("ok");
-    expect(reason(parseClient(with_({ model, from: ID, keepLast: KEEP_LAST })))).toBe("ok");
+    expect(reason(parseClient(with_({ model, fork: { conv: ID } })))).toBe("ok");
+    expect(reason(parseClient(with_({ model, fork: { conv: ID, entry: 0 } })))).toBe("ok");
   });
 
-  test("from without model, keepLast without from, keepLast out of range, a key no one knows", () => {
-    expect(reason(parseClient(with_({ from: ID })))).toBe("bad_message");
-    expect(reason(parseClient(with_({ model, keepLast: 3 })))).toBe("bad_message");
-    for (const keepLast of [0, -1, 1.5, KEEP_LAST + 1])
-      expect(reason(parseClient(with_({ model, from: ID, keepLast })))).toBe("bad_message");
+  test("fork without model, a bad entry, the old from and keepLast, a key no one knows", () => {
+    expect(reason(parseClient(with_({ fork: { conv: ID } })))).toBe("bad_message");
+    for (const entry of [-1, 1.5, "3"])
+      expect(reason(parseClient(with_({ model, fork: { conv: ID, entry } })))).toBe("bad_message");
+    expect(reason(parseClient(with_({ model, fork: { conv: ID, at: 3 } })))).toBe("bad_message");
+    expect(reason(parseClient(with_({ model, from: ID })))).toBe("bad_message");
+    expect(reason(parseClient(with_({ model, fork: { conv: ID }, keepLast: 3 })))).toBe(
+      "bad_message",
+    );
     expect(reason(parseClient(with_({ model: { ...model, effort: "high" } })))).toBe("bad_message");
   });
 
@@ -249,8 +266,13 @@ describe("not a message", () => {
       expect(reason(parse(raw))).toBe("bad_message");
   });
 
-  test("v that is not 1 is a version mismatch, for either side", () => {
-    for (const v of [2, 0, "1", undefined]) {
+  test("v that is not this version is a version mismatch, for either side", () => {
+    for (const v of [
+      PROTOCOL_VERSION + 1,
+      PROTOCOL_VERSION - 1,
+      String(PROTOCOL_VERSION),
+      undefined,
+    ]) {
       expect(reason(parseClient(JSON.stringify({ ...CLIENT.hello, v })))).toBe("version");
       expect(reason(parseServer(JSON.stringify({ ...SERVER.ack, v })))).toBe("version");
     }
@@ -281,9 +303,25 @@ test("no parse function throws, whatever it is given", () => {
   expect(reason(checkClient(BigInt(1)))).toBe("bad_message");
 });
 
+test("a hello refused as another version is read in any version; nothing else is", () => {
+  const refusal = (v: unknown, p: object = { reason: "version", need: "local" }) =>
+    JSON.stringify({ v, id: ID, kind: "nack", re: CONN, p });
+  for (const v of [1, PROTOCOL_VERSION, PROTOCOL_VERSION + 1]) {
+    expect(parseVersionNack(refusal(v))).toEqual({ re: CONN, need: "local" });
+  }
+  expect(reason(parseServer(refusal(1)))).toBe("version");
+  expect(parseVersionNack(refusal(1, { reason: "version" }))).toEqual({ re: CONN, need: "client" });
+  expect(parseVersionNack(refusal(1, { reason: "busy" }))).toBeUndefined();
+  expect(parseVersionNack(refusal("1"))).toBeUndefined();
+  expect(
+    parseVersionNack(JSON.stringify({ v: 1, id: ID, kind: "ack", re: CONN, p: {} })),
+  ).toBeUndefined();
+  expect(parseVersionNack("{")).toBeUndefined();
+});
+
 test("checkClient: a frame's m checked like a raw message", () => {
   expect(reason(checkClient(CLIENT.hello))).toBe("ok");
-  expect(reason(checkClient({ ...CLIENT.hello, v: 2 }))).toBe("version");
+  expect(reason(checkClient({ ...CLIENT.hello, v: PROTOCOL_VERSION + 1 }))).toBe("version");
   expect(reason(checkClient({ ...CLIENT.hello, extra: 1 }))).toBe("bad_message");
 });
 
@@ -354,11 +392,27 @@ describe("batch 4: every new field optional, each bounded", () => {
     expect(server("conv.snapshot", { ...bare, compacting: false })).toBe("bad_message");
   });
 
+  test("an assistant item's Pi entry, a conversation's fork; carried and parentId are gone", () => {
+    const item = (i: object) => server("item", { item: i });
+    expect(item({ ...ITEMS.assistant, entry: 0 })).toBe("ok");
+    expect(item({ ...ITEMS.assistant, entry: -1 })).toBe("bad_message");
+    expect(item({ ...ITEMS.user, entry: 3 })).toBe("bad_message");
+    expect(item({ seq: 1, turn: ID, kind: "carried", from: ID })).toBe("bad_message");
+    const conv = { id: ID, title: "t", provider: "anthropic", model: "m", updatedAt: 1 };
+    const list = (c: object) => server("conv.list.result", { convs: [c] });
+    expect(list({ ...conv, forkOf: ID, forkEntry: 3 })).toBe("ok");
+    expect(list({ ...conv, parentId: ID })).toBe("bad_message");
+  });
+
   test("approvals: when and which connection decided; already_decided says what", () => {
     const resolved = { approvalId: ID, state: "approved", via: "remote" };
     expect(server("approval.resolved", { ...resolved, at: 1, source: "this" })).toBe("ok");
     expect(server("approval.resolved", { ...resolved, source: "other_device" })).toBe("ok");
     expect(server("approval.resolved", { ...resolved, source: "terminal" })).toBe("bad_message");
+    expect(server("approval.resolved", { ...resolved, state: "expired", via: "restart" })).toBe(
+      "ok",
+    );
+    expect(server("approval.resolved", { ...resolved, via: "tty" })).toBe("bad_message");
     expect(
       server("nack", { reason: "already_decided", state: "denied", source: "other_device" }),
     ).toBe("ok");
@@ -407,6 +461,11 @@ describe("batch 4: every new field optional, each bounded", () => {
     expect(server("conv.context", { ...context, estimated: true }, { conv: ID })).toBe("ok");
     expect(server("conv.context", { ...context, estimated: false })).toBe("bad_message");
     expect(server("conv.context", { ...context, contextLimit: 0 })).toBe("bad_message");
+  });
+
+  test("conv.context of protocol 1, with stopRatio: another version, not a bad message", () => {
+    const v1 = { ...msg("conv.context", { ...context, stopRatio: 0.85 }, { conv: ID }), v: 1 };
+    expect(reason(parseServer(JSON.stringify(v1)))).toBe("version");
   });
 
   test("conv.compact: needs conv; the focus is optional, not empty, at most COMPACT_FOCUS_CHARS", () => {

@@ -6,16 +6,15 @@ import { MIGRATIONS } from "../../../src/features/agent/db.ts";
 import {
   archiveBlocker,
   archiveConversation,
-  endTurn,
+  finishTurn,
   findConversation,
   getConversation,
   listConversations,
   newId,
-  recordToolCalls,
   unarchiveConversation,
 } from "../../../src/features/agent/store.ts";
 import type { ScriptFields } from "../../../src/features/agent/tars-tool.ts";
-import { agentDb, isolatedPaths, NOW, seedTurn } from "./db-fixture.ts";
+import { agentDb, insertToolCalls, isolatedPaths, NOW, seedTurn } from "./db-fixture.ts";
 
 const T = NOW.getTime();
 
@@ -23,7 +22,7 @@ const T = NOW.getTime();
 async function idle() {
   const { db } = await agentDb();
   const seed = seedTurn(db);
-  endTurn(db, { id: seed.turnId, convId: seed.convId, state: "completed", now: T + 1 });
+  finishTurn(db, { id: seed.turnId, convId: seed.convId, state: "completed", now: T + 1 });
   return { db, id: seed.convId };
 }
 
@@ -31,7 +30,7 @@ describe("archiving a conversation", () => {
   test("it leaves the list in use for the archived one, and unarchiving puts it back where it was", async () => {
     const { db, id } = await idle();
     const other = seedTurn(db, { now: new Date(T + 5000) });
-    endTurn(db, { id: other.turnId, convId: other.convId, state: "completed", now: T + 5000 });
+    finishTurn(db, { id: other.turnId, convId: other.convId, state: "completed", now: T + 5000 });
     const updatedAt = getConversation(db, id).updatedAt;
     expect(archiveConversation(db, id, T + 9000)).toBe("archived");
     expect(listConversations(db).map((c) => c.id)).toEqual([other.convId]);
@@ -74,7 +73,7 @@ describe("archiving a conversation", () => {
       argv: ["script", "run", "s"],
     };
     const toolCallId = newId();
-    recordToolCalls(db, [
+    insertToolCalls(db, [
       {
         id: toolCallId,
         turnId: waiting.turnId,
@@ -87,7 +86,7 @@ describe("archiving a conversation", () => {
     ]);
     createApproval(db, { toolCallId, convId: waiting.convId, fields, now: T, timeoutS: 600 });
     // Its turn ends, the approval does not: the approval alone blocks.
-    endTurn(db, { id: waiting.turnId, convId: waiting.convId, state: "completed", now: T });
+    finishTurn(db, { id: waiting.turnId, convId: waiting.convId, state: "completed", now: T });
     expect(archiveConversation(db, waiting.convId, T)).toBe("approval");
     expect(listConversations(db)).toHaveLength(3);
     expect(listConversations(db, { archived: true })).toEqual([]);

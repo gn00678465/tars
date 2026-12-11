@@ -1,5 +1,5 @@
 import type { WireContext, WireModel, WireStatus } from "@tars/protocol";
-import { contextPct, overStop } from "../state.ts";
+import { contextPct, overCompact } from "../state.ts";
 import { reasonText } from "../reasons.ts";
 import { NoticeItem } from "./NoticeItem.tsx";
 import { periodName, providerName, providerSpend } from "./StatusBar.tsx";
@@ -26,16 +26,16 @@ function hints(
   if (m === undefined && models.length > 0)
     out.push({
       tone: "warn",
-      title: "這個模型已停用，請以另一個模型接續",
+      title: "這個模型已停用，請從回覆分叉，改用另一個模型",
       desc: `本機端的模型清單已沒有 ${conv.model}。`,
-      action: "選擇接續模型",
+      action: "從回覆分叉",
     });
   else if (m?.unusable !== undefined)
     out.push({
       tone: "warn",
-      title: "這個模型目前無法使用，請以另一個模型接續",
+      title: "這個模型目前無法使用，請從回覆分叉，改用另一個模型",
       desc: `${reasonText(m.unusable)}。`,
-      action: "選擇接續模型",
+      action: "從回覆分叉",
     });
   const p = status?.providers.find((x) => x.name === conv.provider);
   if (p !== undefined && providerSpend(status, conv.provider)?.stopped === true) {
@@ -55,11 +55,16 @@ function hints(
   return out;
 }
 
+/**
+ * A conversation with content keeps its model: another one takes over only in a fork of one of
+ * its replies (M5-D14), so each hint's button leads there.
+ */
 export function ContinueHints(props: {
   conv: { readonly provider: string; readonly model: string };
   models: readonly WireModel[];
   status: WireStatus | undefined;
-  onContinue: () => void;
+  /** Scrolls to the last complete reply and opens its fork menu (App). */
+  onFork: () => void;
 }) {
   return hints(props.conv, props.models, props.status).map((h) => (
     <NoticeItem
@@ -68,7 +73,7 @@ export function ContinueHints(props: {
       title={h.title}
       desc={h.desc}
       action={
-        <button className="sg-btn" type="button" onClick={props.onContinue}>
+        <button className="btn slim" type="button" onClick={props.onFork}>
           {h.action}
         </button>
       }
@@ -77,34 +82,34 @@ export function ContinueHints(props: {
 }
 
 /**
- * The conversation nears or passes the local end's stop line (9-04, 9-05): said before the next
- * message, with the compaction that makes room. Past the stop line with auto compaction off, the
- * send is off (sendBusy); with it on, the local end compacts first and the send goes.
+ * The conversation nears or passes the local end's compaction line (9-04, 9-05): said before the
+ * next message, with the compaction that makes room. The send always goes: with auto compaction
+ * on, the local end compacts before any request past the line.
  */
 export function ContextHint(props: { context: WireContext; onCompact: () => void }) {
   const c = props.context;
   if (c.contextUsed / c.contextLimit < c.warnRatio) return null;
   const pct = contextPct(c);
-  const stop = Math.round(c.stopRatio * 100);
-  const over = overStop(c);
+  const line = Math.round(c.compactRatio * 100);
+  const over = overCompact(c);
   const title =
     over && !c.autoCompact
       ? `這個對話太長（${pct}%），請先壓縮或開新對話接續`
       : `這個對話太長（${pct}%）`;
   const desc = c.autoCompact
     ? over
-      ? `已超過 ${stop}% 硬停門檻。送出時本機端會先自動壓縮較早的部分；也可以先手動壓縮。`
-      : `到 ${Math.round(c.compactRatio * 100)}% 時，送出前會自動壓縮較早的部分；也可以先手動壓縮。`
+      ? `已超過 ${line}% 自動壓縮門檻。下一次送給模型前，本機端會先自動壓縮較早的部分；也可以先手動壓縮。`
+      : `到 ${line}% 時，每次送給模型前本機端會先自動壓縮較早的部分；也可以先手動壓縮。`
     : over
-      ? `自動壓縮沒有開啟，超過 ${stop}% 硬停門檻時本機端不再接受新回合。`
-      : `自動壓縮沒有開啟。到 ${stop}% 硬停門檻時本機端不再接受新回合，請先壓縮或開新對話接續。`;
+      ? `自動壓縮沒有開啟，對話已超過 ${line}%。模型可能因為內容太長而拒絕，請先壓縮或開新對話接續。`
+      : `自動壓縮沒有開啟。到 ${line}% 以上時，模型可能因為內容太長而拒絕，請先壓縮或開新對話接續。`;
   return (
     <NoticeItem
       tone="warn"
       title={title}
       desc={desc}
       action={
-        <button className="sg-btn" type="button" onClick={props.onCompact}>
+        <button className="btn slim" type="button" onClick={props.onCompact}>
           開啟壓縮
         </button>
       }

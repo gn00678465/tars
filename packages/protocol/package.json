@@ -3,7 +3,9 @@
   "private": true,
   "type": "module",
   "exports": {
-    ".": "./src/index.ts"
+    ".": "./src/index.ts",
+    "./ui-view": "./src/ui-view.ts",
+    "./ui-values": "./src/ui-values.ts"
   },
   "dependencies": {
     "zod": "4.6.7"

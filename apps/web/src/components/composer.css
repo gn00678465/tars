@@ -1,0 +1,885 @@
+/* ---------------------------------------------------------------------------------------------
+ * The composer and its menus ($D/prototype/proto.css: .composer .box .tools .pill .ring .send
+ * .menu .opt .facts .effort .pslider .voice-halo .voice-bars .switch-banner .pill.warn-active).
+ * Grey only; warn says a state (full access on, a provider stopped, past the context's lines).
+ * No style attribute anywhere (CSP): sizes that follow data are SVG attributes or Base UI's
+ * CSSOM, and the slider's stops are placed by data-n below.
+ * ------------------------------------------------------------------------------------------- */
+
+.composer {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.composer .reason {
+  margin: 0;
+  font-size: 12px;
+  color: var(--fg-3);
+}
+.composer .err {
+  margin: 0;
+  font-size: 12px;
+  color: var(--warn);
+}
+
+/* The box: shadcn's Input Group under the prototype's look (its utilities are layered). */
+.composer .box {
+  height: auto;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 6px;
+  padding: 10px 12px 8px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--r-composer, 12px);
+  background: var(--raised);
+  box-shadow: none;
+  opacity: 1;
+}
+.composer .box:focus-within {
+  border-color: var(--fg-3);
+}
+.composer .input {
+  min-height: 24px;
+  max-height: 180px;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: none;
+  box-shadow: none;
+  opacity: 1;
+  color: var(--fg);
+  font: 14px/1.6 var(--mono);
+  resize: none;
+  outline: none;
+  overflow-y: auto;
+}
+.composer .input::placeholder {
+  color: var(--fg-3);
+}
+
+/* The toolbar: mode, model, room, ring, microphone, send (desktop-01). */
+.composer .tools {
+  width: 100%;
+  padding: 0;
+  gap: 2px;
+  justify-content: flex-start;
+  cursor: auto;
+  font-weight: 400;
+}
+.composer .tools .sp {
+  flex: 1;
+}
+.composer .pill {
+  font-family: var(--mono);
+}
+.composer .pill:disabled {
+  color: var(--fg-3);
+  cursor: not-allowed;
+  background: none;
+}
+.composer .pill.model {
+  min-width: 0;
+  flex: 0 1 auto;
+}
+.composer .pill .ell {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.composer .pill.warn-active,
+.composer .pill.warn-active:hover {
+  background: var(--warn-soft);
+  color: var(--warn);
+  font-weight: 500;
+  padding: 0 8px;
+  border-radius: 999px;
+}
+.composer .pill.warn-active::before {
+  content: "";
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--warn);
+  flex: none;
+}
+.composer .ring,
+.composer .mic {
+  width: 32px;
+  height: 32px;
+  flex: none;
+  display: grid;
+  place-items: center;
+  padding: 0;
+  border: 0;
+  border-radius: var(--r-sm);
+  background: none;
+  color: var(--fg-2);
+  cursor: pointer;
+}
+.composer .ring:hover {
+  background: var(--raised-2);
+}
+.composer .ring .track {
+  fill: none;
+  stroke: var(--line-strong);
+  stroke-width: 2.5;
+}
+.composer .ring .fill {
+  fill: none;
+  stroke: var(--fg-2);
+  stroke-width: 2.5;
+}
+.composer .ring .fill.warn,
+.composer .ring .fill.error {
+  stroke: var(--warn);
+}
+.composer .mic.live {
+  color: var(--fg);
+}
+.composer .mic:disabled {
+  color: var(--fg-3);
+  cursor: not-allowed;
+}
+.composer .send {
+  width: 32px;
+  height: 32px;
+  margin-left: 4px;
+  flex: none;
+  display: grid;
+  place-items: center;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: none;
+  cursor: pointer;
+}
+.composer .send .disc {
+  width: 32px;
+  height: 32px;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  background: var(--fg);
+  color: var(--ink);
+}
+.composer .send:disabled {
+  cursor: not-allowed;
+}
+.composer .send:disabled .disc {
+  background: var(--raised-2);
+  color: var(--fg-3);
+}
+.composer .ring:focus-visible,
+.composer .mic:focus-visible,
+.composer .send:focus-visible {
+  outline: none;
+  box-shadow: var(--ring);
+}
+
+/* The / menu, over the box (mobile-06). */
+.composer .slash {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: calc(100% + 6px);
+  z-index: 20;
+  display: flex;
+  flex-direction: column;
+  padding: 4px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--r);
+  background: var(--raised);
+  box-shadow: 0 12px 32px rgb(0 0 0 / 0.5);
+  font-size: 13px;
+}
+.composer .menu-scroll {
+  max-height: 220px;
+  overflow-y: auto;
+}
+.composer .slash .grp {
+  padding: 8px 10px 2px;
+  font-size: 12px;
+  color: var(--fg-3);
+}
+.composer .slash .item {
+  width: 100%;
+  min-height: 36px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 7px 10px;
+  border: 0;
+  border-radius: var(--r-sm);
+  background: none;
+  color: var(--fg-2);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.composer .slash .item b {
+  color: var(--fg);
+  font-weight: 500;
+  white-space: nowrap;
+}
+.composer .slash .item .desc {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.composer .slash .item .args {
+  color: var(--fg-3);
+  font-size: 12px;
+}
+.composer .slash .item.sel,
+.composer .slash .item:hover {
+  background: var(--raised-2);
+  color: var(--fg);
+}
+.composer .slash .item[aria-disabled="true"] {
+  background: none;
+  color: var(--fg-3);
+  cursor: not-allowed;
+}
+.composer .slash .item[aria-disabled="true"] b {
+  color: var(--fg-3);
+  font-weight: 400;
+}
+.composer .slash .hint {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 4px;
+  padding: 6px 10px 4px;
+  border-top: 1px solid var(--line);
+  font-size: 12px;
+  color: var(--fg-3);
+}
+
+/* Voice (D12 7, D13): the halo breathes in its shadow's opacity only; five bars rise and fall. */
+.composer .box.voice-halo {
+  border-color: var(--fg-2);
+  box-shadow:
+    0 0 0 1px rgb(229 229 229 / 0.22),
+    0 0 22px 2px rgb(229 229 229 / 0.14),
+    inset 0 0 18px rgb(229 229 229 / 0.06);
+  animation: voice-halo 2.4s ease-in-out infinite;
+}
+@keyframes voice-halo {
+  50% {
+    box-shadow:
+      0 0 0 1px rgb(229 229 229 / 0.1),
+      0 0 22px 2px rgb(229 229 229 / 0.05),
+      inset 0 0 18px rgb(229 229 229 / 0.02);
+  }
+}
+.composer .voice-line {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding-top: 2px;
+  font-size: 12px;
+  color: var(--fg-3);
+}
+/* Kept while empty, a live region that stays; the box's gap is taken back. */
+.composer .voice-line:empty {
+  margin-top: -6px;
+  padding: 0;
+}
+.composer .voice-line.failed .said {
+  color: var(--warn);
+}
+.composer .voice-line .said {
+  flex: 1 1 12em;
+  min-width: 0;
+}
+.composer .voice-line .btn {
+  height: 32px;
+  padding: 0 10px;
+  font-size: 12px;
+}
+.voice-bars {
+  display: inline-flex;
+  align-items: center;
+  gap: 2.5px;
+  height: 14px;
+}
+.voice-bars i {
+  display: block;
+  width: 2.5px;
+  border-radius: 2px;
+  background: var(--fg);
+  animation: voice-bar 0.9s ease-in-out infinite alternate;
+}
+.voice-bars i:nth-child(1) {
+  height: 6px;
+}
+.voice-bars i:nth-child(2) {
+  height: 12px;
+  animation-delay: -0.3s;
+}
+.voice-bars i:nth-child(3) {
+  height: 9px;
+  animation-delay: -0.6s;
+}
+.voice-bars i:nth-child(4) {
+  height: 14px;
+  animation-delay: -0.15s;
+}
+.voice-bars i:nth-child(5) {
+  height: 7px;
+  animation-delay: -0.45s;
+}
+@keyframes voice-bar {
+  to {
+    transform: scaleY(0.45);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .composer .box.voice-halo,
+  .voice-bars i {
+    animation: none;
+  }
+}
+
+/* The fork banner, over the composer (D8 2). */
+.fork-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 44px;
+  margin-bottom: 6px;
+  padding: 4px 6px 4px 12px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--r);
+  background: var(--raised);
+  color: var(--fg-2);
+  font-size: 13px;
+}
+.fork-bar .what {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--fg);
+}
+
+/* ---- The menus' content (RunSetupMenus.tsx, ContextSheet.tsx), in Panel's sheet or popover. -- */
+
+/* The model popover is the prototype's 340px (desktop-02). */
+.sheet-panel:has(.model-menu)[data-slot="popover-content"] {
+  width: min(340px, 100vw - 32px);
+}
+.sheet-panel:has(.run-menu) .sheet-foot:empty {
+  display: none;
+}
+.run-menu .note,
+.sheet-foot > .note {
+  margin: 0;
+  font-size: 12px;
+  color: var(--fg-3);
+}
+
+/* Model: a searchable list grouped by provider, then the effort. */
+.model-menu {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+.model-menu .menu {
+  display: flex;
+  flex-direction: column;
+  padding: 4px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--r);
+  background: var(--raised);
+  font-size: 13px;
+}
+.model-menu .search {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 4px;
+  padding: 6px 10px 8px;
+  border-bottom: 1px solid var(--line);
+  color: var(--fg-3);
+}
+.model-menu .search input {
+  flex: 1;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--fg);
+  font: 13px var(--mono);
+  outline: none;
+}
+.model-menu .search input::placeholder {
+  color: var(--fg-3);
+}
+.model-menu .search:focus-within {
+  box-shadow: var(--ring);
+  border-radius: var(--r-sm);
+}
+.model-menu .grp {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 10px 2px;
+  font-size: 12px;
+  color: var(--fg-3);
+}
+.model-menu .item {
+  width: 100%;
+  min-height: 36px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 7px 10px;
+  border: 0;
+  border-radius: var(--r-sm);
+  background: none;
+  color: var(--fg-2);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.model-menu .item b {
+  color: var(--fg);
+  font-weight: 500;
+}
+.model-menu .item .sub {
+  font-size: 12px;
+  color: var(--fg-3);
+}
+.model-menu .item .sp {
+  flex: 1;
+}
+.model-menu .item:hover:not(:disabled),
+.model-menu .item.sel {
+  background: var(--raised-2);
+  color: var(--fg);
+}
+.model-menu .item:focus-visible {
+  outline: none;
+  box-shadow: var(--ring);
+}
+/* Off for a conversation with content, the list still read as it is (mobile-08). */
+.model-menu .item:disabled {
+  cursor: default;
+}
+.model-menu .item.off,
+.model-menu .item.off b {
+  color: var(--fg-3);
+  font-weight: 400;
+}
+.model-menu .empty {
+  margin: 0;
+  padding: 8px 10px;
+}
+.model-menu .empty p {
+  margin: 0;
+}
+.switch-banner {
+  margin: 0;
+  padding: 8px 10px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--r-sm);
+  background: var(--bg);
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--fg-2);
+}
+
+/* The effort: a thick track, the stops' names under it (M5-D4); the fill is grey. */
+.effort {
+  --inset: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.effort .ehead {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  font-size: 13px;
+  color: var(--fg-2);
+}
+.effort .ehead b {
+  color: var(--fg);
+  font-weight: 500;
+}
+.effort .pslider {
+  height: 36px;
+  margin-top: 2px;
+  padding: 0 var(--inset);
+  border: 1px solid var(--line);
+  border-radius: 18px;
+  background: var(--raised-2);
+}
+.effort .prail {
+  height: 100%;
+  border-radius: 0;
+}
+/* Base UI sizes it to the thumb's place on the rail; it reaches out to the track's ends. */
+.effort .pfill {
+  box-sizing: content-box;
+  margin-inline-start: calc(-1 * var(--inset));
+  padding-inline: var(--inset);
+  border-radius: 18px;
+  background: var(--fg-3);
+}
+.effort .pdots {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+.effort .pdot,
+.effort .elabels span {
+  position: absolute;
+  translate: -50% 0;
+}
+.effort .pdot {
+  top: 50%;
+  width: 5px;
+  height: 5px;
+  margin-top: -2.5px;
+  border-radius: 50%;
+  background: var(--fg-3);
+}
+.effort .pdot.in {
+  background: var(--raised-2);
+}
+.effort .pthumb {
+  width: 32px;
+  height: 32px;
+  background: var(--fg);
+  box-shadow: 0 1px 4px rgb(0 0 0 / 0.5);
+}
+.effort .pthumb:focus-within,
+.effort .pthumb:focus-visible {
+  box-shadow: var(--ring);
+}
+.effort [data-disabled] .pthumb {
+  background: var(--fg-3);
+}
+.effort .elabels {
+  position: relative;
+  height: 18px;
+  margin: 0 var(--inset);
+  font-size: 12px;
+  color: var(--fg-3);
+}
+.effort .elabels span {
+  white-space: nowrap;
+}
+.effort .elabels span.on {
+  color: var(--fg);
+  font-weight: 500;
+}
+.effort .pdot:first-child,
+.effort .elabels span:first-child {
+  left: 0;
+}
+.effort .pdot:last-child,
+.effort .elabels span:last-child {
+  left: 100%;
+}
+.effort[data-n="1"] .pdot,
+.effort[data-n="1"] .elabels span {
+  left: 0;
+}
+.effort[data-n="3"] .pdot:nth-child(2),
+.effort[data-n="3"] .elabels span:nth-child(2) {
+  left: 50%;
+}
+.effort[data-n="4"] .pdot:nth-child(2),
+.effort[data-n="4"] .elabels span:nth-child(2) {
+  left: 33.333%;
+}
+.effort[data-n="4"] .pdot:nth-child(3),
+.effort[data-n="4"] .elabels span:nth-child(3) {
+  left: 66.667%;
+}
+.effort[data-n="5"] .pdot:nth-child(2),
+.effort[data-n="5"] .elabels span:nth-child(2) {
+  left: 25%;
+}
+.effort[data-n="5"] .pdot:nth-child(3),
+.effort[data-n="5"] .elabels span:nth-child(3) {
+  left: 50%;
+}
+.effort[data-n="5"] .pdot:nth-child(4),
+.effort[data-n="5"] .elabels span:nth-child(4) {
+  left: 75%;
+}
+
+/* The approval mode (mobile-07): three radios, then this conversation's rules. */
+.mode-menu {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+.mode-menu .opts {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.mode-menu .opt {
+  width: 100%;
+  display: flex;
+  gap: 12px;
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: var(--r);
+  background: none;
+  color: var(--fg);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.mode-menu .opt[aria-checked="true"] {
+  border-color: var(--fg-2);
+  background: var(--raised-2);
+}
+.mode-menu .opt:focus-visible {
+  outline: none;
+  box-shadow: var(--ring);
+}
+.mode-menu .rad {
+  width: 18px;
+  height: 18px;
+  margin-top: 2px;
+  flex: none;
+  display: grid;
+  place-items: center;
+  border: 1.5px solid var(--fg-3);
+  border-radius: 50%;
+}
+.mode-menu .opt[aria-checked="true"] .rad {
+  border-color: var(--fg);
+}
+.mode-menu .opt[aria-checked="true"] .rad::after {
+  content: "";
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--fg);
+}
+.mode-menu .opt-text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.mode-menu .opt b {
+  font-size: 14px;
+  font-weight: 500;
+}
+.mode-menu .opt .rule {
+  font-size: 13px;
+  color: var(--fg-2);
+}
+.mode-menu .allows {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.mode-menu .allows h3 {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--fg-2);
+}
+.mode-menu .allows ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+}
+.mode-menu .allows li {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  border-bottom: 1px solid var(--line);
+  font-size: 13px;
+}
+.mode-menu .allows .label {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.mode-menu .allows > .btn {
+  align-self: flex-start;
+}
+
+/* Full access, asked first (mobile-07b): one fact a line, cancel the default. */
+.facts {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  font-size: 14px;
+  color: var(--fg);
+}
+.facts li {
+  position: relative;
+  padding-left: 14px;
+}
+.facts li::before {
+  content: "";
+  position: absolute;
+  left: 2px;
+  top: 0.75em;
+  width: 4px;
+  height: 4px;
+  border-radius: 50%;
+  background: var(--fg-3);
+}
+.confirm-acts {
+  width: 100%;
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+/* Context (mobile-09): used of the window, a grey bar, compaction. */
+.context-menu {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.context-menu .used {
+  margin: 0;
+  font-size: 15px;
+}
+.context-menu .used b {
+  font-weight: 600;
+}
+.context-menu .meter {
+  width: 100%;
+  height: 8px;
+  display: block;
+}
+.context-menu .meter .track {
+  fill: var(--line);
+}
+.context-menu .meter .fill {
+  fill: var(--fg-2);
+}
+.context-menu .meter .fill.warn,
+.context-menu .meter .fill.error {
+  fill: var(--warn);
+}
+.context-menu .facts-dl {
+  margin: 0;
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 4px 12px;
+  font-size: 12px;
+}
+.context-menu .facts-dl div {
+  display: contents;
+}
+.context-menu .facts-dl dt {
+  color: var(--fg-3);
+}
+.context-menu .facts-dl dd {
+  margin: 0;
+  color: var(--fg-2);
+}
+.context-menu .focus-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.context-menu .focus-field input {
+  height: 40px;
+  padding: 0 10px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--r-sm);
+  background: var(--bg);
+  color: var(--fg);
+  font: 13px var(--mono);
+}
+.context-menu .focus-field input:focus-visible {
+  outline: none;
+  box-shadow: var(--ring);
+}
+.context-menu .focus-field input[aria-invalid="true"] {
+  border-color: var(--warn);
+}
+.compact-acts {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.compact-acts .btn {
+  width: 100%;
+}
+
+/* A phone: toolbar items 44px high, text fields 16px so iOS does not zoom (14.1 5, 3). */
+@media (max-width: 767px) {
+  .composer .input,
+  .model-menu .search input,
+  .context-menu .focus-field input {
+    font-size: 16px;
+  }
+  .composer .tools {
+    gap: 0;
+  }
+  /* mobile-07b: the confirm sheet's two buttons share the row, as the approval card's do. */
+  .confirm-acts {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+  }
+  .confirm-acts .btn {
+    height: 44px;
+  }
+  .composer .tools .pill {
+    height: 44px;
+    padding: 0 6px;
+  }
+  .composer .tools .pill + .pill {
+    margin-left: 4px;
+  }
+  /* mobile-12: the capsule drops its caret so the model keeps `Sonnet · med` whole. */
+  .composer .pill.warn-active svg {
+    display: none;
+  }
+  .composer .ring,
+  .composer .mic {
+    width: 40px;
+    height: 44px;
+  }
+  .composer .send {
+    width: 44px;
+    height: 44px;
+    margin-left: 0;
+  }
+  .composer .send .disc {
+    width: 36px;
+    height: 36px;
+  }
+  .composer .slash .item,
+  .model-menu .item {
+    min-height: 44px;
+  }
+  .composer .slash .hint .keys {
+    display: none;
+  }
+  .composer .voice-line .btn,
+  .mode-menu .allows .btn {
+    height: 44px;
+  }
+  .context-menu .focus-field input {
+    height: 44px;
+  }
+}

@@ -15,6 +15,7 @@
 # secret = "<金鑰種類>"        # 不用金鑰就刪掉這行
 # domains = ["<網域>"]          # 只寫要連的網域；自架的服務寫 "host:<名稱>"；不連網路就寫 []
 # effects = "external-write"    # read-only | external-write | local-write
+# dangerous = ["delete"]       # 任何核准方式都出卡的子指令；入庫時擁有者會看到。沒有就刪掉這行
 # args = "--title <文字> --body <文字>"
 # outputs = "成功時 stdout 印一行 JSON：{...}"
 # exit = { 0 = "成功", 1 = "失敗", 2 = "參數錯", 3 = "沒有金鑰或金鑰被拒" }

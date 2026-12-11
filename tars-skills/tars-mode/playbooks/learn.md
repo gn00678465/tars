@@ -9,7 +9,7 @@
 - 進入：排讀書計畫、準備考試、檢查學習進度、要 tars 教會一個主題或技能、考我、練到熟。
 - 不進入：還沒有教材與期限、也沒說要被教的學習起點規劃（例如「我想學 Rust，不知道從哪開始」），用 `coach.md`。
 - 不進入：只問某個學習方法有沒有用，用 `learning-how-to-learn` skill。
-- 需要 `learning-how-to-learn` skill（方法與研究依據）、`socratic-tutor` skill（劇本 C）與 `tars ingest`（讀教材）。
+- 需要 `learning-how-to-learn` skill（方法與研究依據）、`socratic-tutor` skill（劇本 C），以及把教材轉成 Markdown 的入庫腳本（用 `tars script search` 找）。
 
 ## 劇本
 
@@ -28,7 +28,12 @@
 
 ## 步驟
 
-1. 使用者給了教材（檔案、資料夾或網址）時，對每一份執行 `tars ingest <路徑或網址> --save`。沒有給教材就跳過。
+1. 使用者給了教材時，逐份轉成 Markdown 再讀，沒有給教材就跳過：
+   - PDF：執行 `tars script search pdf markdown --json`，挑一支 `approved`、能把 PDF 轉成 Markdown 的腳本。照 `script-mode.md` 的步驟 2 用 `tars script show <名稱>` 讀用法，並看它的輸出說明：要能回報存檔的路徑，不回報路徑的腳本不用。每份教材執行一次 `tars script run <名稱> --out out/learn-<主題> -- <參數>`。`--out` 的相對路徑以 workspace 為起點。
+   - 網址：照 `reference/serenity-data.md` 的「開啟原文」步驟 1 到 3 找網頁轉 Markdown 的腳本並執行，`--out` 改成 `out/learn-<主題>`。
+   - 讀轉好的檔：讀腳本輸出回報的那個檔，一次讀不完就分段讀。`tars claude` 用它自己的讀檔工具。自建入口（網頁、`tars chat`）用 `file_read`，路徑用腳本回報的絕對路徑，不寫 `out/…`：`file_read` 把相對路徑接在 skills 目錄後面，會找錯地方。
+   - 已經是文字的檔案（`.md`、`.txt`）：`tars claude` 用它自己的讀檔工具直接讀。
+   - 找不到合用的腳本，或是其他格式：告訴使用者這份教材現在讀不了，請他給 PDF 或貼上內容，不要假裝讀過。
 2. 劇本 A 或 B 會用到練習題時，在轉好的整份檔案裡搜尋題目與解答的標記（例如「練習題」「模擬試題」「解析」「答案」）。逐章記下題數與有沒有解析。
 3. 載入 `learning-how-to-learn` skill。計畫或課程裡用的每個方法都從它的方法表選，依據照它的級別說。
 4. 確認會改變內容的資訊：考試或要用到的日期、每天能用的時間、教材類型（解題、背誦、理解型課文）。缺少的最多問 2 題。劇本 C 只問主題範圍與目標程度。
@@ -80,7 +85,7 @@
 ## 驗證
 
 - 給一份有練習題的教材 → 回覆的「教材」行列出每一章的題數與有沒有解析；沒有搜尋過的章節寫「沒有確認」。
-- 沒有給教材 → 回覆沒有「教材」行，沒有執行 `tars ingest`。
+- 沒有給教材 → 回覆沒有「教材」行，沒有執行 `tars script search` 或 `tars script run`。
 - 日期、每天的時間、教材類型都沒給 → 「我會先確認」最多 2 題，其餘寫成假設。
 - 計畫用了三個方法 → 「依據」有三句，每句的級別和 `learning-how-to-learn` 的方法表相同。
 - 教材有歷屆試題 → 回覆最後一行提議做自我測驗頁；教材沒有題目 → 沒有這一行。

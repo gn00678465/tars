@@ -1,16 +1,17 @@
 import type { NotifyConfig } from "../agent/config.ts";
 import type { Log } from "../agent/log.ts";
 import { shortId } from "../agent/store.ts";
+import type { QuestionRecord } from "../agent/questions.ts";
 import type { ApprovalRecord } from "../agent/types.ts";
 import type { Timers } from "./access.ts";
 
-/** A notification's child is killed after this; askApproval and a turn wait at most this long. */
+/** A notification's child is killed after this; a decision and a turn wait at most this long. */
 export const NOTIFY_TIMEOUT_MS = 15_000;
 const BATCH_MS = 60_000;
 const REPLACED_EVERY_MS = 60 * 60 * 1000;
 const ORIGIN_CHARS = 60;
 
-export type NotifyKind = "approval" | "connect" | "replaced";
+export type NotifyKind = "approval" | "question" | "connect" | "replaced";
 
 export interface NotifyDeps {
   /** undefined: not configured, or the script or its key is missing (checked at start). */
@@ -66,12 +67,22 @@ export class Notifier {
     return this.chain;
   }
 
-  private enqueue(kind: NotifyKind, title: string, body: string, gate: () => boolean = () => true) {
+  private enqueue(
+    kind: NotifyKind,
+    title: string,
+    body: string,
+    gate: () => boolean = () => true,
+    required = false,
+  ) {
     const job = this.chain.then(async () => {
       if (!gate()) return this.d.log.log("notify", { notifyKind: kind, state: "skipped" });
-      await this.send(kind, title, body);
+      const sent = await this.send(kind, title, body);
+      if (!sent && required) throw new Error(`notify ${kind} failed`);
     });
-    this.chain = job.then(() => undefined);
+    this.chain = job.then(
+      () => undefined,
+      () => undefined,
+    );
     return job;
   }
 
@@ -97,14 +108,27 @@ export class Notifier {
     return ok;
   }
 
-  /** Waiting for an approval no tool runs, so it goes at once, behind any notification running. */
+  /**
+   * Waiting for an approval no tool runs, so it goes at once, behind any notification running.
+   * A failure rejects: the engine's ApprovalBus sends it again (contract 7).
+   */
   approval(a: ApprovalRecord): Promise<void> {
     if (!this.configured) return Promise.resolve();
     return this.enqueue(
       "approval",
       "TARS 等待核准",
-      `執行腳本 ${a.fields.script}（${shortId(a.id)}）`,
+      a.fields.action === "mcp_call"
+        ? `呼叫 MCP 工具 ${a.fields.server}/${a.fields.tool}（${shortId(a.id)}）`
+        : `執行腳本 ${a.fields.script}（${shortId(a.id)}）`,
+      () => true,
+      true,
     );
+  }
+
+  /** ask_owner's card waits as an approval does, so it goes at once the same way (M5-D15). */
+  question(q: QuestionRecord): Promise<void> {
+    if (!this.configured) return Promise.resolve();
+    return this.enqueue("question", "TARS 等待回答", `需要回答：${q.body.title}`, () => true, true);
   }
 
   linkConnected(): void {

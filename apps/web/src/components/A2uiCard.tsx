@@ -8,7 +8,7 @@
  * plain text.
  *
  * Two catalogs: the basic one is the surface's default, and the page's own (AccountSelect). The
- * page names the catalog on every component by catalogId; the model never writes it.
+ * page names the catalog on every component by @catalogId; the model never writes it.
  */
 import { A2uiSurface, type ReactCatalogComponent } from "@a2ui/react";
 import {
@@ -48,18 +48,16 @@ export function buildSurface(
     { validationConfig: { ...STRICT_VALIDATION, targetVersion: "1.0" } },
   );
   // Every component's catalog is the page's to say, whatever the form holds: AccountSelect is
-  // the page's own, the rest are basic. uiFormProblem refuses a catalogId the model wrote.
-  const components = spec.components.map((c) =>
-    typeof c === "object" && c !== null
-      ? {
-          ...c,
-          catalogId:
-            (c as { component?: unknown }).component === ACCOUNT_SELECT
-              ? TARS_CATALOG_ID
-              : basicCatalog.id,
-        }
-      : c,
-  );
+  // the page's own, the rest are basic. uiFormProblem refuses a catalog the model wrote; A2UI
+  // refuses a component with both spellings, so the bare one is dropped here too.
+  const components = spec.components.map((c) => {
+    if (typeof c !== "object" || c === null) return c;
+    const { catalogId: _bare, ...rest } = c as { catalogId?: unknown; component?: unknown };
+    return {
+      ...rest,
+      "@catalogId": rest.component === ACCOUNT_SELECT ? TARS_CATALOG_ID : basicCatalog.id,
+    };
+  });
   try {
     processor.processMessages({
       version: "1.0",

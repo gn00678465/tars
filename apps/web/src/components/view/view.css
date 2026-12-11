@@ -1,0 +1,424 @@
+.dash {
+  --rise: var(--up);
+  --fall: var(--down);
+  display: grid;
+  gap: 12px;
+  margin: 0;
+  padding: 12px;
+  border-radius: var(--radius-card);
+  border: 1px solid var(--glass-edge);
+  background: var(--panel-solid);
+  box-shadow: inset 0 1px 0 var(--glass-rim);
+  font-variant-numeric: tabular-nums;
+  min-width: 0;
+}
+.dash.palette-intl {
+  --rise: var(--down);
+  --fall: var(--up);
+}
+
+.dash-head p,
+.dash-head h2 {
+  margin: 0;
+}
+.dash-by,
+.dash-asof,
+.dash-meta,
+.dash-source,
+.dash-none {
+  font-size: 12.5px;
+  color: var(--muted-foreground);
+}
+.dash-title {
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--foreground);
+  overflow-wrap: anywhere;
+}
+
+.dash-summary {
+  display: grid;
+  gap: 10px;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 300px), 1fr));
+}
+.dash-panel {
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: var(--r);
+  min-width: 0;
+}
+.dash-panel-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  margin-bottom: 6px;
+}
+.dash-panel h3,
+.dash-movers h4 {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 600;
+}
+.dash-movers h4 {
+  color: var(--muted-foreground);
+  margin-bottom: 4px;
+}
+.dash-movers {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+.dash-movers ol,
+.dash-events,
+.dash-news,
+.dash-grid {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.dash-movers li,
+.dash-events li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0 6px;
+  padding: 2px 0;
+  font-size: 13px;
+}
+.dash-movers li {
+  flex-wrap: nowrap;
+}
+.dash-mover-name {
+  flex: 1;
+  min-inline-size: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.dash-movers .dash-change {
+  flex: none;
+}
+
+.dash-sym {
+  font-weight: 700;
+}
+.dash-tag {
+  padding: 0 6px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--r-xs);
+  font-size: 12px;
+  color: var(--muted-foreground);
+}
+
+.dash-change {
+  font-weight: 600;
+  white-space: nowrap;
+}
+.dash-change.up {
+  color: var(--rise);
+}
+.dash-change.down {
+  color: var(--fall);
+}
+.dash-change.flat,
+.dash-change.none {
+  color: var(--muted-foreground);
+}
+.dash-change-label {
+  font-weight: 400;
+  color: var(--muted-foreground);
+}
+
+.dash-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+}
+.dash-seg {
+  display: inline-flex;
+  flex-wrap: wrap;
+  margin: 0;
+  padding: 2px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-sm);
+  gap: 2px;
+}
+.dash-seg label,
+.dash-seg button {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  min-height: 32px;
+  padding: 0 10px;
+  border-radius: var(--r-xs);
+  font-size: 12.5px;
+  color: var(--muted-foreground);
+  background: transparent;
+  border: 0;
+  cursor: pointer;
+}
+.dash-seg input {
+  position: absolute;
+  opacity: 0;
+  inset: 0;
+  margin: 0;
+  cursor: pointer;
+}
+.dash-seg label:has(input:checked),
+.dash-seg button[aria-pressed="true"] {
+  background: var(--raised-2);
+  color: var(--foreground);
+  font-weight: 600;
+}
+.dash-seg label:has(input:focus-visible),
+.dash-seg button:focus-visible,
+.dash-sort select:focus-visible,
+.dash-palette:focus-visible,
+.dash-card-head:focus-visible,
+.dash-news a:focus-visible {
+  outline: 2px solid var(--fg);
+  outline-offset: 2px;
+}
+.dash-sort {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12.5px;
+  color: var(--muted-foreground);
+}
+.dash-sort select,
+.dash-palette {
+  min-height: 34px;
+  padding: 0 10px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--r-sm);
+  background: var(--raised-2);
+  color: var(--foreground);
+  font: inherit;
+  font-size: 12.5px;
+}
+.dash-palette {
+  cursor: pointer;
+}
+
+.dash-grid {
+  display: grid;
+  gap: 10px;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 260px), 1fr));
+}
+.dash-grid > li:has(.dash-card.open) {
+  grid-column: 1 / -1;
+}
+.dash-card {
+  display: grid;
+  gap: 6px;
+  height: 100%;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: var(--r);
+  background: var(--raised);
+  min-width: 0;
+}
+.dash-card-head {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  gap: 4px 8px;
+  width: 100%;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: start;
+  cursor: pointer;
+}
+.dash-card-name {
+  font-size: 14px;
+  overflow-wrap: anywhere;
+}
+.dash-badges {
+  display: inline-flex;
+  flex-wrap: wrap;
+  justify-content: end;
+  gap: 4px;
+}
+.dash-price {
+  font-size: 18px;
+  font-weight: 700;
+}
+.dash-changes {
+  display: inline-flex;
+  flex-direction: column;
+  align-items: end;
+  font-size: 12.5px;
+}
+.dash-expand {
+  grid-column: 1 / -1;
+  font-size: 12px;
+  color: var(--muted-foreground);
+  text-decoration: underline;
+}
+
+.dash-spark {
+  --line-color: var(--muted-foreground);
+}
+.dash-spark.up {
+  --line-color: var(--rise);
+}
+.dash-spark.down {
+  --line-color: var(--fall);
+}
+.dash-vega {
+  width: 100%;
+  min-width: 0;
+}
+.dash-vega svg {
+  display: block;
+  max-width: 100%;
+}
+/* Vega writes its colours as attributes; a CSS property outranks them. */
+.dash-spark .mark-line path,
+.dash-spark .mark-symbol path {
+  stroke: var(--line-color);
+}
+.dash-spark .mark-symbol path {
+  fill: var(--line-color);
+}
+.dash-detail-chart .mark-line path,
+.dash-detail-chart .mark-symbol path {
+  stroke: var(--fg);
+}
+.dash-detail-chart .mark-symbol path {
+  fill: var(--fg);
+}
+.dash-detail-chart .mark-area path {
+  fill: var(--fg-2);
+}
+.dash-vega text {
+  fill: var(--muted-foreground);
+  font-family: var(--font-mono);
+}
+.dash-vega .role-axis-grid line {
+  stroke: var(--line);
+}
+
+.dash-news li {
+  display: grid;
+  gap: 2px;
+  font-size: 13px;
+}
+.dash-news a {
+  color: var(--foreground);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  overflow-wrap: anywhere;
+}
+
+.dash-detail {
+  display: grid;
+  gap: 8px;
+  padding-top: 6px;
+  border-top: 1px solid var(--line);
+}
+.dash-facts {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr));
+  gap: 6px 16px;
+  margin: 0;
+  font-size: 13px;
+}
+.dash-facts dt {
+  color: var(--muted-foreground);
+}
+.dash-facts dd {
+  margin: 0;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+}
+.dash-range {
+  inline-size: 120px;
+  block-size: 8px;
+}
+.dash-range-track {
+  fill: var(--line-strong);
+}
+.dash-range-mark {
+  fill: var(--foreground);
+}
+.dash-events li.past {
+  color: var(--muted-foreground);
+}
+
+.ui-view {
+  display: grid;
+  gap: 10px;
+  padding: 12px;
+  border-radius: var(--radius-card);
+  border: 1px solid var(--glass-edge);
+  background: var(--panel-solid);
+  min-width: 0;
+  font-variant-numeric: tabular-nums;
+}
+.ui-view-head {
+  font-size: 12.5px;
+  color: var(--muted-foreground);
+}
+.ui-stack {
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+}
+.ui-list {
+  display: grid;
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.ui-table-wrap {
+  overflow-x: auto;
+  min-width: 0;
+}
+.ui-table {
+  border-collapse: collapse;
+  font-size: 13px;
+  min-width: 100%;
+}
+.ui-table caption {
+  text-align: start;
+  font-weight: 600;
+  padding-bottom: 6px;
+}
+.ui-table th,
+.ui-table td {
+  padding: 4px 8px;
+  border-bottom: 1px solid var(--line);
+  text-align: start;
+  white-space: nowrap;
+}
+.ui-table th {
+  color: var(--muted-foreground);
+  font-weight: 600;
+}
+.ui-table td.num {
+  text-align: end;
+}
+.ui-metric {
+  display: grid;
+  gap: 2px;
+}
+.ui-metric-label {
+  font-size: 12.5px;
+  color: var(--muted-foreground);
+}
+.ui-legacy-news {
+  margin: 0;
+  padding-inline-start: 18px;
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}

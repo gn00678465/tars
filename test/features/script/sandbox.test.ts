@@ -55,4 +55,12 @@ describe("the script's filesystem", () => {
       "/home/u/o",
     ]);
   });
+
+  test("a read-only --out is read, not written, and adds no other place to read", () => {
+    const ro = sandboxFilesystem({ ...job, outDir: "/home/u/o", outReadOnly: true }, host, []);
+    const rw = sandboxFilesystem({ ...job, outDir: "/home/u/o" }, host, []);
+    expect(ro.allowWrite).toEqual([]);
+    expect(ro.allowRead).toEqual([...rw.allowRead, "/home/u/o"]);
+    expect(ro.denyRead).toEqual(rw.denyRead);
+  });
 });

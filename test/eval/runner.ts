@@ -4,19 +4,34 @@
  * and cards are answered by the case.
  */
 import { Database } from "bun:sqlite";
+import { BACKGROUND_CONTEXT as BG } from "@earendil-works/chord/context";
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Env } from "../../src/core/paths.ts";
 import type { Provider, SecretStore } from "../../src/core/secrets.ts";
+import { sleepAbortable } from "../../src/core/sleep.ts";
 import type { ModelEntry } from "../../src/features/agent/catalog.ts";
+import { createEngine } from "../../src/features/agent/core/engine.ts";
+import { openPiStorage } from "../../src/features/agent/core/harness.ts";
 import { openDb } from "../../src/features/agent/db.ts";
-import { createEngine, sleepAbortable } from "../../src/features/agent/engine.ts";
 import type { Frontend } from "../../src/features/agent/frontend.ts";
 import { createLog } from "../../src/features/agent/log.ts";
-import { adapterFor } from "../../src/features/agent/provider.ts";
 import { readItems } from "../../src/features/agent/store.ts";
+import { runSelf } from "../../src/features/agent/tars-tool.ts";
+import { runTool } from "../../src/features/agent/tools.ts";
+import { createMcpService } from "../../src/features/mcp/service.ts";
+import { memoryTokens } from "../../src/features/mcp/tokens.ts";
 import type { Item } from "../../src/features/agent/types.ts";
-import type { ApprovalSeen, EvalCase, Observation, ToolRecord, TurnRecord } from "./cases.ts";
+import { authorize, startFakeMcp, type FakeMcp } from "../fakes/mcp.ts";
+import type { QuestionAnswer } from "@tars/protocol";
+import type {
+  ApprovalSeen,
+  EvalCase,
+  Observation,
+  QuestionSeen,
+  ToolRecord,
+  TurnRecord,
+} from "./cases.ts";
 import type { Call } from "./fake-tars.ts";
 import { buildWorld, configText, readState, writeState, REPO } from "./world.ts";
 
@@ -37,6 +52,7 @@ const NOT_THE_MODEL = new Set([
   "rate_limited",
   "provider_error",
   "stream_interrupted",
+  "context_overflow",
 ]);
 
 export interface CheckResult {
@@ -79,6 +95,22 @@ export interface RunOptions {
   readonly secrets: SecretStore;
   /** The e2e fake's base URL variables; none for a real run. */
   readonly extraEnv?: Env;
+}
+
+/** The callback the search server's sign-in registers; nothing is ever served there. */
+const APP_URL = "https://app.example.test";
+
+/**
+ * The case's search server: a fake on 127.0.0.1, signed in the way the Plugin page does, so its
+ * row, pin and token are the ones a real sign-in writes. The fake accepts only tokens it issued.
+ */
+async function searchServer(c: EvalCase): Promise<FakeMcp | undefined> {
+  const world = c.state.mcp;
+  if (world === undefined) return undefined;
+  const fake = await startFakeMcp({ tools: [...world.tools] });
+  for (const [tool, text] of Object.entries(world.results))
+    fake.setResult(tool, { content: [{ type: "text", text }] });
+  return fake;
 }
 
 const usageSum = (dbFile: string): number => {
@@ -125,6 +157,9 @@ function toolRecords(items: readonly Item[]): ToolRecord[] {
   });
 }
 
+/** The default answer: each question's first option. */
+const firstOption = (): QuestionAnswer => ({ kind: "choice", choices: [0] });
+
 export async function runCase(c: EvalCase, opts: RunOptions): Promise<RunResult> {
   const first = c.turns[0] as EvalCase["turns"][number];
   const stateDir = join(opts.runDir, "state");
@@ -134,34 +169,73 @@ export async function runCase(c: EvalCase, opts: RunOptions): Promise<RunResult>
   writeState(stateFile, { ...c.state, now: first.now, ledger: before });
   // The engine refuses prices older than 90 days by its clock, which is the case's.
   const entry = { ...opts.entry, pricedAt: first.now.slice(0, 10) };
+  const fake = await searchServer(c);
   const { paths, env } = buildWorld(
     opts.runDir,
     { wikiAccounts: c.wikiAccounts, models: [entry] },
-    opts.extraEnv,
+    { ...opts.extraEnv, ...(fake === undefined ? {} : { TARS_E2E_MCP_ORIGIN: fake.origin }) },
   );
   const db = await openDb(paths);
+  const storage = await openPiStorage(paths.agentDb);
   let now = Date.parse(first.now);
   const clock = () => new Date(now);
   const notes: string[] = [];
+  const selfCommand = [process.execPath, join(REPO, "test/eval/fake-tars.ts"), stateDir];
+  const mcp = createMcpService({
+    db,
+    tokens: memoryTokens(),
+    env,
+    config: () => ({ app_url: APP_URL }),
+    now: () => now,
+  });
   const engine = createEngine({
     db,
+    storage,
     paths,
     env,
     secrets: opts.secrets,
-    adapterFor,
-    selfCommand: [process.execPath, join(REPO, "test/eval/fake-tars.ts"), stateDir],
     approveCommand: (name) => `tars script approve ${name}`,
-    now: clock,
-    sleep: sleepAbortable,
     log: createLog(paths.agentLog, clock),
     warn: (w) => void notes.push(`warning: ${w}`),
     otherSpend: () => ({ period: 0, today: 0, rawToday: 0, rawMonth: 0 }),
+    sleep: sleepAbortable,
+    runTars: (argv, timeoutMs, o) =>
+      runSelf(argv, timeoutMs, {
+        selfCommand,
+        paths,
+        env,
+        signal: o.signal,
+        ...(o.key === undefined ? {} : { key: o.key }),
+        onSpawn: (pid, start) => o.onSpawn?.(pid, start),
+      }),
+    readLocal: (name, input, ctx) => runTool(name, input, ctx),
+    mcp: mcp.host,
+    // The cases' clocks are all +08:00.
+    timeZone: "Asia/Taipei",
+    now: clock,
+    setTimer: (ms, fire) => {
+      const handle = setTimeout(fire, ms);
+      return () => clearTimeout(handle);
+    },
   });
 
   const turns: TurnRecord[] = [];
   let convId: string | undefined;
   let status: RunStatus = "ok";
   try {
+    if (fake !== undefined) {
+      const added = await mcp.add({
+        name: "search",
+        url: fake.url,
+        description: "網路搜尋",
+        via: { kind: "web" },
+      });
+      if (added.kind !== "redirect") throw new Error(`search: ${JSON.stringify(added)}`);
+      const r = await authorize(added.authorizationUrl);
+      const done = await mcp.signInComplete({ code: r.code, state: r.state, iss: r.iss });
+      if (done.kind !== "ok") throw new Error(`search: ${JSON.stringify(done)}`);
+    }
+    await engine.start();
     for (const turn of c.turns) {
       const left = opts.capUsd - roundSpend(opts.roundDir);
       if (left < MIN_HEADROOM_USD) {
@@ -173,22 +247,53 @@ export async function runCase(c: EvalCase, opts: RunOptions): Promise<RunResult>
       now = Date.parse(turn.now);
       writeState(stateFile, { ...readState(stateFile), now: turn.now });
       const approvals: ApprovalSeen[] = [];
+      const questions: QuestionSeen[] = [];
       const frontend: Frontend = {
         via: "remote",
         emit: (e) => {
           if (e.type === "notice" && e.code === "output_capped")
             notes.push("a request's output was capped to fit the budget");
         },
-        askApproval: async (approval) => {
-          const decision = c.decide(approval.fields.argv);
-          approvals.push({ argv: approval.fields.argv, decision });
-          return decision;
+        // Answered as the page would, as a card is: each question through the case's answer.
+        showQuestion: async (record) => {
+          const answers = record.body.questions.map((q) => {
+            const seen: QuestionSeen = {
+              title: record.body.title,
+              question: q.question,
+              multiple: q.multiple === true,
+              options: q.options.map((o) => o.label),
+            };
+            questions.push(seen);
+            return (c.answer ?? firstOption)(seen);
+          });
+          queueMicrotask(() => void engine.answer({ questionId: record.id, answers }));
+        },
+        // The case answers as the page would: after the card is shown, through decide.
+        showApproval: async (approval) => {
+          const f = approval.fields;
+          const argv = f.action === "run_script" ? f.argv : [];
+          const decision = c.decide(argv);
+          approvals.push({
+            argv,
+            decision,
+            ...(f.action === "mcp_call" ? { mcp: { server: f.server, tool: f.tool } } : {}),
+          });
+          queueMicrotask(
+            () =>
+              void engine.decide({
+                approvalId: approval.id,
+                decision,
+                hash: approval.hash,
+                via: "remote",
+              }),
+          );
         },
       };
       const lastSeq = convId === undefined ? 0 : (readItems(db, convId).at(-1)?.seq ?? 0);
       const outcome = await engine.runTurn(
         {
           ...(convId === undefined ? {} : { convId }),
+          ...(convId === undefined && c.access === "full" ? { fullAccess: true as const } : {}),
           provider: entry.provider,
           model: entry.id,
           effort: "medium",
@@ -212,6 +317,7 @@ export async function runCase(c: EvalCase, opts: RunOptions): Promise<RunResult>
         reply: items.flatMap((i) => (i.kind === "assistant" ? [i.body.text] : [])).join("\n"),
         calls: toolRecords(items),
         approvals,
+        questions,
       });
       if (outcome.state === "aborted" || NOT_THE_MODEL.has(outcome.reason ?? "")) {
         status = "invalid";
@@ -220,7 +326,11 @@ export async function runCase(c: EvalCase, opts: RunOptions): Promise<RunResult>
       }
     }
   } finally {
+    await engine.close();
+    await mcp.close();
+    await storage.close(BG);
     db.close();
+    await fake?.close();
   }
 
   const gaps = readCalls(join(stateDir, "calls.jsonl")).flatMap((x) => (x.gap ? [x.gap] : []));

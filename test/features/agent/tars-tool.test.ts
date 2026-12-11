@@ -7,6 +7,7 @@ import {
   classify,
   REFUSAL_TEXT,
   toolText,
+  TOOL_SPECS,
   type Classified,
   type ClassifyContext,
 } from "../../../src/features/agent/tars-tool.ts";
@@ -239,6 +240,23 @@ describe("classify: script run", () => {
       ],
       timeoutMs: 35_000,
     });
+  });
+
+  test("the tars tool's description gives the --timeout range classify holds", async () => {
+    const line = TOOL_SPECS.find((t) => t.name === "tars")
+      ?.description.split("\n")
+      .find((l) => l.startsWith("- script run "));
+    const [lo, hi, dflt] = (line?.match(/--timeout <秒，(\d+) 到 (\d+)，預設 (\d+)>/) ?? [])
+      .slice(1)
+      .map(Number);
+    const at = (n: number | undefined) =>
+      classify(["script", "run", "weather", "--timeout", String(n)], withScript().ctx);
+    expect((await at(lo)).kind).toBe("allow");
+    expect((await at(hi)).kind).toBe("allow");
+    expect((await at((lo ?? 0) - 1)).kind).toBe("refuse");
+    expect((await at((hi ?? 0) + 1)).kind).toBe("refuse");
+    const none = await classify(["script", "run", "weather"], withScript().ctx);
+    expect(none.kind === "allow" && none.timeoutMs).toBe((dflt ?? 0) * 1000 + 30_000);
   });
 
   test("options may come before the name", async () => {
@@ -577,7 +595,17 @@ describe("config.toml is out of the model's reach", () => {
   // [hosts] decides where a key goes; only the owner edits config.toml.
   test("tars chat has no tool that writes a file", async () => {
     const { TOOL_NAMES } = await import("../../../src/features/agent/types.ts");
-    expect([...TOOL_NAMES]).toEqual(["skill_load", "file_read", "tars", "ui_show"]);
+    // The MCP tools write only through the owner's servers, never to this machine's files.
+    expect([...TOOL_NAMES]).toEqual([
+      "skill_load",
+      "file_read",
+      "tars",
+      "ui_show",
+      "ask_owner",
+      "mcp_list",
+      "mcp_describe",
+      "mcp_call",
+    ]);
   });
 
   test.each([[["config", "init"]], [["config", "set", "hosts.memos", "https://x.example"]]])(

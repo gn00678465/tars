@@ -8,6 +8,7 @@
   ],
   "scripts": {
     "build": "bun scripts/build.ts",
+    "deploy:web": "bun scripts/deploy-web.ts",
     "check": "oxfmt --check src test scripts packages/protocol/src packages/protocol/test && oxlint --deny-warnings src test scripts packages/protocol/src packages/protocol/test && tsc --noEmit && tsc -p packages/protocol/tsconfig.json --noEmit && bun test test/ packages/protocol/test/ && bun run --cwd apps/web check && bun run --cwd apps/web test && gitleaks dir . && osv-scanner scan source -L bun.lock",
     "eval": "bun test/eval/run.ts",
     "e2e": "bun scripts/build.ts && bun test/e2e/run.ts",
@@ -21,6 +22,10 @@
   "dependencies": {
     "@anthropic-ai/sandbox-runtime": "0.0.81",
     "@anthropic-ai/sdk": "1.8.0",
+    "@earendil-works/chord": "1.7.0",
+    "@earendil-works/pi-ai": "1.7.0",
+    "@earendil-works/pi-durable": "1.7.0",
+    "@earendil-works/pi-mcp": "1.7.0",
     "@tars/protocol": "workspace:*",
     "commander": "15.1.0",
     "jose": "6.2.17",
@@ -34,7 +39,8 @@
   },
   "trustedDependencies": [],
   "overrides": {
-    "dompurify": "3.4.17",
+    "cross-spawn": "7.1.1",
+    "dompurify": "3.5.0",
     "node-forge": "1.4.4",
     "vite": "npm:@voidzero-dev/vite-plus-core@1.6.0",
     "vitest": "5.1.0",

@@ -4,13 +4,9 @@
 
 ## 順序
 
-1. 用 `fava-ledger` 的 `query` 取帳戶清單與中文名稱。這一次查詢會出核准卡。同一個對話查過一次就沿用，不重查。查詢照抄：
+1. 用 `fava-ledger` 的 `accounts` 取帳戶清單與中文名稱。同一個對話讀過一次就沿用，不重讀。擁有者把 `accounts` 設成自動執行時不出卡，否則這一次會出一張核准卡。
 
-   ```sql
-   SELECT DISTINCT account, open_meta(account, 'name-zh') AS zh WHERE account ~ '^(Assets|Liabilities|Expenses|Income)' AND close_date(account) IS NULL ORDER BY account
-   ```
-
-   `zh` 是帳戶在 `open` 指令寫的中文名稱。`close_date(account) IS NULL` 排除已關閉的帳戶：只列開著的帳戶，往已關閉的帳戶記帳會讓帳本出錯。本機端只檢查送出的帳戶在選項裡，不知道帳戶關了沒有，所以靠這條查詢排除。
+   回應的 `body.accounts` 每一項有 `account`（帳戶全名）與 `name_zh`（帳戶在 `open` 指令寫的中文名稱，可能是 null）。清單已經排除關閉的帳戶，也包含還沒有交易的帳戶。只列開著的帳戶，是因為往已關閉的帳戶記帳會讓帳本出錯，而本機端只檢查送出的帳戶在選項裡，不知道帳戶關了沒有。
 2. 先判斷是支出還是收入，再依帳戶類型縮小選項。`target` 是借方（錢去哪），`source` 是貸方（錢從哪來）。
    - 支出：`source` 列 `Assets` 與 `Liabilities` 開頭的帳戶（信用卡在 `Liabilities`），`target` 列 `Expenses` 開頭的帳戶。
    - 收入：`source` 列 `Income` 開頭的帳戶，`target` 列 `Assets` 開頭的帳戶，不列 `Liabilities`。
@@ -24,10 +20,10 @@
 - 標題 `title` 的文字。
 - 兩個 `AccountSelect` 的 `options`：
   - `value` 寫帳戶全名，例如 `Assets:Cash:Wallet`。送出的是 `value`。
-  - `label` 寫「中文名（帳戶全名）」，例如 `錢包（Assets:Cash:Wallet）`。查詢的 `zh` 是空的，`label` 就只寫帳戶全名。
+  - `label` 寫「中文名（帳戶全名）」，例如 `錢包（Assets:Cash:Wallet）`。`name_zh` 是 null 時，`label` 就只寫帳戶全名。
   - `label` 只能是帳戶全名本身，或「中文名」接全形括號包住的同一個 `value`。括號裡的帳戶和 `value` 不同、用半形括號、括號後面還有字，`ui_show` 都會拒絕。`value` 不能是空字串，不要加「請選擇」之類的空選項。
 - `dataModel` 的預填值：
-  - `date` 是 `YYYY-MM-DD`，預設今天。
+  - `date` 是 `YYYY-MM-DD`，預設是最後一個 `<tars-time>` 的日期。下面範例的 `2026-11-23` 只示範格式。
   - `amount`、`narration`、`payee` 是字串，不知道時給空字串。
   - `target`、`source` 是字串：預選一個帳戶時寫帳戶全名，不預選時寫空字串，欄位會先是空的。預選的帳戶要在選項裡。
 

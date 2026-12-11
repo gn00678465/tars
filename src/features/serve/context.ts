@@ -45,7 +45,6 @@ export function convContext(
     ...(compacted === null ? {} : { lastCompactedAt: compacted.at }),
     warnRatio: limits.context_warn_ratio,
     compactRatio: limits.context_compact_ratio,
-    stopRatio: limits.context_stop_ratio,
     autoCompact: limits.auto_compact,
   };
 }

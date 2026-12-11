@@ -7,7 +7,7 @@ import {
   localNow,
   reduce,
   runBusy,
-  sendBusy,
+  waitingApprovals,
   type Event,
   type State,
 } from "./state.ts";
@@ -167,25 +167,13 @@ describe("state: a conversation", () => {
     expect(s.running?.text).toBe("到這");
   });
 
-  test("a carried item is kept as a marker", () => {
-    const s = run([
-      ...open,
-      server(
-        "item",
-        { item: { seq: 1, turn: TURN, kind: "carried", from: "conv-earlier" } },
-        { conv: CONV },
-      ),
-    ]);
-    expect(s.items).toEqual([{ seq: 1, turn: TURN, kind: "carried", from: "conv-earlier" }]);
-  });
-
   test("a new conversation is followed once our turn starts; a rejected one says why", () => {
     const s = run([
       ...open,
       { type: "open_conv", conv: undefined },
       { type: "submitted", requestId: "r1" },
     ]);
-    expect([composerBlocked(s), sendBusy(s)]).toEqual([undefined, "送出中"]);
+    expect([composerBlocked(s), runBusy(s)]).toEqual([undefined, "送出中"]);
     const started = run(
       [server("turn", { turn: TURN, requestId: "r1", state: "started" }, { conv: "conv-new" })],
       s,
@@ -207,7 +195,7 @@ describe("state: a conversation", () => {
       { type: "submitted", requestId: "r1" },
     ]);
     const plain = run([{ type: "submit_result", requestId: "r1", ok: true }], s);
-    expect(sendBusy(plain)).toBe("送出中");
+    expect(runBusy(plain)).toBe("送出中");
     // The turn's started message was missed: the resend's ack is all the page hears.
     const known = run(
       [{ type: "submit_result", requestId: "r1", ok: true, turn: TURN, conv: "conv-new" }],
@@ -286,6 +274,39 @@ describe("state: a conversation", () => {
       "approval-00000003": 2,
       "approval-00000004": 3,
     });
+  });
+
+  test("a resent result keeps the card's place among the decided ones", () => {
+    const resolved = (n: number) =>
+      server("approval.resolved", {
+        approvalId: `approval-0000000${n}`,
+        state: n === 1 ? "denied" : "approved",
+        via: "remote",
+        source: n === 1 ? "this" : "other_device",
+        at: 1000 + n,
+      });
+    const decided = run(
+      [req(1), req(2), req(3), req(4), resolved(1), resolved(2), resolved(3), resolved(4)],
+      run(open),
+    );
+    const again = run([resolved(1)], decided);
+    const order = Object.fromEntries(
+      again.cards.map((c) => [c.approval.approvalId, c.decidedOrder]),
+    );
+    expect(order).toEqual({
+      "approval-00000001": 1,
+      "approval-00000002": 2,
+      "approval-00000003": 3,
+      "approval-00000004": 4,
+    });
+    const lastThree = again.cards
+      .toSorted((a, b) => (a.decidedOrder ?? 0) - (b.decidedOrder ?? 0))
+      .slice(-3)
+      .map((c) => c.approval.approvalId);
+    expect(lastThree).toEqual(["approval-00000002", "approval-00000003", "approval-00000004"]);
+    expect(again.cards[0]?.resolved).toEqual(decided.cards[0]?.resolved);
+    expect(again.cards[0]?.resolved).toMatchObject({ state: "denied", here: true, source: "this" });
+    expect(again.cards.slice(1)).toEqual(decided.cards.slice(1));
   });
 
   test("acked but not resolved: still no second decision; the result replaces it", () => {
@@ -426,6 +447,38 @@ describe("state: approvals", () => {
     expect(late.cards[0]?.deciding).toBeUndefined();
   });
 
+  test("ran out on a restart: expired, and marked as the restart's", () => {
+    const s = run([
+      ...open,
+      server("approval.request", { approval }),
+      server("approval.resolved", {
+        approvalId: approval.approvalId,
+        state: "expired",
+        via: "restart",
+      }),
+    ]);
+    expect(s.cards[0]?.resolved).toEqual({ state: "expired", here: false, restart: true });
+  });
+
+  test("the cards a hello asks about: waiting ones, acked or not; not the settled", () => {
+    const other = { ...approval, approvalId: "ap-2" };
+    const settled = { ...approval, approvalId: "ap-3" };
+    const s = run([
+      ...open,
+      server("approval.request", { approval }),
+      server("approval.request", { approval: other }),
+      server("approval.request", { approval: settled }),
+      { type: "deciding", approvalId: other.approvalId, id: "d1", choice: "approved" },
+      server("ack", {}, { re: "d1" }),
+      server("approval.resolved", {
+        approvalId: settled.approvalId,
+        state: "denied",
+        via: "remote",
+      }),
+    ]);
+    expect(waitingApprovals(s)).toEqual([approval.approvalId, other.approvalId]);
+  });
+
   test("B1, B2: the local end says when and which device; a late decision shows what won", () => {
     const mine = run([
       ...open,
@@ -494,7 +547,7 @@ describe("state: approvals", () => {
       server("approval.request", { approval }),
     ]);
     expect(s.cards).toHaveLength(1);
-    expect([composerBlocked(s), sendBusy(s)]).toEqual([undefined, "回合進行中"]);
+    expect([composerBlocked(s), runBusy(s)]).toEqual([undefined, "回合進行中"]);
   });
 
   test("the reconnect try and a version mismatch are kept until the connection opens", () => {
@@ -614,14 +667,13 @@ describe("state: compaction (E)", () => {
     contextLimit: 10_000,
     warnRatio: 0.6,
     compactRatio: 0.75,
-    stopRatio: 0.85,
     autoCompact: true,
   };
 
   test("the owner's: sent, acked, started, then each end; a nack is a failure that ran nothing", () => {
     const sent = run([...open, { type: "compact_sent", id: "c1" }]);
     expect(sent.compactReq).toBe("c1");
-    expect(sendBusy(sent)).toBe("壓縮中");
+    expect(runBusy(sent)).toBe("壓縮中");
     const started = run(
       [server("ack", {}, { re: "c1" }), server("compact", { state: "started" }, { conv: CONV })],
       sent,
@@ -695,20 +747,14 @@ describe("state: compaction (E)", () => {
     expect([away.compacting, away.context]).toEqual([undefined, undefined]);
   });
 
-  test("E5: auto compaction off, past the stop line (on the ratio itself) the send waits", () => {
-    const at = (used: number, autoCompact = false) =>
+  test("E5: past the compaction line, auto compaction on or off, nothing holds the send", () => {
+    const at = (used: number, autoCompact: boolean) =>
       run([
         ...open,
         server("conv.context", { ...ctx, contextUsed: used, autoCompact }, { conv: CONV }),
       ]);
-    // On, the local end compacts before the message goes: nothing waits.
-    expect(sendBusy(at(9_000, true))).toBeUndefined();
-    // 84.96% rounds to 85% but is under the line.
-    expect(sendBusy(at(8_496))).toBeUndefined();
-    expect(sendBusy(at(8_500))).toBe(
-      "這個對話太長（85%），超過硬停門檻。請先執行 /compact，或開新對話接續",
-    );
-    expect(runBusy(at(8_500))).toBeUndefined();
+    expect(runBusy(at(9_900, true))).toBeUndefined();
+    expect(runBusy(at(9_900, false))).toBeUndefined();
   });
 });
 
@@ -917,7 +963,7 @@ describe("an A2UI form's ui.submit", () => {
 
   test("it is a submit: the page is busy, and the form is the one on its way", () => {
     const s = sending();
-    expect(sendBusy(s)).toBe("送出中");
+    expect(runBusy(s)).toBe("送出中");
     expect(s.form).toEqual({ callId: "call-1", requestId: "f1" });
   });
 
@@ -971,5 +1017,119 @@ describe("an A2UI form's ui.submit", () => {
     ]);
     expect(s.error).toBe("本機端正在跑另一個回合");
     expect(s.formError).toBeUndefined();
+  });
+});
+
+describe("state: M5 questions, access and times", () => {
+  const question = (id: string, conv = CONV) =>
+    server("question.request", {
+      question: {
+        questionId: id,
+        conv,
+        callId: `call-${id}`,
+        title: "選哪一個",
+        questions: [{ question: "Q1", options: [{ label: "A" }, { label: "B" }] }],
+        expiresAt: 600_000,
+      },
+    });
+
+  test("questions and cards are waiting ids in the order they came", () => {
+    const s = run([
+      ...open,
+      question("q-1"),
+      server("approval.request", { approval }),
+      question("q-2"),
+    ]);
+    expect(waitingApprovals(s)).toEqual(["q-1", approval.approvalId, "q-2"]);
+    const r = run(
+      [
+        server("question.resolved", {
+          questionId: "q-1",
+          state: "answered",
+          source: "other_device",
+        }),
+      ],
+      s,
+    );
+    expect(r.questions[0]?.resolved).toEqual({ state: "answered", source: "other_device" });
+    expect(waitingApprovals(r)).toEqual([approval.approvalId, "q-2"]);
+  });
+
+  test("T119 (h) an answer nacked already_decided ends the card; bad_message keeps it with a note", () => {
+    const s = run([...open, question("q-1"), { type: "answering", questionId: "q-1", id: "m-1" }]);
+    expect(s.questions[0]?.answering).toBe("m-1");
+    const late = run(
+      [
+        server(
+          "nack",
+          { reason: "already_decided", state: "answered", source: "other_device" },
+          { re: "m-1" },
+        ),
+      ],
+      s,
+    );
+    expect(late.questions[0]?.resolved).toEqual({ state: "answered", source: "other_device" });
+    const bad = run([server("nack", { reason: "bad_message" }, { re: "m-1" })], s);
+    expect(bad.questions[0]?.resolved).toBeUndefined();
+    expect(bad.questions[0]?.answering).toBeUndefined();
+    expect(bad.questions[0]?.error).toBeDefined();
+  });
+
+  test("T126 (e) a scope the local end refused (not_allowed): the card waits, with the warn line", () => {
+    const s = run([
+      ...open,
+      server("approval.request", { approval }),
+      {
+        type: "deciding",
+        approvalId: approval.approvalId,
+        id: "m-1",
+        choice: "approved",
+        scope: "conversation",
+      },
+      server("nack", { reason: "not_allowed" }, { re: "m-1" }),
+    ]);
+    const card = s.cards[0];
+    expect(card?.deciding).toBeUndefined();
+    expect(card?.choice).toBeUndefined();
+    expect(card?.resolved).toBeUndefined();
+    expect(card?.error).toBe("沒有套用「此對話皆允許」，這張卡仍待核准。");
+    expect(waitingApprovals(s)).toEqual([approval.approvalId]);
+  });
+
+  test("conv.access is kept per conversation", () => {
+    const s = run([
+      ...open,
+      server("conv.access", {
+        conv: CONV,
+        full: true,
+        allows: [{ id: "r-1", label: "push send" }],
+      }),
+      server("conv.access", { conv: "conv-2", full: false, allows: [] }),
+    ]);
+    expect(s.access[CONV]).toEqual({ full: true, allows: [{ id: "r-1", label: "push send" }] });
+    expect(s.access["conv-2"]?.full).toBe(false);
+  });
+
+  test("T115 a turn's times from the snapshot and from its turn messages; thinking is placed", () => {
+    const s = run([
+      ...open,
+      server(
+        "conv.snapshot",
+        {
+          epoch: "e1",
+          items: [item(0)],
+          more: false,
+          turns: [{ turn: "turn-0", startedAt: 1000, endedAt: 43_000, state: "completed" }],
+        },
+        { conv: CONV },
+      ),
+      server("turn", { turn: TURN, state: "started", at: 50_000 }, { conv: CONV }),
+      server("turn.phase", { turn: TURN, phase: "thinking" }, { conv: CONV }),
+      server("turn.phase", { turn: TURN, phase: "thinking" }, { conv: CONV }),
+      server("turn", { turn: TURN, state: "completed", at: 62_000 }, { conv: CONV }),
+    ]);
+    expect(s.turnTimes["turn-0"]).toEqual({ startedAt: 1000, endedAt: 43_000, state: "completed" });
+    expect(s.turnTimes[TURN]).toEqual({ startedAt: 50_000, endedAt: 62_000, state: "completed" });
+    expect(s.thoughts).toEqual([{ turn: TURN, after: 0 }]);
   });
 });

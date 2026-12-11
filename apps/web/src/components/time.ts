@@ -45,3 +45,34 @@ export const shortTime = (ms: number) =>
     minute: "2-digit",
     hour12: false,
   });
+
+/**
+ * HH:MM of a time the local end gave (an item's or a turn's `at`), in the local end's time zone
+ * from status (M5-D7); the browser's own when the local end does not say one.
+ */
+export function hhmm(ms: number, timeZone?: string): string {
+  const options: Intl.DateTimeFormatOptions = { hour: "2-digit", minute: "2-digit", hour12: false };
+  try {
+    return new Intl.DateTimeFormat("zh-TW", {
+      ...options,
+      ...(timeZone === undefined ? {} : { timeZone }),
+    }).format(ms);
+  } catch {
+    // A zone this browser does not know: its own.
+    return new Intl.DateTimeFormat("zh-TW", options).format(ms);
+  }
+}
+
+/** A turn's length as the turn row writes it: 42s, 3m 05s, 1h 02m. */
+export function duration(ms: number): string {
+  const s = Math.max(0, Math.floor(ms / 1000));
+  if (s < 60) return `${s}s`;
+  if (s < 3600) return `${Math.floor(s / 60)}m ${two(s % 60)}s`;
+  return `${Math.floor(s / 3600)}h ${two(Math.floor((s % 3600) / 60))}m`;
+}
+
+/** A countdown as the card's foot writes it: mm:ss. */
+export function mmss(ms: number): string {
+  const s = Math.max(0, Math.ceil(ms / 1000));
+  return `${two(Math.floor(s / 60))}:${two(s % 60)}`;
+}

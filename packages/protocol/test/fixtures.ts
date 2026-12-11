@@ -1,6 +1,10 @@
+import { PROTOCOL_VERSION } from "../src/index.ts";
+
 export const ID = "01a1fd71-be41-71e7-809a-4bb1e568ad68";
 export const CONN = "3f2b8c1e-9a4d-4e2f-8b6a-1c2d3e4f5a6b";
 export const HASH = "a".repeat(64);
+/** What crypto.randomUUID() gives: a page names each script decision with one. */
+export const ACTION = "3b241101-e2bb-4255-8caf-4136c566a962";
 export const REF = "0123abcd/89abcdef";
 
 export const wikiEntry = {
@@ -27,7 +31,7 @@ export const wikiOkPage = {
 };
 
 export const msg = (kind: string, p: object, extra: object = {}) => ({
-  v: 1,
+  v: PROTOCOL_VERSION,
   id: ID,
   kind,
   ...extra,
@@ -62,7 +66,6 @@ export const status = {
 
 export const ITEMS = {
   user: { seq: 1, turn: ID, kind: "user", text: "hi", truncated: false },
-  carried: { seq: 1, turn: ID, kind: "carried", from: ID },
   assistant: {
     seq: 2,
     turn: ID,
@@ -70,6 +73,7 @@ export const ITEMS = {
     text: "hello",
     truncated: false,
     state: "complete",
+    entry: 7,
   },
   tool_call: {
     seq: 3,
@@ -125,6 +129,42 @@ export const CLIENT: Record<string, object> = {
     { requestId: ID, callId: ID, context: { amount: "120", account: ["Assets:Cash"] } },
     { conv: ID },
   ),
+  "conv.access.set": msg("conv.access.set", { full: true }, { conv: ID }),
+  "conv.allow.revoke": msg("conv.allow.revoke", { ruleId: "all" }, { conv: ID }),
+  "question.answer": msg("question.answer", {
+    questionId: ID,
+    answers: [{ kind: "choice", choices: [0] }, { kind: "text", text: "室內" }, { kind: "skip" }],
+  }),
+  "pending.check": msg("pending.check", { ids: [ID] }),
+  "voice.transcribe": msg("voice.transcribe", { audio: "AAAA", format: "webm", durationMs: 1200 }),
+  "script.pending": msg("script.pending", {}),
+  "script.review": msg("script.review", { name: "bark-push" }),
+  "script.decide": msg("script.decide", {
+    decision: "approve",
+    name: "bark-push",
+    action: ACTION,
+    digest: HASH,
+    typed: "bark-push",
+  }),
+  "script.state": msg("script.state", { name: "bark-push", action: ACTION }),
+  "tool.input": msg("tool.input", { callId: "call-1" }, { conv: ID }),
+};
+
+export const question = {
+  questionId: ID,
+  conv: ID,
+  callId: ID,
+  title: "確認行程偏好",
+  questions: [
+    {
+      question: "想要室內還是戶外？",
+      options: [
+        { label: "室內", recommended: true },
+        { label: "戶外", description: "天氣好時" },
+      ],
+    },
+  ],
+  expiresAt: 1_800_000_000_000,
 };
 
 export const context = {
@@ -134,7 +174,6 @@ export const context = {
   lastCompactedAt: 1_800_000_000_000,
   warnRatio: 0.6,
   compactRatio: 0.75,
-  stopRatio: 0.85,
   autoCompact: true,
 };
 
@@ -150,7 +189,8 @@ export const SERVER: Record<string, object> = {
         provider: "anthropic",
         model: "m",
         updatedAt: 1,
-        parentId: ID,
+        forkOf: ID,
+        forkEntry: 7,
         effort: "high",
       },
     ],
@@ -269,6 +309,65 @@ export const SERVER: Record<string, object> = {
   "turn.phase": msg("turn.phase", { turn: ID, phase: "running_script" }, { conv: ID }),
   compact: msg("compact", { state: "failed", reason: "budget_stopped" }, { conv: ID }),
   "conv.context": msg("conv.context", context, { conv: ID }),
+  "question.request": msg("question.request", { question }),
+  "question.resolved": msg("question.resolved", {
+    questionId: ID,
+    state: "answered",
+    source: "other_device",
+    at: 1,
+  }),
+  "conv.access": msg("conv.access", {
+    conv: ID,
+    full: true,
+    allows: [{ id: ID, label: "fava-ledger add（版本 0123abcd）" }],
+  }),
+  "voice.result": msg(
+    "voice.result",
+    { state: "ok", text: "午餐 120", costUsd: 0.001 },
+    { re: ID },
+  ),
+  "script.pending.result": msg(
+    "script.pending.result",
+    {
+      scripts: [
+        {
+          name: "bark-push",
+          summary: "推播",
+          version: "0123456789abcdef",
+          state: "awaiting-approve",
+        },
+      ],
+      broken: 0,
+    },
+    { re: ID },
+  ),
+  "script.review.result": msg(
+    "script.review.result",
+    {
+      name: "bark-push",
+      review: { kind: "ready", version: "0123456789abcdef", digest: HASH, parts: 2 },
+    },
+    { re: ID },
+  ),
+  "script.decide.result": msg(
+    "script.decide.result",
+    { name: "bark-push", outcome: { kind: "changed" } },
+    { re: ID },
+  ),
+  "text.part": msg("text.part", { index: 0, text: "== gate 1 ==\n" }, { re: ID }),
+  "tool.input.result": msg(
+    "tool.input.result",
+    { callId: "call-1", input: { kind: "parts", parts: 1 } },
+    { conv: ID, re: ID },
+  ),
+  "script.state.result": msg(
+    "script.state.result",
+    {
+      name: "bark-push",
+      state: { kind: "approved", version: "0123456789abcdef", current: "fedcba9876543210" },
+    },
+    { re: ID },
+  ),
 };
 
 /** A required key of each kind's p, when it has one. */
@@ -300,6 +399,25 @@ export const REQUIRED_P: Record<string, string> = {
   "turn.phase": "phase",
   compact: "state",
   "conv.context": "contextLimit",
+  "conv.access.set": "full",
+  "conv.allow.revoke": "ruleId",
+  "question.answer": "answers",
+  "pending.check": "ids",
+  "voice.transcribe": "audio",
+  "question.request": "question",
+  "question.resolved": "state",
+  "conv.access": "allows",
+  "voice.result": "state",
+  "script.review": "name",
+  "script.decide": "name",
+  "script.pending.result": "scripts",
+  "script.review.result": "review",
+  "script.decide.result": "outcome",
+  "script.state": "name",
+  "script.state.result": "state",
+  "text.part": "text",
+  "tool.input": "callId",
+  "tool.input.result": "input",
 };
 
 export const TO_LOCAL: Record<string, object> = {

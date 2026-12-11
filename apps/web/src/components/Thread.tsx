@@ -1,40 +1,50 @@
 import { shownUserText, type WireItem } from "@tars/protocol";
-import { Fragment, type ReactNode, useRef, useState } from "react";
-import type { State } from "../state.ts";
-import { Icon } from "./Icon.tsx";
-import { ErrorCard } from "./ErrorCard.tsx";
-import { NoticeCard } from "./Notices.tsx";
-import { Markdown, type Sort, TableSorts } from "./Markdown.tsx";
+import {
+  Fragment,
+  type ReactNode,
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
+import { drawnText } from "../drawn/state.ts";
+import type { State, Thought } from "../state.ts";
+import { useCopy } from "./copy.ts";
 import { CompactEndCard } from "./CompactEndCard.tsx";
+import { ErrorCard } from "./ErrorCard.tsx";
+import { Icon } from "./Icon.tsx";
+import { Markdown, type Sort, TableSorts } from "./Markdown.tsx";
+import { NoticeCard } from "./Notices.tsx";
+import {
+  basisText,
+  CONTINUE_TEXT,
+  countText,
+  callName,
+  type RecordLine,
+  recordsBySeq,
+  type ToolCall,
+  type ToolResult,
+  toolIcon,
+  toolTarget,
+  toolVerb,
+  TURN_TEXT,
+  turnElapsed,
+  turnStatus,
+  type TurnStatus,
+  UNCERTAIN,
+  type Uncertain,
+  uncertainCalls,
+  waitingText,
+} from "./records.ts";
 import { effortName } from "./RunSetup.tsx";
-import { clock, shortId } from "./time.ts";
+import { TarsMark } from "./TarsMark.tsx";
+import { clock, duration, hhmm } from "./time.ts";
+import { LEGACY_DRAWN, Screen } from "./view/Screen.tsx";
 import { type FormHooks, UI_SHOW, UiForm } from "./UiForm.tsx";
-import { Bubble, BubbleContent } from "./ui/bubble.tsx";
 import { Marker } from "./ui/marker.tsx";
-import { Message, MessageContent, MessageFooter } from "./ui/message.tsx";
 import { MessageScrollerItem } from "./ui/message-scroller.tsx";
-import { CodeBlock, CodeBlockContent } from "./ui/code-block.tsx";
-import {
-  Trace,
-  TraceCollapsible,
-  TraceCollapsibleContent,
-  TraceCollapsibleTrigger,
-  TraceDescription,
-  TraceIcon,
-  TraceLine,
-  TraceTitle,
-} from "./ui/trace.tsx";
-import {
-  Ban,
-  Check,
-  CircleMinus,
-  CircleQuestionMark,
-  CircleX,
-  type LucideIcon,
-  ShieldExclamationPoint,
-  SkipForward,
-  TimerOff,
-} from "lucide-react";
+import "./thread.css";
 
 const cut = (truncated: boolean) => (truncated ? "（已截斷）" : "");
 const n = (v: number) => v.toLocaleString("en-US");
@@ -45,7 +55,7 @@ const ASSISTANT_STATE: Record<string, string> = {
   incomplete: "（不完整）",
 };
 
-/** A started turn's phase as the prototype's status line (D1); an older local end sends none. */
+/** A started turn's phase, while it has no step to count yet; an older local end sends none. */
 const PHASE: Record<string, string> = {
   thinking: "思考中…",
   replying: "回覆中",
@@ -54,24 +64,20 @@ const PHASE: Record<string, string> = {
 };
 
 /**
- * ui_spec 5.3: a tool step's results, keyed by the local end's ToolCallEndState: the words, an
- * icon of their own, and a tone. Trace's `error` is for 失敗 alone: one denied, cancelled or
- * refused did not fail. The words always show; colour is never the only sign (Trace's
- * accessibility notes). A refused one says why when the local end does (REFUSAL); an older local
- * end says only that it did not run.
+ * ui_spec 5.3: a tool step's results, keyed by the local end's ToolCallEndState, in words and a
+ * tone; the words always show, colour is never the only sign. 結果不明 is a call the local end
+ * stopped in the middle of (C6): it may have run. A refused one says why when the local end does
+ * (REFUSAL).
  */
-const RESULT: Record<
-  string,
-  { text: string; icon: LucideIcon; tone: "ok" | "error" | "warn" | "" }
-> = {
-  done: { text: "完成", icon: Check, tone: "ok" },
-  failed: { text: "失敗", icon: CircleX, tone: "error" },
-  denied: { text: "已拒絕", icon: Ban, tone: "" },
-  expired: { text: "已過期", icon: TimerOff, tone: "" },
-  cancelled: { text: "已取消", icon: CircleMinus, tone: "" },
-  skipped: { text: "已略過", icon: SkipForward, tone: "" },
-  refused: { text: "沒有執行", icon: ShieldExclamationPoint, tone: "warn" },
-  interrupted: { text: "中斷（結果不明）", icon: CircleQuestionMark, tone: "warn" },
+const RESULT: Record<string, { text: string; tone: "ok" | "error" | "warn" | "" }> = {
+  done: { text: "完成", tone: "ok" },
+  failed: { text: "失敗", tone: "error" },
+  denied: { text: "已拒絕", tone: "" },
+  expired: { text: "已過期", tone: "" },
+  cancelled: { text: "已取消", tone: "" },
+  skipped: { text: "已略過", tone: "" },
+  refused: { text: "沒有執行", tone: "warn" },
+  interrupted: { text: "結果不明", tone: "warn" },
 };
 
 const REFUSAL: Record<string, string> = {
@@ -85,115 +91,17 @@ const seconds = (ms: number) => `${(ms / 1000).toFixed(2)} s`;
 
 const OUTPUT_LINES = 20;
 
-type ToolCall = Extract<WireItem, { kind: "tool_call" }>;
-type ToolResult = Extract<WireItem, { kind: "tool_result" }>;
-
-/**
- * One tool step as Trace: the line is what ran, on what, its time and its result; opened, the
- * argv and the output as plain text, never Markdown or HTML (T11). Running, TARS rolls.
- */
-function ToolStep({ call, result }: { call: ToolCall; result: ToolResult | undefined }) {
-  const [open, setOpen] = useState(false);
-  const [full, setFull] = useState(false);
-  const outcome = result === undefined ? undefined : RESULT[result.status];
-  const plain = result === undefined ? "執行中" : (outcome?.text ?? result.status);
-  const label =
-    result?.status === "refused" && result.refusal !== undefined
-      ? (REFUSAL[result.refusal] ?? plain)
-      : plain;
-  const Mark = outcome?.icon ?? CircleQuestionMark;
-  // With its time in the summary, the exit code moves into the output (A2); an older local end
-  // sends no time, and the code stays where it was.
-  const timed = result?.durationMs !== undefined;
-  const lines = result === undefined ? [] : result.text.split("\n");
-  const shown = full ? lines : lines.slice(0, OUTPUT_LINES);
-  return (
-    <Trace className="tool-step" data-result={result?.status ?? "running"}>
-      <TraceCollapsible open={open} onOpenChange={setOpen}>
-        <TraceCollapsibleTrigger className="tool-step-summary">
-          <TraceLine
-            status={
-              result === undefined ? "running" : result.status === "failed" ? "error" : undefined
-            }
-          >
-            <TraceIcon className={`tool-step-icon ${outcome?.tone ?? ""}`}>
-              {result === undefined ? (
-                <span className="tars-sprite wheel sm" aria-hidden="true" />
-              ) : (
-                <Mark strokeWidth={1.7} />
-              )}
-            </TraceIcon>
-            <TraceTitle>
-              <span className="tool-step-name">
-                {result?.status === "refused" ? "已擋下" : call.name}
-              </span>{" "}
-              <span className="tool-step-target">{call.input}</span>
-            </TraceTitle>
-            <TraceDescription className="tool-step-right">
-              {result?.durationMs !== undefined ? (
-                <span className="mono">{seconds(result.durationMs)} · </span>
-              ) : result?.exit === undefined ? null : (
-                <span className="mono">結束碼 {result.exit} · </span>
-              )}
-              <span className={`tool-step-result ${outcome?.tone ?? ""}`}>{label}</span>
-            </TraceDescription>
-          </TraceLine>
-        </TraceCollapsibleTrigger>
-        {/* M5 story 3: run on the page's Auto mode, with no card. Said in words, with the approval
-            it relied on as that card's foot names it (核准 #…), so the two can be matched; or, as
-            "allowlist:<script> <subcommand>", the owner's list in config.toml. */}
-        {result?.autoBasis === undefined ? null : (
-          <p className="tool-step-auto">
-            <Icon name="shield" size={13} />
-            {result.autoBasis.startsWith("allowlist:")
-              ? `自動核准（唯讀子指令 ${result.autoBasis.slice(10)}）`
-              : `自動核准（依 #${shortId(result.autoBasis)}）`}
-          </p>
-        )}
-        {/* The output wraps and never scrolls sideways: Code Block's own tab stop would add two
-            per open step that do nothing (impeccable audit). */}
-        <TraceCollapsibleContent className="tool-step-body">
-          <div>
-            <div className="tool-kv-label">指令參數{cut(call.truncated)}</div>
-            <CodeBlock size="sm">
-              <CodeBlockContent wrap tabIndex={-1}>
-                {call.input}
-              </CodeBlockContent>
-            </CodeBlock>
-          </div>
-          {result === undefined ? null : (
-            <div>
-              <div className="tool-kv-label">
-                執行輸出（純文字，共 {lines.length} 行）{cut(result.truncated)}
-                {timed && result.exit !== undefined ? ` · 結束碼 ${result.exit}` : ""}
-              </div>
-              <CodeBlock size="sm">
-                <CodeBlockContent wrap tabIndex={-1}>
-                  {shown.join("\n")}
-                </CodeBlockContent>
-              </CodeBlock>
-              {lines.length > OUTPUT_LINES ? (
-                <div className="btn-chip-row">
-                  <button className="sg-btn sg-btn-sm" type="button" onClick={() => setFull(!full)}>
-                    {full
-                      ? `收合至前 ${OUTPUT_LINES} 行`
-                      : `展開其餘 ${lines.length - OUTPUT_LINES} 行`}
-                  </button>
-                </div>
-              ) : null}
-            </div>
-          )}
-        </TraceCollapsibleContent>
-      </TraceCollapsible>
-    </Trace>
-  );
+/** The thread's view of the page: what each part below reads, passed down once. */
+interface Ctx {
+  readonly results: ReadonlyMap<string, ToolResult>;
+  readonly records: ReadonlyMap<number, readonly RecordLine[]>;
+  readonly state: State;
+  readonly timeZone: string | undefined;
+  readonly localNow: () => number;
+  readonly provider: string | undefined;
+  readonly forms: Forms;
+  readonly onFork: ((entry: number, anchor: HTMLElement) => void) | undefined;
 }
-
-/** What is drawn right after an item: the approval cards that belong to it. */
-export type After = (seq: number) => ReactNode;
-
-/** A conversation a new one continues: its title and its model's label, when it is listed. */
-export type Origin = (conv: string) => { title: string; model: string } | undefined;
 
 /** The forms in the thread: what the page can do with them, and those already sent. */
 interface Forms {
@@ -201,35 +109,306 @@ interface Forms {
   readonly sent: ReadonlySet<string>;
 }
 
-function Rest({
-  items,
-  after,
-  provider,
-  origin,
-  forms,
-}: {
-  items: readonly WireItem[];
-  after: After;
-  provider: string | undefined;
-  origin: Origin | undefined;
-  forms: Forms;
-}) {
-  const results = new Map(
-    items.filter((i): i is ToolResult => i.kind === "tool_result").map((i) => [i.callId, i]),
+/** What a call sent and what came back, as plain text: never Markdown or HTML (T11). */
+function StepBody({ call, result }: { call: ToolCall; result: ToolResult | undefined }) {
+  const [full, setFull] = useState(false);
+  const lines = result === undefined ? [] : result.text.split("\n");
+  const shown = full ? lines : lines.slice(0, OUTPUT_LINES);
+  const timed = result?.durationMs !== undefined;
+  return (
+    <div className="detail tool-step-body">
+      <div className="tool-kv-label">指令參數{cut(call.truncated)}</div>
+      <pre className="step-pre">{call.input}</pre>
+      {result === undefined ? null : (
+        <>
+          <div className="tool-kv-label">
+            執行輸出（純文字，共 {lines.length} 行）{cut(result.truncated)}
+            {timed && result.exit !== undefined ? ` · 結束碼 ${result.exit}` : ""}
+          </div>
+          <pre className="step-pre">{shown.join("\n")}</pre>
+          {lines.length > OUTPUT_LINES ? (
+            <button className="btn slim" type="button" onClick={() => setFull(!full)}>
+              {full ? `收合至前 ${OUTPUT_LINES} 行` : `展開其餘 ${lines.length - OUTPUT_LINES} 行`}
+            </button>
+          ) : null}
+        </>
+      )}
+    </div>
   );
-  return items.map((item) => (
-    <Fragment key={item.seq}>
-      <One
-        item={item}
-        reply={item.kind === "assistant" ? replyId(items, item.turn, item.seq) : undefined}
-        result={item.kind === "tool_call" ? results.get(item.callId) : undefined}
-        provider={provider}
-        origin={origin}
-        forms={forms}
-      />
-      {after(item.seq)}
-    </Fragment>
-  ));
+}
+
+/**
+ * One step of the timeline: what ran, on what, its time and its result; opened, what it sent and
+ * what came back. Running, its icon is the loader. A call Auto let run says the action and what
+ * allowed it (D9), outside the part that opens.
+ */
+function ToolStep({ call, result }: { call: ToolCall; result: ToolResult | undefined }) {
+  const [open, setOpen] = useState(false);
+  const body = useId();
+  const outcome = result === undefined ? undefined : RESULT[result.status];
+  const plain = result === undefined ? "執行中" : (outcome?.text ?? result.status);
+  const label =
+    result?.status === "refused" && result.refusal !== undefined
+      ? (REFUSAL[result.refusal] ?? plain)
+      : plain;
+  const verb = toolVerb(call.name);
+  const name =
+    result === undefined
+      ? `正在${verb}`
+      : result.status === "refused"
+        ? "已擋下"
+        : result.status === "done"
+          ? `已${verb}`
+          : verb;
+  return (
+    <div className="tool-step" data-result={result?.status ?? "running"}>
+      <button
+        type="button"
+        className="proc step tool-step-summary"
+        aria-expanded={open}
+        {...(open ? { "aria-controls": body } : {})}
+        onClick={() => setOpen(!open)}
+      >
+        {result === undefined ? <TarsMark pose="rolling" /> : <Icon name={toolIcon(call.name)} />}
+        <span className="what">
+          <span className="tool-step-name">{name}</span>{" "}
+          <span className="tool-step-target">{toolTarget(call)}</span>
+        </span>
+        {result?.durationMs !== undefined ? (
+          <span className="num tool-step-time">{seconds(result.durationMs)}</span>
+        ) : result?.exit === undefined ? null : (
+          <span className="num tool-step-time">結束碼 {result.exit}</span>
+        )}
+        {result?.status === "done" ? (
+          <span className="tool-step-result ok">
+            <Icon name="check" />
+            <span className="sr-only">{label}</span>
+          </span>
+        ) : result === undefined ? (
+          <span className="tool-step-result sr-only">{label}</span>
+        ) : (
+          <span className={`tool-step-result ${outcome?.tone ?? ""}`.trim()}>{label}</span>
+        )}
+        <Icon name={open ? "chevron" : "chevron-right"} />
+      </button>
+      {result?.autoBasis === undefined ? null : (
+        <p className="detail tool-step-auto">
+          <Icon name="shield" size={12} />
+          <span>
+            {result.autoAction === undefined ? "" : `本次動作：${result.autoAction} · `}
+            {basisText(result.autoBasis)}
+          </span>
+        </p>
+      )}
+      {open ? (
+        <div id={body}>
+          <StepBody call={call} result={result} />
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
+/** Where a running turn thought (M5-D7): a line of its own, nothing to open. */
+function ThoughtLine() {
+  return (
+    <div className="proc thought">
+      <Icon name="bulb" />
+      <span className="what">思考</span>
+    </div>
+  );
+}
+
+/** A decision's one line (mobile-05); opened, the call it was for. */
+function Record({ line, ctx }: { line: RecordLine; ctx: Ctx }) {
+  const [open, setOpen] = useState(false);
+  const body = useId();
+  const cls = line.off ? "record off" : "record";
+  const what = (
+    <>
+      <Icon name={line.icon} />
+      <span className="what">{line.text}</span>
+      {line.at === undefined ? null : <span className="num">{hhmm(line.at, ctx.timeZone)}</span>}
+    </>
+  );
+  if (line.call === undefined) return <div className={cls}>{what}</div>;
+  return (
+    <div className="record-wrap">
+      <button
+        type="button"
+        className={cls}
+        aria-expanded={open}
+        {...(open ? { "aria-controls": body } : {})}
+        onClick={() => setOpen(!open)}
+      >
+        {what}
+        <Icon name={open ? "chevron" : "chevron-right"} />
+      </button>
+      {open ? (
+        <div id={body}>
+          <StepBody call={line.call} result={ctx.results.get(line.call.callId)} />
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
+/** The owner's message, cut to three lines with 顯示更多 when it is longer. */
+function UserMessage({ item }: { item: Extract<WireItem, { kind: "user" }> }) {
+  const text = useRef<HTMLParagraphElement>(null);
+  const [long, setLong] = useState(false);
+  const [open, setOpen] = useState(false);
+  useLayoutEffect(() => {
+    const el = text.current;
+    if (el === null || open) return;
+    const measure = () => setLong(el.scrollHeight > el.clientHeight + 1);
+    measure();
+    // The width changes the line count: a turned phone, a wider window.
+    if (typeof ResizeObserver === "undefined") return;
+    const seen = new ResizeObserver(measure);
+    seen.observe(el);
+    return () => seen.disconnect();
+  }, [item.text, open]);
+  return (
+    <div className={open ? "me" : "me clamp"}>
+      <p ref={text} className="msg-user">
+        {shownUserText(item.text)}
+        {cut(item.truncated)}
+      </p>
+      {long && !open ? (
+        <button type="button" className="more" aria-expanded={false} onClick={() => setOpen(true)}>
+          顯示更多 <Icon name="chevron" />
+        </button>
+      ) : null}
+    </div>
+  );
+}
+
+/**
+ * A reply with something to read: a step that only called tools writes no text, and copy and
+ * fork under it would act on nothing the owner saw.
+ */
+const readable = (item: Extract<WireItem, { kind: "assistant" }>) =>
+  item.text.trim() !== "" || item.truncated || item.state in ASSISTANT_STATE;
+
+/** A reply, and under it its copy, its fork (D8) and its time (D7). */
+function Reply({
+  item,
+  reply,
+  usage,
+  ctx,
+}: {
+  item: Extract<WireItem, { kind: "assistant" }>;
+  reply: string;
+  /** Its step's usage lines, drawn above the buttons so the last one closes the reply. */
+  usage: readonly Extract<WireItem, { kind: "usage" }>[];
+  ctx: Ctx;
+}) {
+  const { copied, copy } = useCopy();
+  const fork = item.state === "complete" && item.entry !== undefined ? item.entry : undefined;
+  const onFork = ctx.onFork;
+  return (
+    <>
+      <div className="reply msg-assistant-text">
+        <Markdown text={item.text} id={reply} />
+        {item.truncated || item.state in ASSISTANT_STATE ? (
+          <p className="t-dim">{`${cut(item.truncated)}${ASSISTANT_STATE[item.state] ?? ""}`}</p>
+        ) : null}
+      </div>
+      {usage.map((u) => (
+        <Usage key={u.seq} item={u} />
+      ))}
+      <div className="acts">
+        <button
+          type="button"
+          className="icon-btn"
+          aria-label="複製回覆"
+          onClick={() => copy(item.text)}
+        >
+          <Icon name={copied ? "check" : "copy"} />
+        </button>
+        {fork === undefined || onFork === undefined ? null : (
+          <button
+            type="button"
+            className="icon-btn"
+            aria-label="從此處分叉"
+            data-fork-entry={fork}
+            onClick={(e) => onFork(fork, e.currentTarget)}
+          >
+            <Icon name="fork" />
+          </button>
+        )}
+        {item.at === undefined ? null : (
+          <span className="t num">{hhmm(item.at, ctx.timeZone)}</span>
+        )}
+      </div>
+    </>
+  );
+}
+
+/** The last reply that can be forked from: where ContinueHints' 從回覆分叉 leads (D8). */
+export function forkTarget(items: readonly WireItem[]): number | undefined {
+  for (let i = items.length - 1; i >= 0; i--) {
+    const item = items[i];
+    if (
+      item?.kind === "assistant" &&
+      item.state === "complete" &&
+      item.entry !== undefined &&
+      readable(item)
+    )
+      return item.entry;
+  }
+  return undefined;
+}
+
+/** 3.2k, 410: a token count as the usage line writes it. */
+function tokens(v: number): string {
+  if (v < 1000) return String(v);
+  const [d, unit] = v < 1_000_000 ? [1000, "k"] : [1_000_000, "M"];
+  return `${(v / d).toFixed(1).replace(/\.0$/, "")}${unit}`;
+}
+
+/**
+ * The usage line (mobile-01), opening to the figures as A1 wrote them: inputTokens counts cache
+ * reads too, so there they are taken out of 輸入 and said apart. Fields an older local end does
+ * not send are left out, never shown as 0. Only a cost the provider reported is exact.
+ */
+function Usage({ item }: { item: Extract<WireItem, { kind: "usage" }> }) {
+  const [open, setOpen] = useState(false);
+  const body = useId();
+  const read = item.cacheReadTokens;
+  const est = item.costSource === "provider" ? "" : " 估";
+  return (
+    <div className="usage-wrap">
+      <button
+        type="button"
+        className="usage"
+        aria-expanded={open}
+        {...(open ? { "aria-controls": body } : {})}
+        onClick={() => setOpen(!open)}
+      >
+        <Icon name="database" />
+        <span className="num">
+          {`in ${tokens(item.inputTokens)} · out ${tokens(item.outputTokens)} · $${item.costUsd.toFixed(3)}${est}`}
+        </span>
+        <Icon name={open ? "chevron" : "chevron-right"} />
+      </button>
+      {open ? (
+        <div id={body} className="usage-detail msg-usage-line num">
+          <span>輸入 {n(item.inputTokens - (read ?? 0))}</span>
+          {read === undefined ? null : <span>快取讀 {n(read)}</span>}
+          <span>
+            輸出 {n(item.outputTokens)}
+            {item.thinkingTokens === undefined ? "" : `（含思考 ${n(item.thinkingTokens)}）`}
+          </span>
+          {item.effort === undefined ? null : <span>推理：{effortName(item.effort)}</span>}
+          <span>
+            {item.costUsd.toFixed(3)} USD{est}
+          </span>
+        </div>
+      ) : null}
+    </div>
+  );
 }
 
 /**
@@ -240,80 +419,379 @@ function Rest({
 const replyId = (items: readonly WireItem[], turn: string, before = Infinity) =>
   `${turn}:${items.filter((x) => x.kind === "assistant" && x.turn === turn && x.seq < before).length}`;
 
+type Usages = ReadonlyMap<number, readonly Extract<WireItem, { kind: "usage" }>[]>;
+
+/**
+ * Each readable reply's usage lines, by the reply's seq. The local end writes a step's usage after
+ * its reply and tool calls and before the next step's reply; a tool-only step's stay where they came.
+ */
+function replyUsages(rest: readonly WireItem[]): Usages {
+  const out = new Map<number, Extract<WireItem, { kind: "usage" }>[]>();
+  let reply: Extract<WireItem, { kind: "assistant" }> | undefined;
+  for (const item of rest) {
+    if (item.kind === "assistant" || item.kind === "user")
+      reply = item.kind === "assistant" ? item : undefined;
+    else if (
+      item.kind === "usage" &&
+      reply !== undefined &&
+      reply.turn === item.turn &&
+      readable(reply)
+    )
+      out.set(reply.seq, [...(out.get(reply.seq) ?? []), item]);
+  }
+  return out;
+}
+
+/** A screen draws from tool.input once done; a form shows while its call runs too. */
+const drawn = (call: { name: string; truncated: boolean }) =>
+  LEGACY_DRAWN.includes(call.name) || (call.name === UI_SHOW && call.truncated);
+
+const drawNow = (call: { name: string; truncated: boolean }, result: ToolResult | undefined) =>
+  drawn(call) ? result?.status === "done" : result === undefined || result.status === "done";
+
+/** One item where it came in the turn; tool calls are drawn as the timeline's steps instead. */
 function One({
   item,
-  reply,
-  result,
-  provider,
-  origin,
-  forms,
+  rest,
+  usages,
+  ctx,
 }: {
   item: WireItem;
-  reply: string | undefined;
-  result: ToolResult | undefined;
-  provider: string | undefined;
-  origin: Origin | undefined;
-  forms: Forms;
+  rest: readonly WireItem[];
+  usages: Usages;
+  ctx: Ctx;
 }) {
   switch (item.kind) {
     case "user":
     case "tool_result":
       return null;
-    case "carried": {
-      // As the prototype (9-01); one past the list's 500 is named by its id.
-      const from = origin?.(item.from);
-      return (
-        <Marker key={item.seq} className="fork-banner">
-          <span>
-            接續自{from === undefined ? `對話 ${shortId(item.from)}` : `「${from.title}」`}
-            （只帶入渲染後文字，不含工具執行紀錄）
-          </span>
-          {from === undefined ? null : <span className="sg-tag">原模型 {from.model}</span>}
-        </Marker>
-      );
-    }
     case "assistant":
-      return (
-        <div key={item.seq} className="msg-assistant-text">
-          <Markdown text={item.text} {...(reply === undefined ? {} : { id: reply })} />
-          {item.truncated || item.state in ASSISTANT_STATE ? (
-            <p>{`${cut(item.truncated)}${ASSISTANT_STATE[item.state] ?? ""}`}</p>
-          ) : null}
-        </div>
-      );
-    case "tool_call": {
-      const step = <ToolStep key={item.seq} call={item} result={result} />;
-      // A form the local end refused to show stays a tool step (m4_design_a2ui.md 1.5).
-      return item.name === UI_SHOW && (result === undefined || result.status === "done") ? (
-        <UiForm
-          key={item.seq}
-          call={item}
-          sent={forms.sent.has(item.callId)}
-          hooks={forms.hooks}
-          step={step}
+      return readable(item) ? (
+        <Reply
+          item={item}
+          reply={replyId(rest, item.turn, item.seq)}
+          usage={usages.get(item.seq) ?? []}
+          ctx={ctx}
         />
-      ) : (
-        step
+      ) : null;
+    case "tool_call": {
+      const result = ctx.results.get(item.callId);
+      if (!drawNow(item, result)) return null;
+      const step = <ToolStep call={item} result={result} />;
+      if (drawn(item))
+        return <Screen call={item} input={drawnText(item, ctx.state.drawn)} step={step} />;
+      if (item.name !== UI_SHOW) return null;
+      return (
+        <UiForm
+          call={item}
+          sent={ctx.forms.sent.has(item.callId)}
+          hooks={ctx.forms.hooks}
+          step={<ToolStep call={item} result={result} />}
+        />
       );
     }
     case "usage":
-      return <UsageLine key={item.seq} item={item} />;
+      return [...usages.values()].some((us) => us.includes(item)) ? null : <Usage item={item} />;
     case "error":
       return (
         <ErrorCard
-          key={item.seq}
           code={item.code}
-          provider={provider}
+          provider={ctx.provider}
           {...(item.data === undefined ? {} : { data: item.data })}
         />
       );
     case "compaction":
       // One that says where its summary ends is drawn there, by Thread; an older local end's
       // where it came.
-      return item.firstKeptSeq === undefined ? (
-        <Compaction key={item.seq} item={item} merged={false} />
-      ) : null;
+      return item.firstKeptSeq === undefined ? <Compaction item={item} merged={false} /> : null;
   }
+}
+
+/** The local end's clock, read every second while `on` (a running turn's length). */
+function useTicking(on: boolean, localNow: () => number): number {
+  const read = useRef(localNow);
+  read.current = localNow;
+  const [now, setNow] = useState(localNow);
+  useEffect(() => {
+    if (!on) return;
+    setNow(read.current());
+    const timer = setInterval(() => setNow(read.current()), 1000);
+    return () => clearInterval(timer);
+  }, [on]);
+  return on ? now : localNow();
+}
+
+/** The turn row (D7): T, how the turn stands and how long it took; it opens the timeline. */
+function TurnRow({
+  status,
+  waiting,
+  time,
+  localNow,
+  open,
+  controls,
+  onToggle,
+}: {
+  status: TurnStatus;
+  waiting: boolean;
+  time: State["turnTimes"][string] | undefined;
+  localNow: () => number;
+  open: boolean;
+  controls: string | undefined;
+  onToggle: (() => void) | undefined;
+}) {
+  const now = useTicking(status === "started", localNow);
+  const took = turnElapsed(status, time, now);
+  const inner = (
+    <>
+      {/* TARS rolls while the turn runs, stands while it waits on an approval, is still once it ends. */}
+      <TarsMark pose={status !== "started" ? "still" : waiting ? "standing" : "rolling"} />
+      <span className="turn-text">
+        {TURN_TEXT[status]}
+        {took === undefined ? null : (
+          <>
+            {" · "}
+            <span className="num">{duration(took)}</span>
+          </>
+        )}
+      </span>
+    </>
+  );
+  if (onToggle === undefined) return <div className="turn">{inner}</div>;
+  return (
+    <button
+      type="button"
+      className="turn"
+      aria-expanded={open}
+      {...(open && controls !== undefined ? { "aria-controls": controls } : {})}
+      onClick={onToggle}
+    >
+      {inner}
+      <Icon name={open ? "chevron-up" : "chevron"} />
+    </button>
+  );
+}
+
+/** Each message the owner sent starts a group; what the turn wrote follows it. */
+function groups(items: readonly WireItem[]) {
+  const out: { user?: Extract<WireItem, { kind: "user" }>; rest: WireItem[] }[] = [];
+  for (const item of items) {
+    if (item.kind === "user") out.push({ user: item, rest: [] });
+    else if (out.length === 0) out.push({ rest: [item] });
+    else out[out.length - 1]?.rest.push(item);
+  }
+  return out;
+}
+
+type Group = ReturnType<typeof groups>[number];
+
+/** The turn a group is: its message's, or (a page cut before it) its first item's. */
+const groupTurn = (g: Group) => g.user?.turn ?? g.rest.find((i) => i.kind !== "compaction")?.turn;
+
+/**
+ * A turn under the owner's message: its row and process line (one open state between them), the
+ * timeline they open, then what it wrote, with a record where each decision was made.
+ */
+function TurnView({
+  id,
+  group,
+  streaming,
+  ctx,
+}: {
+  id: string | undefined;
+  group: Group;
+  streaming: ReactNode;
+  ctx: Ctx;
+}) {
+  const [open, setOpen] = useState(false);
+  const steps = useId();
+  const { state } = ctx;
+  const rest = group.rest;
+  const own = id === undefined ? [] : rest.filter((i) => i.turn === id);
+  const time = id === undefined ? undefined : state.turnTimes[id];
+  const status = id === undefined ? undefined : turnStatus(id, own, time, state.turn);
+  const live = status === "started";
+  const calls = rest.filter((i): i is ToolCall => i.kind === "tool_call");
+  // Not kept anywhere, and drawn only while the turn runs (M5-D7).
+  const thoughts: readonly Thought[] = live ? state.thoughts.filter((t) => t.turn === id) : [];
+  const wait = waitingText(calls, state.cards, state.questions, state.conv, live);
+  const counted = countText(calls);
+  const phase = state.turn?.turn === id ? state.turn?.phase : undefined;
+  const proc =
+    wait?.text ??
+    (live
+      ? `正在處理：${counted || (phase === undefined ? undefined : PHASE[phase]) || "回覆中…"}`
+      : counted);
+  const openable = calls.length > 0 || thoughts.length > 0;
+  const toggle = openable ? () => setOpen(!open) : undefined;
+  // Each thought sits after the step it followed (after: that item's seq, -1 before any).
+  const timeline = [
+    ...calls.map((c) => ({
+      at: c.seq,
+      node: <ToolStep key={c.seq} call={c} result={ctx.results.get(c.callId)} />,
+    })),
+    ...thoughts.map((t, k) => ({ at: t.after + 0.5, node: <ThoughtLine key={`t${k}`} /> })),
+  ].sort((a, b) => a.at - b.at);
+  const lines = (seq: number) =>
+    ctx.records.get(seq)?.map((line) => <Record key={line.key} line={line} ctx={ctx} />);
+  const unsure = status === "interrupted" ? uncertainCalls(rest) : [];
+  const usages = replyUsages(rest);
+  return (
+    <>
+      {status === undefined ? null : (
+        <TurnRow
+          status={status}
+          // The local end says waiting_approval for a question too; the owner asked TARS to stand
+          // for an approval only.
+          waiting={phase === "waiting_approval" && wait?.kind !== "question"}
+          time={time}
+          localNow={ctx.localNow}
+          open={open}
+          controls={steps}
+          onToggle={toggle}
+        />
+      )}
+      {proc === "" ? null : (
+        <ProcLine
+          text={proc}
+          icon={wait?.icon ?? "terminal"}
+          done={status === "completed" && wait === undefined}
+          live={live}
+          open={open}
+          controls={steps}
+          onToggle={toggle}
+        />
+      )}
+      {open && openable ? (
+        <div className="steps" id={steps}>
+          {timeline.map((e) => e.node)}
+        </div>
+      ) : null}
+      {group.user === undefined ? null : lines(group.user.seq)}
+      {rest.map((item) => (
+        <Fragment key={item.seq}>
+          <One item={item} rest={rest} usages={usages} ctx={ctx} />
+          {lines(item.seq)}
+        </Fragment>
+      ))}
+      {streaming}
+      {unsure.map((u) => (
+        <UncertainLine key={u.call.callId} u={u} timeZone={ctx.timeZone} />
+      ))}
+    </>
+  );
+}
+
+/** The process line: what the turn did, counted; what it is doing; what it waits for. */
+function ProcLine({
+  text,
+  icon,
+  done,
+  live,
+  open,
+  controls,
+  onToggle,
+}: {
+  text: string;
+  icon: Parameters<typeof Icon>[0]["name"];
+  done: boolean;
+  live: boolean;
+  open: boolean;
+  controls: string;
+  onToggle: (() => void) | undefined;
+}) {
+  // A running turn's line is spoken as it changes: a step, a card waiting. Its time is not.
+  const inner = (
+    <>
+      <Icon name={icon} />
+      <span className="what" {...(live ? { "aria-live": "polite" as const } : {})}>
+        {text}
+      </span>
+      {done ? <Icon name="check" className="t-ok" /> : null}
+    </>
+  );
+  if (onToggle === undefined) return <div className="proc summary">{inner}</div>;
+  return (
+    <button
+      type="button"
+      className="proc summary"
+      aria-expanded={open}
+      {...(open ? { "aria-controls": controls } : {})}
+      onClick={onToggle}
+    >
+      {inner}
+      <Icon name={open ? "chevron-up" : "chevron-right"} />
+    </button>
+  );
+}
+
+function UncertainLine({ u, timeZone }: { u: Uncertain; timeZone: string | undefined }) {
+  return (
+    <div className="record uncertain">
+      <Icon name="alert" />
+      <span className="what">{`結果不明 · ${callName(u.call)}`}</span>
+      {u.at === undefined ? null : <span className="num">{hhmm(u.at, timeZone)}</span>}
+    </div>
+  );
+}
+
+/**
+ * The end of an interrupted or aborted last turn (D7.5): a call that may have written gets the
+ * box for it, by its kind (any MCP call: no key to retry with); anything else gets Continue. Each
+ * button only sends a message, so the words promise only what tars itself keeps.
+ */
+function Ending({
+  unsure,
+  onSend,
+  blocked,
+}: {
+  unsure: readonly Uncertain[];
+  onSend: (text: string) => void;
+  blocked: string | undefined;
+}) {
+  if (unsure.length === 0)
+    return (
+      <div className="turn-continue">
+        <button
+          type="button"
+          className="btn slim"
+          onClick={() => onSend(CONTINUE_TEXT)}
+          disabled={blocked !== undefined}
+          title={blocked}
+        >
+          Continue
+        </button>
+      </div>
+    );
+  const kind = unsure.some((u) => u.mcp) ? UNCERTAIN.mcp : UNCERTAIN.script;
+  return (
+    <section className="uncertain-box" aria-label={kind.title}>
+      <div className="uhead">
+        <Icon name="alert" />
+        <span>{kind.title}</span>
+      </div>
+      <p>{kind.body}</p>
+      <div className="uacts">
+        <button
+          type="button"
+          className="btn slim"
+          onClick={() => onSend(kind.send)}
+          disabled={blocked !== undefined}
+          title={blocked}
+        >
+          {kind.action}
+        </button>
+        <button
+          type="button"
+          className="btn slim ghost"
+          onClick={() => onSend(UNCERTAIN.skip.send)}
+          disabled={blocked !== undefined}
+          title={blocked}
+        >
+          {UNCERTAIN.skip.action}
+        </button>
+      </div>
+    </section>
+  );
 }
 
 type CompactionItem = Extract<WireItem, { kind: "compaction" }>;
@@ -382,7 +860,7 @@ function Compaction({ item, merged }: { item: CompactionItem; merged: boolean })
               {by(item)}壓縮{item.count === undefined ? "" : `（早期 ${n(item.count)} 則）`}
             </span>
           </span>
-          <span className="sg-tag">已併入後面的摘要</span>
+          <span className="tag">已併入後面的摘要</span>
         </div>
       </Marker>
     );
@@ -402,9 +880,9 @@ function Compaction({ item, merged }: { item: CompactionItem; merged: boolean })
         <span className="compaction-trigger-left">
           <Icon name="layers" />
           <span>{figures}</span>
-          {tag === "" ? null : <span className="sg-tag">{tag}</span>}
+          {tag === "" ? null : <span className="tag">{tag}</span>}
         </span>
-        <span className="sg-tag">{open ? "收合摘要" : "展開摘要"}</span>
+        <span className="tag">{open ? "收合摘要" : "展開摘要"}</span>
       </button>
       {open ? (
         <div className="compaction-body">
@@ -425,90 +903,28 @@ function Compaction({ item, merged }: { item: CompactionItem; merged: boolean })
 }
 
 /**
- * The prototype's usage line (A1). inputTokens counts cache reads too: they are taken out of
- * 輸入 and said apart, so the two add up to what was sent. Cache writes stay in 輸入. Fields an
- * older local end does not send are left out, never shown as 0.
+ * The card a turn that ended badly gets under the thread when no error item of its own carries
+ * one: one that did not start, or ended without the item the local end writes for a failure.
  */
-function UsageLine({ item }: { item: Extract<WireItem, { kind: "usage" }> }) {
-  const read = item.cacheReadTokens;
+function endCard(turn: State["turn"], items: readonly WireItem[]): string | undefined {
+  if (turn === undefined) return undefined;
+  const failed = turn.state === "failed" || turn.state === "interrupted";
+  if (turn.state !== "rejected" && !failed) return undefined;
+  if (failed && items.some((i) => i.kind === "error" && i.turn === turn.turn)) return undefined;
   return (
-    <MessageFooter className="msg-usage-line mono">
-      <span>輸入 {n(item.inputTokens - (read ?? 0))}</span>
-      {read === undefined ? null : <span>快取讀 {n(read)}</span>}
-      <span>
-        輸出 {n(item.outputTokens)}
-        {item.thinkingTokens === undefined ? "" : `（含思考 ${n(item.thinkingTokens)}）`}
-      </span>
-      {item.effort === undefined ? null : <span>推理：{effortName(item.effort)}</span>}
-      <span>
-        {/* Only a cost the provider reported is exact; table and estimate are tars's own. */}
-        {item.costUsd.toFixed(3)} USD{item.costSource === "provider" ? "" : " 估"}
-      </span>
-    </MessageFooter>
+    turn.reason ??
+    (turn.state === "interrupted" ? "interrupted" : turn.state === "failed" ? "turn_failed" : "")
   );
 }
 
-/**
- * Under the thread: a running turn's status line, gone once the turn ends (D1). A turn that did
- * not start, or ended without the error item the local end writes for a failure, gets the card
- * here; one with its item has the card in the thread already.
- */
-/**
- * The turn's status line as a Trace line. Trace adds no role: this one is the status, spoken as it
- * changes. Working, TARS rolls and the words shimmer (not with reduced motion); waiting for the
- * owner, TARS stands, still.
- */
-function TurnLine({ working, text }: { working: boolean; text: string }) {
+/** A compaction running: its line, spoken as it starts (the turn row says a turn's). */
+function CompactingLine() {
   return (
     <MessageScrollerItem className="turn-status" role="status">
-      <Trace>
-        <TraceLine {...(working ? { status: "running" as const } : {})}>
-          <TraceIcon className="turn-status-icon">
-            <span
-              className={working ? "tars-sprite wheel" : "tars-sprite idle"}
-              aria-hidden="true"
-            />
-          </TraceIcon>
-          <TraceTitle>{text}</TraceTitle>
-        </TraceLine>
-      </Trace>
-    </MessageScrollerItem>
-  );
-}
-
-function TurnEnd({
-  turn,
-  items,
-  provider,
-  compacting,
-}: {
-  turn: State["turn"];
-  items: readonly WireItem[];
-  provider: string | undefined;
-  compacting: boolean;
-}) {
-  if (compacting) return <TurnLine working text="壓縮中…" />;
-  if (turn === undefined) return null;
-  if (turn.state === "started")
-    return (
-      <TurnLine
-        working={turn.phase !== "waiting_approval"}
-        text={(turn.phase === undefined ? undefined : PHASE[turn.phase]) ?? "回覆中…"}
-      />
-    );
-  const failed = turn.state === "failed" || turn.state === "interrupted";
-  if (turn.state !== "rejected" && !failed) return null;
-  if (failed && items.some((i) => i.kind === "error" && i.turn === turn.turn)) return null;
-  const code =
-    turn.reason ??
-    (turn.state === "interrupted" ? "interrupted" : turn.state === "failed" ? "turn_failed" : "");
-  return (
-    <MessageScrollerItem>
-      <ErrorCard
-        code={code}
-        provider={provider}
-        {...(turn.data === undefined ? {} : { data: turn.data })}
-      />
+      <div className="proc">
+        <TarsMark pose="rolling" />
+        <span className="what">壓縮中…</span>
+      </div>
     </MessageScrollerItem>
   );
 }
@@ -519,13 +935,13 @@ function TurnEnd({
  * its summary and are drawn with it, as the prototype (13-09). The groups above are what the
  * model no longer sees, drawn faded (13-10).
  */
-function placed(all: ReturnType<typeof groups>, items: readonly WireItem[]) {
+function placed(all: readonly Group[], items: readonly WireItem[]) {
   const compactions = items.filter(
     (i): i is CompactionItem => i.kind === "compaction" && i.firstKeptSeq !== undefined,
   );
   const latest = compactions.at(-1);
   if (latest === undefined) return { compactions, latest, faded: 0 };
-  const last = (g: (typeof all)[number]) =>
+  const last = (g: Group) =>
     Math.max(
       g.user?.seq ?? -Infinity,
       ...g.rest.filter((i) => i.kind !== "compaction").map((i) => i.seq),
@@ -533,8 +949,6 @@ function placed(all: ReturnType<typeof groups>, items: readonly WireItem[]) {
   const found = all.findIndex((g) => last(g) >= (latest.firstKeptSeq as number));
   return { compactions, latest, faded: found === -1 ? all.length : found };
 }
-
-type Group = ReturnType<typeof groups>[number];
 
 /**
  * Each group's row id, for its key and the scroller's. A page of older items is cut by count, not
@@ -571,28 +985,16 @@ export function HiddenLine({ items }: { items: readonly WireItem[] }) {
 /** Above the rows, so older ones come in before the first row (the scroller keeps its place). */
 export function Older({ onOlder }: { onOlder: () => void }) {
   return (
-    <div className="btn-chip-row">
-      <button className="sg-btn sg-btn-sm" type="button" onClick={onOlder}>
+    <div className="older-row">
+      <button className="older" type="button" onClick={onOlder}>
         載入更早的訊息
       </button>
     </div>
   );
 }
 
-/** Each message the owner sent starts a group; what the turn wrote follows it. */
-function groups(items: readonly WireItem[]) {
-  const out: { user?: Extract<WireItem, { kind: "user" }>; rest: WireItem[] }[] = [];
-  for (const item of items) {
-    if (item.kind === "user") out.push({ user: item, rest: [] });
-    else if (out.length === 0) out.push({ rest: [item] });
-    else out[out.length - 1]?.rest.push(item);
-  }
-  return out;
-}
-
-export function Thread(props: {
+export interface ThreadProps {
   state: State;
-  after: After;
   /**
    * The new conversation's model label; "" when the local end lists none; absent from a local
    * end older than models.list.
@@ -602,10 +1004,22 @@ export function Thread(props: {
   welcome?: boolean;
   /** Opens the effort control; absent when the page offers none. */
   onEffort?: () => void;
-  origin?: Origin;
   /** What a form in the thread can do; absent where forms cannot be sent. */
   forms?: FormHooks;
-}) {
+  /**
+   * The local end's clock now (status.now counted on, M5-D7), for a running turn's length; the
+   * browser's when absent.
+   */
+  localNow?: () => number;
+  /** Opens the fork menu (D8) for the reply at this Pi entry, by its button; absent: no fork. */
+  onFork?: (entry: number, anchor: HTMLElement) => void;
+  /** Sends a message as typed (turn.submit): Continue and the uncertain box's buttons. */
+  onSend?: (text: string) => void;
+  /** Why a message cannot go now: those buttons are off and say why. */
+  sendBlocked?: string;
+}
+
+export function Thread(props: ThreadProps) {
   const { items, running, turn, notices, conv } = props.state;
   const sorts = useRef(new Map<string, Sort>()).current;
   const known = useRef<{ conv: string | undefined; ids: Map<number, string> }>({
@@ -616,7 +1030,7 @@ export function Thread(props: {
   if (conv === undefined && items.length === 0)
     return (
       <MessageScrollerItem className="empty-state">
-        <span className="tars-sprite idle" aria-hidden="true" />
+        <TarsMark pose="standing" />
         {props.welcome === true ? (
           <>
             <h2>已連線至本機 TARS</h2>
@@ -639,12 +1053,24 @@ export function Thread(props: {
     );
   const all = groups(items);
   const ids = rowIds(all, known.current.ids);
-  // A message a form sent names it: that form is drawn as sent, after a reload too.
-  const forms: Forms = {
-    hooks: props.forms,
-    sent: new Set(
-      items.flatMap((i) => (i.kind === "user" && i.uiCall !== undefined ? [i.uiCall] : [])),
+  const here = props.state.convs.find((c) => c.id === conv);
+  const ctx: Ctx = {
+    results: new Map(
+      items.filter((i): i is ToolResult => i.kind === "tool_result").map((i) => [i.callId, i]),
     ),
+    records: recordsBySeq(items, props.state.cards, props.state.questions, conv),
+    state: props.state,
+    timeZone: props.state.status?.timeZone,
+    localNow: props.localNow ?? Date.now,
+    provider: here?.provider,
+    // A message a form sent names it: that form is drawn as sent, after a reload too.
+    forms: {
+      hooks: props.forms,
+      sent: new Set(
+        items.flatMap((i) => (i.kind === "user" && i.uiCall !== undefined ? [i.uiCall] : [])),
+      ),
+    },
+    onFork: props.onFork,
   };
   const { compactions, latest, faded } = placed(all, items);
   const dividers = compactions.map((c) => (
@@ -652,18 +1078,45 @@ export function Thread(props: {
       <Compaction item={c} merged={c !== latest} />
     </MessageScrollerItem>
   ));
-  const here = props.state.convs.find((c) => c.id === conv);
-  const provider = here?.provider;
   const streaming =
     running === undefined ? undefined : (
-      <div className="msg-assistant-text streaming">
+      <div className="reply msg-assistant-text streaming">
         <Markdown text={running.text} id={replyId(items, running.turn)} />
       </div>
     );
+  // The last turn, ended interrupted or aborted with nothing running since: its ending.
+  const lastGroup = all.at(-1);
+  const lastId = lastGroup === undefined ? undefined : groupTurn(lastGroup);
+  const lastStatus =
+    lastId === undefined
+      ? turn?.turn === undefined
+        ? turn?.state
+        : undefined
+      : turnStatus(
+          lastId,
+          (lastGroup?.rest ?? []).filter((i) => i.turn === lastId),
+          props.state.turnTimes[lastId],
+          turn,
+        );
+  const idle =
+    turn?.state !== "started" && props.state.submitting === undefined && running === undefined;
+  const ending =
+    props.onSend !== undefined &&
+    idle &&
+    (lastStatus === "interrupted" || lastStatus === "aborted") ? (
+      <Ending
+        unsure={lastStatus === "interrupted" ? uncertainCalls(lastGroup?.rest ?? []) : []}
+        onSend={props.onSend}
+        blocked={props.sendBlocked}
+      />
+    ) : null;
+  // While a compaction runs its line stands for the turn's end, as before the redesign.
+  const card = props.state.compacting === true ? undefined : endCard(turn, items);
   return (
     <TableSorts.Provider value={sorts}>
       {all.map((g, i) => {
         const id = ids[i] as string;
+        const last = i === all.length - 1;
         return (
           <Fragment key={id}>
             {latest !== undefined && i === faded ? dividers : null}
@@ -671,31 +1124,9 @@ export function Thread(props: {
               messageId={id}
               className={i < faded ? "msg-group compacted-old" : "msg-group"}
             >
-              {g.user === undefined ? null : (
-                <Message align="end">
-                  <MessageContent>
-                    <Bubble align="end" variant="muted" className="msg-user-bubble">
-                      <BubbleContent className="msg-user">
-                        {shownUserText(g.user.text)}
-                        {cut(g.user.truncated)}
-                      </BubbleContent>
-                    </Bubble>
-                  </MessageContent>
-                </Message>
-              )}
-              <Message>
-                <MessageContent className="msg-assistant">
-                  {g.user === undefined ? null : props.after(g.user.seq)}
-                  <Rest
-                    items={g.rest}
-                    after={props.after}
-                    provider={provider}
-                    origin={props.origin}
-                    forms={forms}
-                  />
-                  {i === all.length - 1 ? streaming : null}
-                </MessageContent>
-              </Message>
+              {g.user === undefined ? null : <UserMessage item={g.user} />}
+              <TurnView id={groupTurn(g)} group={g} streaming={last ? streaming : null} ctx={ctx} />
+              {last && card === undefined ? ending : null}
             </MessageScrollerItem>
           </Fragment>
         );
@@ -704,22 +1135,27 @@ export function Thread(props: {
       {all.length === 0 && streaming !== undefined ? (
         <MessageScrollerItem messageId="streaming">{streaming}</MessageScrollerItem>
       ) : null}
-      <TurnEnd
-        turn={turn}
-        items={items}
-        provider={provider}
-        compacting={props.state.compacting === true}
-      />
+      {props.state.compacting === true ? <CompactingLine /> : null}
+      {card === undefined ? null : (
+        <MessageScrollerItem className="turn-end">
+          <ErrorCard
+            code={card}
+            provider={ctx.provider}
+            {...(turn?.data === undefined ? {} : { data: turn.data })}
+          />
+          {ending}
+        </MessageScrollerItem>
+      )}
       {props.state.compactEnd === undefined ? null : (
         <MessageScrollerItem>
-          <CompactEndCard end={props.state.compactEnd} provider={provider} />
+          <CompactEndCard end={props.state.compactEnd} provider={ctx.provider} />
         </MessageScrollerItem>
       )}
       {notices.map((n, i) => (
         <MessageScrollerItem key={i}>
           <NoticeCard
             notice={n}
-            context={{ provider, effort: here?.effort }}
+            context={{ provider: ctx.provider, effort: here?.effort }}
             {...(props.onEffort === undefined ? {} : { onEffort: props.onEffort })}
           />
         </MessageScrollerItem>

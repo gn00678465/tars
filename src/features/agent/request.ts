@@ -1,3 +1,5 @@
+import type { AssistantMessage } from "@earendil-works/pi-ai";
+import { isContextOverflow } from "@earendil-works/pi-ai/utils/overflow";
 import type { Hosts } from "../script/hosts.ts";
 import type { Database } from "bun:sqlite";
 import type { Env, TarsPaths } from "../../core/paths.ts";
@@ -30,10 +32,11 @@ export const REASON_TEXT: Readonly<Record<ReasonCode, string>> = {
   unknown_model: "模型不在清單上，或沒有啟用",
   price_incomplete: "模型的上限或單價不完整",
   prices_stale: "模型的價目太久沒有確認",
-  conv_too_long: "對話太長，超過硬停線。用 /compact 壓縮，或開新對話",
   budget_stopped: "本期花費已到停用門檻",
   daily_cap: "今日花費已到上限",
   turn_cap: "這個回合的花費已到上限",
+  busy: "這個對話還有進行中的工作，等它結束再送",
+  fork_point_invalid: "這裡不能分叉：只能從對話目前上下文中一則完整的回覆接下去",
   budget_unreadable: "讀不到 wiki.db 的用量帳（它可能由較新的 tars 建立），請更新 tars",
   request_limit: "這個回合的模型請求次數已到上限",
   provider_spend_limit: "provider 端的花費上限已到",
@@ -42,6 +45,7 @@ export const REASON_TEXT: Readonly<Record<ReasonCode, string>> = {
   rate_limited: "provider 的流量限制（HTTP 429），重試用完了",
   provider_error: "provider 暫時無法回應，重試用完了",
   stream_interrupted: "回應中途斷線",
+  context_overflow: "對話內容超過模型能讀的長度，壓縮後仍放不進。請開新對話",
   compact_too_large: "要壓縮的內容太大",
   compact_truncated: "摘要超過輸出上限",
   compact_bad_summary: "摘要的格式不對",
@@ -65,15 +69,10 @@ export interface Setup {
   readonly hosts: Hosts;
 }
 
-/** Why a continuation's text could not be carried; reason is conv_too_long with each. */
-export type CarryFailure = "summary_too_long" | "turn_too_long" | "over_stop";
-
 export interface Rejected {
   readonly kind: "rejected";
   readonly reason: RejectReason;
   readonly message: string;
-  /** conv_too_long from carrying: which next step helps, for a page that gets only codes. */
-  readonly carry?: CarryFailure;
   /** The figures behind reason: a provider, amounts, limits. */
   readonly data?: ReasonData;
 }
@@ -86,6 +85,15 @@ export const rejected = (reason: RejectReason, message = REASON_TEXT[reason]): R
 
 export const errorText = (err: unknown) => (err instanceof Error ? err.message : String(err));
 
+/** The provider's words say the input overflowed the model's window: pi-ai's table, the one Pi compacts by. */
+export const contextOverflowed = (words: string | undefined): boolean =>
+  words !== undefined &&
+  isContextOverflow({
+    role: "assistant",
+    stopReason: "error",
+    errorMessage: words,
+  } as AssistantMessage);
+
 export interface PrepareDeps {
   readonly paths: TarsPaths;
   readonly env: Env;
@@ -95,12 +103,41 @@ export interface PrepareDeps {
   warn(message: string): void;
 }
 
+/** A Setup without the old adapter: Pi's models make the requests. */
+export type ModelSetup = Omit<Setup, "adapter">;
+
 /** Config, catalog and key read fresh, the model resolved, and its adapter built. */
 export async function prepareModel(
   deps: PrepareDeps,
   provider: Provider,
   modelId: string,
 ): Promise<Setup | Rejected> {
+  const r = await prepare(deps, provider, modelId);
+  if ("kind" in r) return r;
+  const { key, ...setup } = r;
+  return {
+    ...setup,
+    adapter: await deps.adapterFor(provider, key, deps.env, (w) => deps.warn(w)),
+  };
+}
+
+/** prepareModel's checks, with the key left in deps.secrets for Pi's models to read. */
+export async function prepareSetup(
+  deps: Omit<PrepareDeps, "adapterFor">,
+  provider: Provider,
+  modelId: string,
+): Promise<ModelSetup | Rejected> {
+  const r = await prepare(deps, provider, modelId);
+  if ("kind" in r) return r;
+  const { key: _key, ...setup } = r;
+  return setup;
+}
+
+async function prepare(
+  deps: Omit<PrepareDeps, "adapterFor">,
+  provider: Provider,
+  modelId: string,
+): Promise<(ModelSetup & { key: string }) | Rejected> {
   let config;
   try {
     const loaded = await loadConfig(deps.paths);
@@ -136,7 +173,7 @@ export async function prepareModel(
     cfg,
     limits: config.limits,
     model: r.model,
-    adapter: await deps.adapterFor(provider, key, deps.env, (w) => deps.warn(w)),
+    key,
     priceAgeDays: r.priceAgeDays,
     pricesWarn: r.warn === "prices_warn",
     autoSubcommands: config.chat.auto_subcommands,
@@ -267,7 +304,7 @@ export function settleEnd(
   db: Database,
   usageId: number,
   got: Consumed,
-  opts: { readonly turnKind: TurnKind | "sync"; readonly prefixKey: string },
+  opts: { readonly turnKind: TurnKind | "sync" },
 ): { readonly usage?: Usage } {
   const end = got.end as NonNullable<Consumed["end"]>;
   if (end.usage === undefined) {
@@ -281,7 +318,6 @@ export function settleEnd(
     usage: end.usage,
     ...(end.costUsd === undefined ? {} : { costUsd: end.costUsd }),
     turnKind: opts.turnKind,
-    prefixKey: opts.prefixKey,
   });
   return { usage: end.usage };
 }
