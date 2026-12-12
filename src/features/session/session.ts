@@ -1,6 +1,7 @@
 import type { Command } from "commander";
 import type { Io } from "../../core/io.ts";
 import {
+  CONFIG_DIR_VAR,
   DATA_DIR_VAR,
   IN_SESSION_VAR,
   LAUNCH_DIR_VAR,
@@ -59,6 +60,7 @@ async function startSession(
     Object.entries(deps.env).filter((entry): entry is [string, string] => entry[1] !== undefined),
   );
   env[DATA_DIR_VAR] = paths.data;
+  env[CONFIG_DIR_VAR] = paths.config;
   env[LAUNCH_DIR_VAR] = deps.cwd;
   env[IN_SESSION_VAR] = "1";
   return deps.launch(adapter.plan({ paths, env, launchDir: deps.cwd, userArgs, boot }));

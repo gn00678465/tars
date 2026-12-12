@@ -60,7 +60,8 @@ export function scriptRuntime(env: Env, cwd: string) {
         data,
         config: resolvePaths(env).config,
         bins: bins(),
-        seccomp: await seccompHelper(data, Bun.embeddedFiles),
+        seccomp:
+          process.platform === "linux" ? await seccompHelper(data, Bun.embeddedFiles) : undefined,
       };
     },
     outDirRules: (): OutDirRules => {

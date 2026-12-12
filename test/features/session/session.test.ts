@@ -101,6 +101,8 @@ test("tars run inside either harness resolves the same MEMORY.md as the launchin
   expect(await run(["claude"], deps)).toBe(7);
   expect(await run(["agy"], deps)).toBe(7);
   for (const plan of plans) expect(resolvePaths(plan.env).memory).toBe(paths.memory);
+  // agy's XDG_CONFIG_HOME is its own; tars inside it must still read the owner's config.toml.
+  for (const plan of plans) expect(resolvePaths(plan.env).configFile).toBe(paths.configFile);
 });
 
 test("both harnesses start with TARS_IN_SESSION set, so approve refuses inside them", async () => {

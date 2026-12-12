@@ -43,6 +43,9 @@ export interface TarsPaths {
 /** Set by tars for every harness it starts, so `tars` run inside a session finds the same data dir. */
 export const DATA_DIR_VAR = "TARS_DATA_DIR";
 
+/** Set with DATA_DIR_VAR: inside agy, XDG_CONFIG_HOME points at agy's own HOME. */
+export const CONFIG_DIR_VAR = "TARS_CONFIG_DIR";
+
 export const LAUNCH_DIR_VAR = "TARS_LAUNCH_DIR";
 
 /** Set for every harness tars starts; `tars script approve` refuses to run where it is set. */
@@ -60,13 +63,17 @@ export const IDEMPOTENCY_KEY = /^[0-9a-f]{32}$/;
 export function resolvePaths(env: Env): TarsPaths {
   const home = env.HOME;
   if (!home || !isAbsolute(home)) throw new TarsError("HOME must be set to an absolute path");
-  // agy runs with a HOME and XDG dirs of its own, so inside it only DATA_DIR_VAR points back here.
+  // agy runs with a HOME and XDG dirs of its own, so inside it only the pinned dirs point back here.
   const pinned = env[DATA_DIR_VAR];
   const data =
     pinned && isAbsolute(pinned)
       ? pinned
       : join(xdgDir(env.XDG_DATA_HOME, home, ".local", "share"), "tars");
-  const config = join(xdgDir(env.XDG_CONFIG_HOME, home, ".config"), "tars");
+  const pinnedConfig = env[CONFIG_DIR_VAR];
+  const config =
+    pinnedConfig && isAbsolute(pinnedConfig)
+      ? pinnedConfig
+      : join(xdgDir(env.XDG_CONFIG_HOME, home, ".config"), "tars");
   const agent = join(data, "agent");
   return {
     home,
