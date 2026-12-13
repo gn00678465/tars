@@ -146,6 +146,20 @@ describe("T95 guardedFetch", () => {
     expect(calls).toBe(1);
   });
 
+  test("an address that cannot be reached falls back to the next one checked", async () => {
+    // A Mac without an IPv6 route: DNS gives the IPv6 address first, as browser.mcp.cloudflare.com's does.
+    const c = await counter();
+    const f = createGuardedFetch({
+      allowOrigins: [],
+      isAllowedAddress: (a) => a === "::1" || a === "127.0.0.1",
+      request: http.request,
+      lookup: lookupTo("::1", "127.0.0.1"),
+    });
+    const res = await f(`https://fallback.test:${c.port}/`);
+    expect(await res.text()).toBe("ok");
+    expect(c.requests()).toBe(1);
+  });
+
   test("T95(e) the global fetch is never used", async () => {
     const w = await world();
     const original = globalThis.fetch;
