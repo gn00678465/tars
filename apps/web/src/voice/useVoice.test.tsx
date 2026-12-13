@@ -357,6 +357,23 @@ test("the microphone refused: voice.stop so the local end closes Gemini, and whe
   expect(v.of("voice.stop").map((s) => s.p)).toEqual([{ session: v.startId() }]);
 });
 
+test("leaving with no session: a failure said for the conversation left goes, a note stays", async () => {
+  audio.hold();
+  const v = await setup();
+  await press();
+  await act(async () => audio.answer("NotAllowedError"));
+  await flush();
+  expect(kind()).toBe("failed");
+  await v.leave();
+  expect(kind()).toBe("idle");
+  expect(v.of("voice.stop")).toHaveLength(1);
+  await listening(v);
+  await v.hear({ kind: "voice.end", re: v.startId(), p: { state: "done", text: "", costUsd: 0 } });
+  expect(kind()).toBe("note");
+  await v.leave();
+  expect(kind()).toBe("note");
+});
+
 test("stopped while connecting: voice.stop, a grant after it is let go at once", async () => {
   audio.hold();
   const v = await setup();
