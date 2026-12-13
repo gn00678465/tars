@@ -98,16 +98,23 @@ test.each(["late", "back", "only"] as const)(
   },
 );
 
+const effectsPage = (p: Page) => () =>
+  [...p.root.querySelectorAll<HTMLButtonElement>("button")]
+    .find((b) => b.textContent.trim() === "設定")
+    ?.click();
+
 test.each([
-  ["offline, then the scripts page", 0],
-  ["the scripts page, then offline", 1],
+  ["offline, then the scripts page", 0, scriptsPage],
+  ["the scripts page, then offline", 1, scriptsPage],
+  ["offline, then the settings page", 0, effectsPage],
+  ["the settings page, then offline", 1, effectsPage],
 ] as const)(
   "%s in one update: voice.stop goes only if the page left first",
-  async (order, stops) => {
+  async (order, stops, away) => {
     const audio = installFakeAudio();
     const p = await drafted();
     await listening(p);
-    const both = [offline(p), scriptsPage(p)];
+    const both = [offline(p), away(p)];
     await together(p, ...(stops === 0 ? both : both.reverse()));
     expect([p.stops(), audio.live(), audio.contexts[0]?.state], order).toEqual([
       stops,

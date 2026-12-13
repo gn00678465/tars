@@ -26,6 +26,8 @@ const ours = [
   "Thread.tsx",
   "Composer.tsx",
   "RunSetupMenus.tsx",
+  "settings/EffectsPage.tsx",
+  "../halo/Halo.tsx",
 ].map((f) => join(dir, "..", f));
 
 /**
@@ -78,6 +80,43 @@ test("usePullToRefresh.ts writes --pull-y by setProperty, once, and no other sty
     expect(writes(`page.style.setProperty("--pull-y", "1px");\n${other}`, true), other).not.toEqual(
       [],
     );
+});
+
+/**
+ * The second exception (the shockwave halo): each bordered element's glint follows the ring
+ * frame by frame, through the CSSOM, one custom property, set and then cleared. Only these two
+ * calls, with this property, in this file.
+ */
+const HALO_FILE = join(dir, "..", "..", "halo", "engine.ts");
+const HALO_GLINT = /\.style\.(?:setProperty\("--halo-glint", |removeProperty\("--halo-glint"\))/g;
+
+test("halo/engine.ts sets and clears --halo-glint, once each, and writes no other style", () => {
+  const code = readFileSync(HALO_FILE, "utf8");
+  expect(code.match(HALO_GLINT)).toEqual([
+    '.style.removeProperty("--halo-glint")',
+    '.style.setProperty("--halo-glint", ',
+  ]);
+  expect(writes(code.replace(HALO_GLINT, ""))).toEqual([]);
+  expect(writes(code)).not.toEqual([]);
+  for (const other of [
+    'el.style.setProperty("--halo-ring-rgb", "1 2 3")',
+    'el.style.setProperty("--pull-y", "1px")',
+    'el.style.removeProperty("border-color")',
+    'canvas.style.display = "none"',
+    'el.setAttribute("style", "")',
+  ])
+    expect(writes(`${code}\n${other}`.replace(HALO_GLINT, "")), other).not.toEqual([]);
+});
+
+test("no other source file writes --halo-glint", () => {
+  const src = join(dir, "..", "..");
+  const files = readdirSync(src, { recursive: true, encoding: "utf8" }).filter(
+    (f) => /\.tsx?$/.test(f) && !/\.test\.tsx?$/.test(f) && !f.startsWith("vendor"),
+  );
+  expect(files.length).toBeGreaterThan(50);
+  const glintWrite = /(?:setProperty|removeProperty)\(\s*["'`]--halo-glint/;
+  const writers = files.filter((f) => glintWrite.test(readFileSync(join(src, f), "utf8")));
+  expect(writers).toEqual([join("halo", "engine.ts")]);
 });
 
 /**

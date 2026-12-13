@@ -1,0 +1,20 @@
+diff --git a/dist/sandbox/http-proxy.js b/dist/sandbox/http-proxy.js
+index e2501e4c93f9ec035917d9450a85268b306c5115..7cd53362bc663aef97f06d64769fc8ad09f5ed76 100644
+--- a/dist/sandbox/http-proxy.js
++++ b/dist/sandbox/http-proxy.js
+@@ -529,7 +529,14 @@ export function createHttpProxyServer(options) {
+                 socket.destroy();
+             });
+             socket.on('close', () => upstream.destroy());
+-            upstream.on('close', () => socket.destroy());
++            // Patched in tars until anthropics/sandbox-runtime#882 is released (issue #877):
++            // when the upstream ends the response, pipe() has already called socket.end()
++            // and its buffered bytes are still draining to the client; destroying here
++            // would discard them. Only destroy when the upstream closed without a clean end.
++            upstream.on('close', () => {
++                if (!socket.writableEnded)
++                    socket.destroy();
++            });
+         }
+         catch (err) {
+             logForDebugging(`Error handling CONNECT: ${err}`, { level: 'error' });

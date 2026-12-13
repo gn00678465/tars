@@ -41,7 +41,6 @@ const convRow = (title: string) =>
   [...document.querySelectorAll<HTMLButtonElement>(".side-bar .conv")].find(
     (b) => b.querySelector("b")?.textContent === title,
   ) as HTMLButtonElement;
-/** An item of the sidebar's navigation: 新對話, Knowledge, MCP 設定. */
 const navItem = (name: string) =>
   [...document.querySelectorAll<HTMLButtonElement>('nav[aria-label="主要導覽"] button')].find(
     (b) => b.textContent === name,
@@ -2486,12 +2485,11 @@ describe("the sidebar, the top bar and the offline banner, through the page", ()
     return { h, ...r, asked };
   }
 
-  test("T129 the navigation's four items word for word; 待核准 and 待回答 on the rows that wait", async () => {
+  test("T129 the navigation's items word for word; 待核准 and 待回答 on the rows that wait", async () => {
     const { h, root, asked, unmount } = await ready();
     const items = () =>
       [...root.querySelectorAll('nav[aria-label="主要導覽"] button')].map((b) => b.textContent);
-    // Only what the local end offers: 新對話 always; Knowledge, MCP 設定 and Plugin once answered.
-    expect(items()).toEqual(["新對話"]);
+    expect(items()).toEqual(["新對話", "設定"]);
     await act(async () => {
       h.last().receive(
         server("wiki.status.result", STATUS, { re: asked("wiki.status")?.id ?? "" }),
@@ -2515,7 +2513,7 @@ describe("the sidebar, the top bar and the offline banner, through the page", ()
         ),
       );
     });
-    expect(items()).toEqual(["新對話", "Knowledge", "MCP 設定", "Plugin1"]);
+    expect(items()).toEqual(["新對話", "Knowledge", "MCP 設定", "Plugin1", "設定"]);
     await act(async () => {
       h.last().receive(
         server("approval.request", {

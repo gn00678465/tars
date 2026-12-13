@@ -64,11 +64,13 @@ import { useDrawnRequests } from "./drawn/requests.ts";
 import type { DrawnEvent } from "./drawn/state.ts";
 import { PLUGIN_KIT } from "./plugin/kit.ts";
 import { pluginReduce, type McpCallback, type PluginEvent } from "./plugin/state.ts";
+import { type HaloHandle, ShockwaveHalo } from "./halo/Halo.tsx";
 
 /** The Plugin page and everything on it come only when it is opened (M4 D10). */
 const PluginPage = lazy(() => import("./components/plugin/PluginPage.tsx"));
 const PluginsPage = lazy(() => import("./components/plugin/PluginsPage.tsx"));
 const ScriptsPage = lazy(() => import("./components/scripts/ScriptsPage.tsx"));
+const EffectsPage = lazy(() => import("./components/settings/EffectsPage.tsx"));
 const assignLocation = (url: string) => window.location.assign(url);
 
 /** Within this much of the end counts as at the bottom (rounding, a last line half shown). */
@@ -207,6 +209,10 @@ export function App({
   const [collapsed, setCollapsed] = useState(false);
   const [drawer, setDrawer] = useState(false);
   const [sheet, setSheet] = useState(false);
+  // In App's state, not React's: leaving for it ends voice when it happens, as the scripts page.
+  const effectsOn = state.effects === true;
+  const setEffectsOn = (open: boolean) => dispatch({ type: "effects", open });
+  const halo = useRef<HaloHandle>(null);
   // What the desktop's context and model sheets drop from.
   const ring = useRef<HTMLButtonElement>(null);
   /** The last decision sent, or press held back: which card was decided, and when on `now`. */
@@ -649,21 +655,27 @@ export function App({
   /** The local end takes script.* when its status counts what waits for 入庫核可. */
   const awaiting = state.status?.scriptsAwaiting;
   const scriptsOn = awaiting !== undefined && state.scripts.open;
-  const view = scriptsOn ? "scripts" : (pluginPage ?? (wikiOn ? "wiki" : "chat"));
-  /** Back to the conversations: the knowledge base and the MCP, Plugin and scripts pages give way. */
+  const view = effectsOn
+    ? "effects"
+    : scriptsOn
+      ? "scripts"
+      : (pluginPage ?? (wikiOn ? "wiki" : "chat"));
   const toChat = () => {
+    setEffectsOn(false);
     if (wikiOn) toWiki({ type: "view", view: "chat" });
     if (pluginPage !== undefined) toPlugin({ type: "open", page: undefined });
     if (state.scripts.open) toScripts({ type: "open", open: false });
   };
   const toPluginPage = (page: "mcp" | "plugins") => {
     setDrawer(false);
+    setEffectsOn(false);
     if (wikiOn) toWiki({ type: "view", view: "chat" });
     if (state.scripts.open) toScripts({ type: "open", open: false });
     toPlugin({ type: "open", page });
   };
   const toScriptsPage = () => {
     setDrawer(false);
+    setEffectsOn(false);
     if (wikiOn) toWiki({ type: "view", view: "chat" });
     if (pluginPage !== undefined) toPlugin({ type: "open", page: undefined });
     toScripts({ type: "open", open: true });
@@ -708,6 +720,7 @@ export function App({
           {...(wiki.available
             ? {
                 onWiki: () => {
+                  setEffectsOn(false);
                   if (pluginPage !== undefined) toPlugin({ type: "open", page: undefined });
                   if (state.scripts.open) toScripts({ type: "open", open: false });
                   toWiki({ type: "view", view: "wiki" });
@@ -726,6 +739,10 @@ export function App({
           {...(awaiting === undefined
             ? {}
             : { scripts: { count: awaiting, onOpen: toScriptsPage } })}
+          onEffects={() => {
+            setDrawer(false);
+            setEffectsOn(true);
+          }}
           onCollapse={() => (compact ? setDrawer(false) : setCollapsed(true))}
           reach={reached}
           {...(state.rtt === undefined ? {} : { rtt: state.rtt })}
@@ -740,11 +757,15 @@ export function App({
                     wiki={wiki}
                     now={today}
                     dispatch={toWiki}
-                    onPicked={() => setDrawer(false)}
+                    onPicked={() => {
+                      setDrawer(false);
+                      setEffectsOn(false);
+                    }}
                   />
                 ),
                 onBack: () => {
                   setDrawer(false);
+                  setEffectsOn(false);
                   toWiki({ type: "view", view: "chat" });
                 },
               }
@@ -756,7 +777,19 @@ export function App({
             takes the focus; hidden, iPhone's VoiceOver would not read it. So the workspace stays
             exposed. */}
         <div className="workspace" ref={workspace} aria-live="off">
-          {scriptsOn ? (
+          {effectsOn ? (
+            <Suspense fallback={null}>
+              <EffectsPage
+                phone={phone}
+                {...(compact
+                  ? { onBack: () => setEffectsOn(false) }
+                  : collapsed
+                    ? { onMenu: () => setCollapsed(false) }
+                    : {})}
+                onPreview={(point) => halo.current?.trigger(point)}
+              />
+            </Suspense>
+          ) : scriptsOn ? (
             <Suspense fallback={null}>
               <ScriptsPage
                 scripts={state.scripts}
@@ -1206,6 +1239,7 @@ export function App({
             onClose={() => dispatch({ type: "archive_toast_done", seq: archiveNote.seq })}
           />
         )}
+        <ShockwaveHalo ref={halo} />
       </div>
     </div>
   );

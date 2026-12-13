@@ -20,7 +20,7 @@
     "e2e:serve": "bun scripts/build.ts && bun test/e2e/serve.ts"
   },
   "dependencies": {
-    "@anthropic-ai/sandbox-runtime": "0.0.81",
+    "@anthropic-ai/sandbox-runtime": "0.0.83",
     "@anthropic-ai/sdk": "1.8.0",
     "@earendil-works/chord": "1.7.0",
     "@earendil-works/pi-ai": "1.7.0",
@@ -46,5 +46,8 @@
     "vite": "npm:@voidzero-dev/vite-plus-core@1.6.0",
     "vitest": "5.1.0",
     "ws": "8.23.0"
+  },
+  "patchedDependencies": {
+    "@anthropic-ai/sandbox-runtime@0.0.83": "patches/@anthropic-ai%2Fsandbox-runtime@0.0.83.patch"
   }
 }

@@ -180,6 +180,8 @@ export interface State {
   readonly listed?: boolean;
   /** The open conversation; undefined is a new one. */
   readonly conv?: string;
+  /** The effects settings page is open: it takes the composer's place, as the scripts page does. */
+  readonly effects?: true;
   /** How many times a conversation was opened (open_conv): a visit of the new conversation. */
   readonly visits?: number;
   readonly items: readonly WireItem[];
@@ -329,7 +331,8 @@ export type Event =
   | { readonly type: "plugin"; readonly e: PluginEvent }
   | { readonly type: "scripts"; readonly e: ScriptsEvent }
   | { readonly type: "drawn"; readonly e: DrawnEvent }
-  | { readonly type: "draft"; readonly e: DraftEvent };
+  | { readonly type: "draft"; readonly e: DraftEvent }
+  | { readonly type: "effects"; readonly open: boolean };
 
 export const initial: State = {
   connection: "connecting",
@@ -978,6 +981,7 @@ export const waitingApprovals = (s: State): string[] =>
     .map((x) => x.id);
 
 export const composerShown = (s: State): boolean =>
+  s.effects !== true &&
   !(s.plugin.available && s.plugin.page !== undefined) &&
   !(s.status?.scriptsAwaiting !== undefined && s.scripts.open);
 
@@ -1039,6 +1043,9 @@ function step(s: State, e: Event): State {
   switch (e.type) {
     case "draft":
       return { ...s, drafts: reduceDrafts(s.drafts, screenOf(s), sourced(s, e.e)) };
+    case "effects":
+      if (e.open === (s.effects === true)) return s;
+      return e.open ? { ...s, effects: true } : withoutKeys(s, "effects");
     case "connection": {
       // Back after a drop: a decision sent but never acked may not have arrived. It can be sent
       // again (the local end answers already_decided if it had). One acked keeps waiting: no
