@@ -147,16 +147,20 @@ export function Composer(props: {
     if (movement(was.current, place) === "leave") left();
     was.current = place;
   }, [place, left]);
-  const { caret } = drafts;
+  // One frame per final text: a rename moves the caret's slot, and must not move the caret again.
+  const caretNow = useRef(drafts.caret);
+  caretNow.current = drafts.caret;
+  const caretSeq = drafts.caret?.seq;
   useEffect(() => {
-    if (caret === undefined) return;
+    if (caretSeq === undefined) return;
     const frame = requestAnimationFrame(() => {
-      if (slotNow.current !== caret.slot) return;
+      const caret = caretNow.current;
+      if (caret === undefined || slotNow.current !== caret.slot) return;
       input.current?.focus();
       input.current?.setSelectionRange(caret.at, caret.at);
     });
     return () => cancelAnimationFrame(frame);
-  }, [caret]);
+  }, [caretSeq]);
   const listening = voice.phase.kind === "listening";
   const voicing = listening || voice.phase.kind === "connecting" || voice.phase.kind === "stopping";
   const unsent = drafts.texts.size > 0 || voicing;
