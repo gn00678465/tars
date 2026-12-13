@@ -16,9 +16,11 @@ import { NO_INDEX, plainScript, submitted, testToolchain } from "./gates.ts";
 import { sampleScript } from "./sample.ts";
 
 const sandboxed =
-  Bun.which("bwrap") !== null &&
-  Bun.which("socat") !== null &&
-  Bun.spawnSync(["bwrap", "--ro-bind", "/", "/", "true"]).exitCode === 0;
+  process.platform === "darwin"
+    ? Bun.which("sandbox-exec") !== null
+    : Bun.which("bwrap") !== null &&
+      Bun.which("socat") !== null &&
+      Bun.spawnSync(["bwrap", "--ro-bind", "/", "/", "true"]).exitCode === 0;
 
 const BODY = `
 import os, sqlite3

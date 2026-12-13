@@ -103,7 +103,10 @@ export function sandboxFilesystem(
   const writable = job.outReadOnly === true ? [] : out;
   return {
     denyRead,
-    allowRead: [...baseRead, ...(job.outReadOnly === true ? out : []), ...extra],
+    // --out is read whether or not it is writable: sqlite and anything that appends reads the file
+    // it writes. On macOS the profile allows writing without reading, and --out sits under the
+    // denied data directory, so a writable --out alone could be written but not read back.
+    allowRead: [...baseRead, ...out, ...extra],
     allowWrite: writable,
     // sandbox-runtime denies <cwd>/.git/hooks and .git/config only once <cwd>/.git exists, so a
     // script could plant a repository whose hooks and core.fsmonitor run when the user's shell runs
