@@ -5,7 +5,7 @@ description: 重跑 tars 網頁語音輸入與各對話草稿的形式驗證（T
 
 # 語音草稿的驗證
 
-規則是 V1–V8：轉寫只進發起對話的草稿、離開就凍結、改名不中斷、沒有孤兒草稿、voice.stop 最多一次、不自動送出、游標只動畫面上的對話、done／failed／斷線各自的結果。每條的原文在 `apps/web/src/verification/voice-drafts.oracle.test.tsx` 各 law 的 `statement`，TLA+ 不變量同名。
+規則是 V1–V8：轉寫只進發起對話的草稿、離開就凍結、改名不中斷、草稿只因送出或清空而消失且只有可回到的草稿擋下拉、voice.stop 最多一次、不自動送出、游標只動畫面上的對話、done／failed／斷線各自的結果。每條的原文在 `apps/web/src/verification/voice-drafts.oracle.test.tsx` 各 law 的 `statement`，TLA+ 不變量同名。
 
 ## 涵蓋的檔案
 
@@ -13,9 +13,9 @@ description: 重跑 tars 網頁語音輸入與各對話草稿的形式驗證（T
 |---|---|---|
 | TLA+ 模型 | `verification/voice-drafts/VoiceDrafts.tla`、`VoiceDrafts.cfg`、`variants/*.cfg` | 設計：App 的換對話與改名、drafts.ts、useVoice.ts、Composer 的游標 |
 | Oracles | `apps/web/src/verification/voice-drafts.{oracle.test.tsx,model.ts,driver.tsx}` | 真的 `Composer`，經它跑 `useVoice` 與 `drafts.ts` |
-| 校準 | `verification/voice-drafts/mutants/*.patch`、`mutants.sh`、`against.sh` | 每個 mutant 與 archive 版都要被拒絕 |
+| 校準 | `verification/voice-drafts/mutants/*.patch`、`mutants.sh`、`against.sh` | 每個 mutant、archive 版與 aa3e8c1 都要被拒絕 |
 
-驗證與程式同步於 commit `10e245d`。之後改到上表的程式，就重跑一次。
+驗證與程式同步於 commit `f49cb68`。之後改到上表的程式，就重跑一次。
 
 ## 重跑
 
@@ -25,9 +25,9 @@ description: 重跑 tars 網頁語音輸入與各對話草稿的形式驗證（T
 TLA_JAVA=<java> TLA2TOOLS_JAR=<tla2tools.jar> verification/voice-drafts/check.sh && (cd apps/web && ./node_modules/.bin/vp test run src/verification) && verification/voice-drafts/mutants.sh
 ```
 
-- `check.sh`：設計版必須通過，每個 `variants/*.cfg` 必須違反它 `INVARIANTS` 列的第一條。設計版約 2,160 萬個狀態，一分半左右。
+- `check.sh`：設計版必須通過，每個 `variants/*.cfg` 必須違反它 `INVARIANTS` 列的第一條。設計版約 4,180 萬個狀態，三分鐘左右。
 - Oracles：八條 law，每條各跑固定種子、隨機種子與每個建構歷程。
-- `mutants.sh`：每個 mutant 與 archive（cc8c698）都要被名稱開頭的那條 law 拒絕。有 `SURVIVED` 就是 oracle 有缺口。
+- `mutants.sh`：每個 mutant 都要被名稱開頭的那條 law 拒絕；archive（cc8c698）要被 V3 拒絕，第 3 次嘗試第 1 輪（aa3e8c1）要被 V4 拒絕。有 `SURVIVED` 就是 oracle 有缺口。
 
 ## 失敗時：程式的 bug，還是模型錯
 
@@ -42,6 +42,6 @@ TLA_JAVA=<java> TLA2TOOLS_JAR=<tla2tools.jar> verification/voice-drafts/check.sh
 
 ## 已知的界線
 
-- Oracle 不跑 App：busy、blocked 不出現；新對話的 id 只在送出的那次造訪改名；清單不截斷。
+- Oracle 不跑 App：busy、blocked 不出現；新對話的 id 只在送出的那次造訪改名；清單的 CONV_LIST 截斷以「一次擠出一個對話」表示，另有一個對話（c3）一開始就不在清單裡；封存的對話不會再被打開。
 - 假音訊立即回應；伺服器訊息只送給最新或前一個 session。
 - TLA+ 的界線寫在 `VoiceDrafts.cfg` 開頭的註解。
