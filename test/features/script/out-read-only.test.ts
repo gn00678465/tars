@@ -1,6 +1,6 @@
 import type { Subprocess } from "bun";
 import { afterAll, describe, expect, test } from "bun:test";
-import { mkdirSync, readdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { gatherDossier, renderDossier } from "../../../src/features/script/dossier.ts";
 import { runTrial, runWithSecret } from "../../../src/features/script/execute.ts";
@@ -11,16 +11,27 @@ import {
 } from "../../../src/features/script/out-dir.ts";
 import { readEvidence } from "../../../src/features/script/pending.ts";
 import { seccompHelper } from "../../../src/features/script/seccomp.ts";
+import { SYSTEM_PYTHON } from "../../../src/features/script/supply.ts";
 import { fakeSecrets, tempHome } from "../../helpers.ts";
 import { NO_INDEX, plainScript, submitted, testToolchain } from "./gates.ts";
 import { sampleScript } from "./sample.ts";
 
-const sandboxed =
+// Runs only where a real sandbox can start and run a script: the platform's sandbox applies here
+// (not, say, inside another Seatbelt profile), the venv's Python and uv exist, and /tmp/claude,
+// which runSandboxed refuses, is absent.
+const sandboxApplies =
   process.platform === "darwin"
-    ? Bun.which("sandbox-exec") !== null
+    ? Bun.which("sandbox-exec") !== null &&
+      Bun.spawnSync(["sandbox-exec", "-p", "(version 1)(allow default)", "/usr/bin/true"])
+        .exitCode === 0
     : Bun.which("bwrap") !== null &&
       Bun.which("socat") !== null &&
       Bun.spawnSync(["bwrap", "--ro-bind", "/", "/", "true"]).exitCode === 0;
+const sandboxed =
+  sandboxApplies &&
+  existsSync(SYSTEM_PYTHON) &&
+  Bun.which("uv") !== null &&
+  !existsSync("/tmp/claude");
 
 const BODY = `
 import os, sqlite3
@@ -162,7 +173,8 @@ describe.skipIf(!sandboxed)("--out read-only in the real sandbox", async () => {
       data,
       config: join(data, "config"),
       bins: [],
-      seccomp: await seccompHelper(data, []),
+      // as runtime.ts does: the seccomp helper exists only for Linux
+      seccomp: process.platform === "linux" ? await seccompHelper(data, []) : undefined,
     },
     hosts: async () => ({ file: join(data, "config.toml"), hosts: {} }),
   };
