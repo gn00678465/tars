@@ -417,6 +417,35 @@ export const histories = {
         k: "frame",
       }),
     },
+    {
+      name: "a refusal and 按麥克風 in one update: the button pressed is the 停止 rendered before it",
+      history: [
+        { k: "press", at: "start" },
+        {
+          k: "batch",
+          acts: [
+            { k: "srv", m: "nack", back: 0, reason: 0 },
+            { k: "press", at: "start" },
+          ],
+        },
+        { k: "frame" },
+      ],
+    },
+    {
+      name: "nothing heard, the list cut and 按麥克風 in one update",
+      history: [
+        { k: "press", at: "start" },
+        {
+          k: "batch",
+          acts: [
+            { k: "srv", m: "empty", back: 0, reason: 0 },
+            { k: "hide", pick: 0 },
+            { k: "press", at: "start" },
+          ],
+        },
+        { k: "tick" },
+      ],
+    },
   ] as { name: string; history: Action[] }[],
   states: STATES,
   constructed: constructed.map(({ name, core }) => ({

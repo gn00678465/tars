@@ -395,6 +395,8 @@ export function model(plan: readonly Action[]): Expected {
   let stepNow: StepState = newStep(true);
   /** In a batch: the list as the sidebar shows it, rendered before the update. */
   let rendered: readonly string[] | undefined;
+  /** In a batch: the voice phase the composer showed before the update. */
+  let renderedPhase: Phase | undefined;
   const apply = (a: Action, i: number, step: StepState): void => {
     switch (a.k) {
       case "type":
@@ -532,6 +534,8 @@ export function model(plan: readonly Action[]): Expected {
       }
       case "press": {
         if (!shown() || !live || voicing() || current() !== undefined) return;
+        // In an update the button is the one rendered before it: while voicing, 停止 (or off).
+        if (renderedPhase !== undefined && VOICING.includes(renderedPhase)) return;
         const t = textOf(slot);
         const n = a.at === "start" ? 0 : a.at === "end" ? t.length : Math.floor(t.length / 2);
         sessions.push({
@@ -663,6 +667,7 @@ export function model(plan: readonly Action[]): Expected {
   /** Each event of one React update in turn, each with its effects; marks over several of them. */
   function batch(acts: readonly Batched[], i: number, step: StepState) {
     rendered = listed;
+    renderedPhase = shown() ? phase : undefined;
     let moveAt = -1;
     /** The move ended a session under way (it ends at the move, before what follows). */
     let moveVoicing = false;
@@ -700,6 +705,7 @@ export function model(plan: readonly Action[]): Expected {
       }
     }
     rendered = undefined;
+    renderedPhase = undefined;
     at = 0;
   }
 

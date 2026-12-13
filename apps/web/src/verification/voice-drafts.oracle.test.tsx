@@ -21,9 +21,9 @@
  * Limits shared by every law: the page is the desktop layout, where the way back from the
  * scripts page is the sidebar (the plugin pages unmount the composer the same way and are not
  * played); a batch holds the local end's messages, the connection's changes and at most one click
- * (open, away, back, press, stop), since React renders between two clicks; a reply only names the
- * conversation (the page decides what it means); the list cut is played as one conversation
- * pushed out at a time; the local end never says a turn is running, and a conversation opened
+ * (open, away, back, press, stop), since React renders between two clicks, and that click lands
+ * on the page as rendered before the update; a reply only names the conversation (the page
+ * decides what it means); the list cut is played as one conversation pushed out at a time; the local end never says a turn is running, and a conversation opened
  * again gets no snapshot, so a started turn holds sends until it completes, a status says none
  * runs, or the page moves; the microphone and worklet are fakes (fake-audio.ts); the local end's
  * messages are SMART's (each text replaces the last), and they reach only the latest session or
