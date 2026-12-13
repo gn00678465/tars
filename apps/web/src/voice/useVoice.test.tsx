@@ -88,7 +88,7 @@ async function setup(initial: Partial<Props> = {}) {
     leave: async (p: Partial<Props> = {}) => {
       props = { ...props, ...p };
       await r.rerender(el());
-      await act(async () => voice.left());
+      await act(async () => voice.keep(undefined, true));
     },
   };
 }

@@ -1,11 +1,15 @@
---- a/apps/web/src/components/Composer.tsx
-+++ b/apps/web/src/components/Composer.tsx
-@@ -167,7 +167,7 @@
-   }, [finalNo]);
-   const listening = voice.phase.kind === "listening";
-   const voicing = listening || voice.phase.kind === "connecting" || voice.phase.kind === "stopping";
--  const unsent = holdsReachable(drafts) || voicing;
-+  const unsent = drafts.texts.size > 0 || voicing;
-   const { onDraft } = props;
-   useEffect(() => {
-     onDraft?.(unsent);
+--- a/apps/web/src/App.tsx
++++ b/apps/web/src/App.tsx
+@@ -372,11 +372,7 @@
+   }, [wikiOn, state.conv]);
+   const screen = screenOf(state);
+   const draftHeld = useRef(false);
+-  draftHeld.current = holdsReachable(
+-    state.drafts,
+-    screen.slot,
+-    state.listed === true ? state.convs.map((c) => c.id) : undefined,
+-  );
++  draftHeld.current = state.drafts.texts.size > 0;
+   const voicing = useRef(false);
+   const onVoicing = useCallback((v: boolean) => {
+     voicing.current = v;

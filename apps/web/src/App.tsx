@@ -11,7 +11,7 @@ import {
 import { useAnnounce } from "./components/announce.ts";
 import { ArchiveToast } from "./components/ArchiveToast.tsx";
 import { Composer } from "./components/Composer.tsx";
-import { NEW_SLOT } from "./voice/drafts.ts";
+import { type DraftEvent, holdsReachable } from "./voice/drafts.ts";
 import { PullIndicator } from "./components/PullIndicator.tsx";
 import { ContextHint, ContinueHints } from "./components/ContinueHints.tsx";
 import { ContextRing, ContextSheet } from "./components/ContextSheet.tsx";
@@ -41,11 +41,13 @@ import type { Builtin } from "./components/slash.ts";
 import type { Socket } from "./socket.ts";
 import {
   composerBlocked,
+  composerShown,
   initial,
   type State,
   localNow,
   NACK_TEXT,
   reduce,
+  screenOf,
   waitingApprovals,
   runBusy,
 } from "./state.ts";
@@ -368,9 +370,23 @@ export function App({
     const frame = requestAnimationFrame(place);
     return () => cancelAnimationFrame(frame);
   }, [wikiOn, state.conv]);
-  const draft = useRef(false);
+  const screen = screenOf(state);
+  const draftHeld = useRef(false);
+  draftHeld.current = holdsReachable(
+    state.drafts,
+    screen.slot,
+    state.listed === true ? state.convs.map((c) => c.id) : undefined,
+  );
+  const voicing = useRef(false);
+  const onVoicing = useCallback((v: boolean) => {
+    voicing.current = v;
+  }, []);
+  const editDraft = useCallback((e: DraftEvent) => dispatch({ type: "draft", e }), []);
   const workspace = useRef<HTMLDivElement>(null);
-  const pull = usePullToRefresh(thread, { page: workspace, draft: () => draft.current });
+  const pull = usePullToRefresh(thread, {
+    page: workspace,
+    draft: () => draftHeld.current || voicing.current,
+  });
   const [opened, setOpened] = useState(0);
   useEffect(() => {
     if (opened > 0) thread.current?.focus();
@@ -984,18 +1000,27 @@ export function App({
                   dock.current = l;
                 }}
               />
-              {pluginPage !== undefined || scriptsOn ? null : (
+              {!composerShown(state) ? null : (
                 <>
                   {fork === undefined ? null : (
                     <ForkBanner title={fork.title} onCancel={() => open(fork.conv)} />
                   )}
                   <Composer
                     focus={started}
-                    place={{ visit: state.visits ?? 0, slot: state.conv ?? NEW_SLOT }}
-                    {...(state.listed === true ? { listed: state.convs.map((c) => c.id) } : {})}
-                    onDraft={(d) => {
-                      draft.current = d;
+                    draft={{
+                      text: state.drafts.texts.get(screen.slot) ?? "",
+                      visit: screen.visit,
+                      writer: state.drafts.writing?.session,
+                      caret:
+                        state.drafts.caret === undefined
+                          ? undefined
+                          : {
+                              ...state.drafts.caret,
+                              here: state.drafts.caret.slot === screen.slot,
+                            },
+                      edit: editDraft,
                     }}
+                    onVoicing={onVoicing}
                     blocked={composerBlocked(state)}
                     busy={runBusy(state)}
                     canAbort={running && state.connection === "open"}

@@ -1,8 +1,6 @@
-diff --git a/apps/web/src/voice/useVoice.ts b/apps/web/src/voice/useVoice.ts
-index 436fe0f..43a3ac4 100644
 --- a/apps/web/src/voice/useVoice.ts
 +++ b/apps/web/src/voice/useVoice.ts
-@@ -165,7 +165,6 @@ function controller(
+@@ -164,7 +164,6 @@
      s.running = undefined;
      stopTracks(s.media);
      s.media = undefined;

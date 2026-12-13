@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act } from "react";
+import { act, type ComponentProps, useCallback, useReducer } from "react";
 import { afterEach, beforeAll, expect, test, vi } from "vite-plus/test";
 import { button, render } from "../render.ts";
 import { composerBlocked, initial, runBusy, type State } from "../state.ts";
@@ -9,6 +9,64 @@ import type { Builtin, Skill } from "./slash.ts";
 import type { ServerMessage } from "@tars/protocol";
 import { installFakeAudio } from "../voice/fake-audio.ts";
 import { LISTENING, STOPPING } from "../voice/text.ts";
+import {
+  type DraftEvent,
+  type Drafts,
+  NEW_SLOT,
+  noDrafts,
+  onScreen,
+  reduceDrafts,
+  renamed,
+  type Screen,
+} from "../voice/drafts.ts";
+
+type Move =
+  | { readonly kind: "move"; readonly slot: string }
+  | { readonly kind: "rename"; readonly to: string }
+  | { readonly kind: "draft"; readonly e: DraftEvent };
+interface Held {
+  readonly drafts: Drafts;
+  readonly at: Screen;
+}
+const hold = (h: Held, m: Move): Held => {
+  const next =
+    m.kind === "draft"
+      ? { ...h, drafts: reduceDrafts(h.drafts, h.at, m.e) }
+      : m.kind === "move"
+        ? { ...h, at: { ...h.at, slot: m.slot, visit: h.at.visit + 1 } }
+        : { drafts: renamed(h.drafts, m.to), at: { ...h.at, slot: m.to } };
+  return { ...next, drafts: onScreen(next.drafts, next.at) };
+};
+
+/** The composer with its drafts held as App holds them (state.ts): a move is an event too. */
+function Drafted({
+  moves,
+  slot = NEW_SLOT,
+  ...props
+}: Omit<ComponentProps<typeof Composer>, "draft"> & {
+  moves?: { current?: (m: Move) => void };
+  slot?: string;
+}) {
+  const [h, dispatch] = useReducer(hold, undefined, () => ({
+    drafts: noDrafts,
+    at: { slot, visit: 1, shown: true },
+  }));
+  if (moves !== undefined) moves.current = dispatch;
+  const edit = useCallback((e: DraftEvent) => dispatch({ kind: "draft", e }), []);
+  const { caret } = h.drafts;
+  return (
+    <Composer
+      {...props}
+      draft={{
+        text: h.drafts.texts.get(h.at.slot) ?? "",
+        visit: h.at.visit,
+        writer: h.drafts.writing?.session,
+        caret: caret === undefined ? undefined : { ...caret, here: caret.slot === h.at.slot },
+        edit,
+      }}
+    />
+  );
+}
 
 afterEach(() => {
   document.body.innerHTML = "";
@@ -23,7 +81,7 @@ test.each<[string, State, string]>([
   ["the page's connection down", { ...ready, connection: "offline" }, "連線中斷，正在重新連線"],
 ])("%s: off, with the reason", async (_, state, reason) => {
   const { root } = await render(
-    <Composer
+    <Drafted
       blocked={composerBlocked(state)}
       busy={undefined}
       canAbort={false}
@@ -42,7 +100,7 @@ test.each<[string, State, string]>([
 test("ready: sends the text and clears it", async () => {
   const sent: string[] = [];
   const { root } = await render(
-    <Composer
+    <Drafted
       blocked={composerBlocked(ready)}
       busy={undefined}
       canAbort={false}
@@ -72,7 +130,7 @@ test("a turn running: typing goes on; our own turn's button is 停止, another's
   const running: State = { ...ready, turn: { state: "started" } };
   const at = (canAbort: boolean) =>
     render(
-      <Composer
+      <Drafted
         blocked={composerBlocked(running)}
         busy={runBusy(running)}
         canAbort={canAbort}
@@ -121,7 +179,7 @@ async function composer(skills: readonly Skill[] | undefined, builtins?: readonl
   const sent: string[] = [];
   const commands: string[] = [];
   const r = await render(
-    <Composer
+    <Drafted
       blocked={undefined}
       busy={undefined}
       canAbort={false}
@@ -318,7 +376,7 @@ test("a local end that sends no skill list: a slash line is a plain message", as
 test("C4: a message over TEXT_BYTES (UTF-8) is not sent; the error gives the limit and its size", async () => {
   const sent: string[] = [];
   const { root } = await render(
-    <Composer
+    <Drafted
       blocked={composerBlocked(ready)}
       busy={undefined}
       canAbort={false}
@@ -353,9 +411,8 @@ test("C4: a message over TEXT_BYTES (UTF-8) is not sent; the error gives the lim
 /** A ready composer, typed into and keyed as the owner does; what it sent and said. */
 async function typing(extra: { focus?: number } = {}) {
   const sent: string[] = [];
-  const drafts: boolean[] = [];
   const view = (focus?: number) => (
-    <Composer
+    <Drafted
       {...(focus === undefined ? {} : { focus })}
       blocked={undefined}
       busy={undefined}
@@ -365,7 +422,6 @@ async function typing(extra: { focus?: number } = {}) {
       onSend={(t) => sent.push(t)}
       onAbort={() => undefined}
       onCommand={() => undefined}
-      onDraft={(d) => drafts.push(d)}
     />
   );
   const r = await render(view(extra.focus));
@@ -383,7 +439,7 @@ async function typing(extra: { focus?: number } = {}) {
         new KeyboardEvent("keydown", { bubbles: true, cancelable: true, ...init }),
       );
     });
-  return { ...r, area, type, key, sent, drafts, view };
+  return { ...r, area, type, key, sent, view };
 }
 
 // Beautiful UI's prompt bar sends on the Enter that picks an IME word; this one never did.
@@ -440,15 +496,6 @@ test("P3c: each new focus number gives the box the focus; the same one again doe
   expect(document.activeElement).toBe(other);
 });
 
-test("P3c: onDraft says when there is unsent text, and when it went", async () => {
-  const c = await typing();
-  expect(c.drafts).toEqual([false]);
-  await c.type("還沒送");
-  await c.type("還沒送出");
-  await c.key({ key: "Enter" });
-  expect(c.drafts).toEqual([false, true, false]);
-});
-
 test("P3c: shadcn's Input Group: the box, the text that grows with its lines, the toolbar under it; no style", async () => {
   const c = await typing();
   const group = c.root.querySelector(".composer .box") as HTMLElement;
@@ -484,11 +531,11 @@ async function voiced(
   const voiceSent: { kind: string; p: unknown }[] = [];
   const subscribers = new Set<(m: ServerMessage) => void>();
   const sent: string[] = [];
-  const drafts: boolean[] = [];
-  let place = { visit: 1, slot: "c1" };
+  const voicing: boolean[] = [];
+  const moves: { current?: (m: Move) => void } = {};
   let live = true;
   const el = () => (
-    <Composer
+    <Drafted
       blocked={undefined}
       busy={undefined}
       canAbort={false}
@@ -497,8 +544,9 @@ async function voiced(
       onSend={(t) => sent.push(t)}
       onAbort={() => undefined}
       onCommand={() => undefined}
-      onDraft={(d) => drafts.push(d)}
-      place={place}
+      onVoicing={(d) => voicing.push(d)}
+      moves={moves}
+      slot="c1"
       setup={
         <button className="pill" type="button">
           Manual
@@ -539,12 +587,13 @@ async function voiced(
     await hear("voice.ready", {});
     await until(() => r.root.querySelector(".voice-halo") !== null);
   };
-  const update = async (next: { view?: string; rename?: string; live?: boolean }) => {
-    if (next.view !== undefined) place = { visit: place.visit + 1, slot: next.view };
-    if (next.rename !== undefined) place = { visit: place.visit, slot: next.rename };
-    live = next.live ?? live;
-    await r.rerender(el());
-  };
+  const update = (next: { view?: string; rename?: string; live?: boolean }) =>
+    act(async () => {
+      if (next.view !== undefined) moves.current?.({ kind: "move", slot: next.view });
+      if (next.rename !== undefined) moves.current?.({ kind: "rename", to: next.rename });
+      live = next.live ?? live;
+      await r.rerender(el());
+    });
   const switchTo = (next: string) => update({ view: next });
   const visit = async (...views: string[]) => {
     const out: string[] = [];
@@ -565,7 +614,7 @@ async function voiced(
     listen,
     voiceSent,
     sent,
-    drafts,
+    voicing,
     switchTo,
     update,
     visit,
@@ -743,11 +792,21 @@ test.each<{
   stops: number;
 }>([
   {
-    name: "another conversation and voice.end done in one update",
+    name: "another conversation, then voice.end done, in one update",
     run: (c) =>
       act(async () => {
         await c.update({ view: "c2" });
         await c.hear("voice.end", END_DONE);
+      }),
+    origin: "草稿舊語音",
+    stops: 0,
+  },
+  {
+    name: "voice.end done, then another conversation, in one update",
+    run: (c) =>
+      act(async () => {
+        await c.hear("voice.end", END_DONE);
+        await c.update({ view: "c2" });
       }),
     origin: "草稿舊定稿",
     stops: 0,
@@ -892,7 +951,7 @@ test("a new conversation left mid-session, then sent from and given its id: the 
   expect(await c.visit("new", "c9")).toEqual(["", ""]);
 });
 
-test("done text and another conversation in one update: the caret there does not move, the box keeps its focus elsewhere", async () => {
+test("done text, then another conversation, in one update: the caret there does not move, the box keeps its focus elsewhere", async () => {
   const c = await voiced({ ready: true });
   await c.type("甲");
   await c.switchTo("c2");
@@ -903,8 +962,8 @@ test("done text and another conversation in one update: the caret there does not
   const other = document.body.appendChild(document.createElement("button"));
   other.focus();
   await act(async () => {
-    await c.update({ view: "c2" });
     await c.hear("voice.end", END_DONE);
+    await c.update({ view: "c2" });
   });
   expect(c.area.value).toBe("乙長長長長長");
   c.area.setSelectionRange(1, 1);
@@ -915,18 +974,12 @@ test("done text and another conversation in one update: the caret there does not
   expect(await c.visit("c1")).toEqual(["甲舊定稿"]);
 });
 
-test("onDraft: unsent text in any conversation, or a voice session under way", async () => {
+test("onVoicing: a voice session under way, until its end", async () => {
   const c = await voiced({ ready: true });
-  const last = () => c.drafts.at(-1);
+  const last = () => c.voicing.at(-1);
   expect(last()).toBe(false);
   await c.type("甲");
-  expect(last()).toBe(true);
-  await c.switchTo("c2");
-  expect(last()).toBe(true);
-  await c.switchTo("c1");
-  await c.type("");
   expect(last()).toBe(false);
-  await c.switchTo("c2");
   await c.listen();
   expect(last()).toBe(true);
   await act(async () => c.stop()?.click());

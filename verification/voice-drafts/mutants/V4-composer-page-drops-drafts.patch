@@ -1,0 +1,10 @@
+--- a/apps/web/src/state.ts
++++ b/apps/web/src/state.ts
+@@ -978,6 +978,7 @@
+  */
+ export function reduce(s: State, e: Event): State {
+   const next = step(s, e);
++  if (!composerShown(next) && next.drafts.texts.size > 0) return { ...next, drafts: noDrafts };
+   if (next.drafts.writing === undefined) return next;
+   const drafts = onScreen(next.drafts, screenOf(next));
+   return drafts === next.drafts ? next : { ...next, drafts };

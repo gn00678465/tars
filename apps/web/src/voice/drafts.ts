@@ -1,28 +1,33 @@
 /**
  * The composer's unsent text, one draft per conversation (in memory only), and which voice session
- * writes into which draft. The rules are V1-V8 of the voice-drafts verification
- * (verification/voice-drafts/VoiceDrafts.tla), which this reducer implements:
+ * writes into which draft. App's reducer (state.ts) holds it, so every event, a page change, a
+ * server message or a voice callback, meets it in the order it came. The rules are V1-V8 of the
+ * voice-drafts verification (verification/voice-drafts/VoiceDrafts.tla):
  *
- * - A session writes only into the draft it began in, and only while that draft is on screen.
- *   Leaving it ends the session's writing at once: the draft keeps the snapshot and the text heard
- *   until then, and nothing of that session touches any draft again.
- * - The new conversation has one slot, NEW_SLOT, which 新對話 always comes back to. When its first
- *   message's ack names the conversation, the slot's draft and the session follow the id.
- * - Only send and the user's own erasing empty a draft. A conversation off the list keeps its draft,
- *   and shows it when opened again; only drafts the page can show again hold the pull.
+ * - A session writes only into the draft it began in, and only while that draft is on screen in the
+ *   same visit (state.visits) for the new conversation. Leaving ends the session's writing at once:
+ *   the draft keeps the snapshot and the text heard until then.
+ * - The new conversation has one slot, NEW_SLOT, which 新對話 always comes back to. Only the reply
+ *   naming the conversation of a message sent from this very visit renames it (state.ts).
+ * - Only send and the user's own erasing empty a draft; only drafts the page can show again hold
+ *   the pull.
  */
 
 export const NEW_SLOT = "new";
 
-/** Where the page is: `visit` is state.visits, `slot` the conversation or NEW_SLOT. */
-export interface Place {
-  readonly visit: number;
+export interface Screen {
+  /** The conversation on screen, or NEW_SLOT. */
   readonly slot: string;
+  /** state.visits: one more each time a conversation is opened. */
+  readonly visit: number;
+  /** The composer is mounted: the scripts and plugin pages unmount it. */
+  readonly shown: boolean;
 }
 
 interface Writing {
   readonly session: string;
   readonly slot: string;
+  readonly visit: number;
   readonly before: string;
   readonly after: string;
 }
@@ -34,9 +39,6 @@ export interface Caret {
 }
 
 export interface Drafts {
-  readonly place: Place;
-  /** The conversations the list shows; undefined until it came once. */
-  readonly listed: ReadonlySet<string> | undefined;
   readonly texts: ReadonlyMap<string, string>;
   readonly writing?: Writing;
   /** Where voice.end done leaves the caret, if that draft is on screen by then. */
@@ -44,8 +46,6 @@ export interface Drafts {
 }
 
 export type DraftEvent =
-  | { readonly kind: "moved"; readonly place: Place }
-  | { readonly kind: "listed"; readonly listed: ReadonlySet<string> | undefined }
   | { readonly kind: "typed"; readonly text: string }
   | { readonly kind: "sent" }
   | {
@@ -63,17 +63,7 @@ export type DraftEvent =
     }
   | { readonly kind: "voice_over"; readonly session: string };
 
-export const emptyDrafts = (place: Place, listed?: ReadonlySet<string>): Drafts => ({
-  place,
-  listed,
-  texts: new Map(),
-});
-
-export function movement(from: Place, to: Place): "stay" | "rename" | "leave" {
-  if (from.slot === to.slot) return "stay";
-  if (from.visit === to.visit && from.slot === NEW_SLOT) return "rename";
-  return "leave";
-}
+export const noDrafts: Drafts = { texts: new Map() };
 
 const put = (texts: ReadonlyMap<string, string>, slot: string, text: string) => {
   const next = new Map(texts);
@@ -88,54 +78,54 @@ const stopWriting = (d: Drafts): Drafts => {
   return next;
 };
 
+/** The writing stays only while its draft is on screen; a conversation's id outlives a visit. */
+export function onScreen(d: Drafts, at: Screen): Drafts {
+  const w = d.writing;
+  if (w === undefined) return d;
+  const here = at.shown && w.slot === at.slot && (w.slot !== NEW_SLOT || w.visit === at.visit);
+  return here ? d : stopWriting(d);
+}
+
+/** The new conversation on screen got its id `to`: the same conversation, its draft follows. */
+export function renamed(d: Drafts, to: string): Drafts {
+  const text = d.texts.get(NEW_SLOT);
+  const { writing, caret } = d;
+  return {
+    ...d,
+    texts: text === undefined ? d.texts : put(put(d.texts, NEW_SLOT, ""), to, text),
+    ...(writing?.slot === NEW_SLOT ? { writing: { ...writing, slot: to } } : {}),
+    ...(caret?.slot === NEW_SLOT ? { caret: { ...caret, slot: to } } : {}),
+  };
+}
+
 /**
  * A draft the page can show again: on screen, in the list, or the new slot. A page reload drops the
  * rest anyway, so they do not hold the pull. Before the list first comes every draft counts.
  */
-export function holdsReachable(d: Drafts): boolean {
-  const { listed } = d;
+export function holdsReachable(
+  d: Drafts,
+  slot: string,
+  listed: readonly string[] | undefined,
+): boolean {
   return [...d.texts.keys()].some(
-    (slot) =>
-      listed === undefined || slot === d.place.slot || slot === NEW_SLOT || listed.has(slot),
+    (k) => listed === undefined || k === slot || k === NEW_SLOT || listed.includes(k),
   );
 }
 
-const rename = (d: Drafts, place: Place): Drafts => {
-  const from = d.place.slot;
-  const to = place.slot;
-  const text = d.texts.get(from);
-  const texts = text === undefined ? d.texts : put(put(d.texts, from, ""), to, text);
-  const { writing, caret } = d;
-  return {
-    ...d,
-    place,
-    texts,
-    ...(writing?.slot === from ? { writing: { ...writing, slot: to } } : {}),
-    ...(caret?.slot === from ? { caret: { ...caret, slot: to } } : {}),
-  };
-};
-
-export function reduceDrafts(d: Drafts, e: DraftEvent): Drafts {
+export function reduceDrafts(d: Drafts, at: Screen, e: DraftEvent): Drafts {
   switch (e.kind) {
-    case "moved": {
-      const how = movement(d.place, e.place);
-      if (how === "stay") return d.place.visit === e.place.visit ? d : { ...d, place: e.place };
-      if (how === "rename") return rename(d, e.place);
-      return { ...stopWriting(d), place: e.place };
-    }
-    case "listed":
-      return { ...d, listed: e.listed };
     case "typed":
-      return { ...d, texts: put(d.texts, d.place.slot, e.text) };
+      return { ...d, texts: put(d.texts, at.slot, e.text) };
     case "sent":
-      return { ...d, texts: put(d.texts, d.place.slot, "") };
+      return { ...d, texts: put(d.texts, at.slot, "") };
     case "voice_start": {
-      const text = d.texts.get(d.place.slot) ?? "";
+      const text = d.texts.get(at.slot) ?? "";
       return {
         ...d,
         writing: {
           session: e.session,
-          slot: d.place.slot,
+          slot: at.slot,
+          visit: at.visit,
           before: text.slice(0, e.start),
           after: text.slice(e.end),
         },

@@ -2,16 +2,25 @@ import { expect, test } from "vite-plus/test";
 import {
   type DraftEvent,
   type Drafts,
-  emptyDrafts,
   holdsReachable,
-  movement,
   NEW_SLOT,
+  noDrafts,
+  onScreen,
   reduceDrafts,
+  renamed,
+  type Screen,
 } from "./drafts.ts";
 
-const run = (d: Drafts, ...events: DraftEvent[]) => events.reduce(reduceDrafts, d);
-const at = (visit: number, slot: string) => ({ visit, slot });
+const at = (visit: number, slot: string, shown = true): Screen => ({ visit, slot, shown });
+const run = (d: Drafts, where: Screen, ...events: DraftEvent[]) =>
+  events.reduce((x, e) => onScreen(reduceDrafts(x, where, e), where), d);
 const typed = (text: string): DraftEvent => ({ kind: "typed", text });
+const start = (session = "v-1", from = 0, to = from): DraftEvent => ({
+  kind: "voice_start",
+  session,
+  start: from,
+  end: to,
+});
 const heard = (text: string, done = false, session = "v-1"): DraftEvent => ({
   kind: "voice_text",
   session,
@@ -19,79 +28,67 @@ const heard = (text: string, done = false, session = "v-1"): DraftEvent => ({
   done,
 });
 
-test("a slot change in the same visit from the new conversation is its rename; anything else leaves", () => {
-  expect(movement(at(1, NEW_SLOT), at(1, "c9"))).toBe("rename");
-  expect(movement(at(1, NEW_SLOT), at(2, "c9"))).toBe("leave");
-  expect(movement(at(1, "c1"), at(1, "c2"))).toBe("leave");
-  expect(movement(at(1, "c1"), at(2, "c1"))).toBe("stay");
-});
-
 test("the rename takes the draft, the session writing and the caret to the id", () => {
-  const d = run(
-    emptyDrafts(at(1, NEW_SLOT), new Set(["c1"])),
-    typed("前後"),
-    { kind: "voice_start", session: "v-1", start: 1, end: 1 },
-    heard("中"),
-    { kind: "moved", place: at(1, "c9") },
-    heard("中間"),
+  const d = renamed(
+    run(noDrafts, at(1, NEW_SLOT), typed("前後"), start("v-1", 1), heard("中")),
+    "c9",
   );
-  expect([...d.texts]).toEqual([["c9", "前中間後"]]);
-  const done = reduceDrafts(d, heard("中間了", true));
+  const there = run(d, at(1, "c9"), heard("中間"));
+  expect([...there.texts]).toEqual([["c9", "前中間後"]]);
+  const done = reduceDrafts(there, at(1, "c9"), heard("中間了", true));
   expect(done.caret).toEqual({ slot: "c9", at: 4, finalNo: 1 });
   expect(done.writing).toBeUndefined();
 });
 
-test("leaving stops the writing: the draft keeps what was heard, later text of that session is let go", () => {
-  const d = run(
-    emptyDrafts(at(1, "c1"), new Set(["c1", "c2"])),
-    typed("草稿"),
-    { kind: "voice_start", session: "v-1", start: 2, end: 2 },
-    heard("語音"),
-    { kind: "moved", place: at(2, "c2") },
-    heard("語音後來", true),
+test.each([
+  ["another conversation", at(2, "c2")],
+  ["the same conversation's draft off the page (scripts, plugins)", at(1, "c1", false)],
+])("%s ends the writing: the draft keeps what was heard, nothing later lands", (_, away) => {
+  const d = onScreen(
+    run(noDrafts, at(1, "c1"), typed("草稿"), start("v-1", 2), heard("語音")),
+    away,
   );
-  expect(d.texts.get("c1")).toBe("草稿語音");
-  expect(d.caret).toBeUndefined();
+  expect(d.writing).toBeUndefined();
+  const later = run(d, at(3, "c1"), heard("語音後來", true));
+  expect(later.texts.get("c1")).toBe("草稿語音");
+  expect(later.caret).toBeUndefined();
 });
 
-test("leaving and list changes keep every draft; only drafts the page can show again hold the pull", () => {
-  const d = run(
-    emptyDrafts(at(1, "c1"), new Set(["c1", "c2"])),
-    typed("甲"),
-    { kind: "moved", place: at(2, NEW_SLOT) },
-    typed("新"),
-    { kind: "moved", place: at(2, "c9") },
-    typed("新的"),
-    { kind: "moved", place: at(3, "c2") },
-    { kind: "listed", listed: new Set(["c2"]) },
-  );
-  expect([...d.texts]).toEqual([
+test("a conversation opened again keeps its session; the new conversation in another visit does not", () => {
+  const c1 = run(noDrafts, at(1, "c1"), start());
+  expect(onScreen(c1, at(2, "c1")).writing?.session).toBe("v-1");
+  const fresh = run(noDrafts, at(1, NEW_SLOT), start());
+  expect(onScreen(fresh, at(2, NEW_SLOT)).writing).toBeUndefined();
+});
+
+test("moving and list changes keep every draft; only drafts the page can show again hold the pull", () => {
+  const d = run(noDrafts, at(1, "c1"), typed("甲"));
+  const both = run(d, at(2, "c9"), typed("新的"));
+  expect([...both.texts]).toEqual([
     ["c1", "甲"],
     ["c9", "新的"],
   ]);
-  expect(holdsReachable(d)).toBe(false);
-  expect(holdsReachable(reduceDrafts(d, { kind: "listed", listed: new Set(["c1", "c2"]) }))).toBe(
-    true,
-  );
-  expect(holdsReachable(reduceDrafts(d, { kind: "moved", place: at(4, "c9") }))).toBe(true);
-  expect(holdsReachable(reduceDrafts(d, { kind: "listed", listed: undefined }))).toBe(true);
+  expect(holdsReachable(both, "c2", ["c2"])).toBe(false);
+  expect(holdsReachable(both, "c2", ["c1", "c2"])).toBe(true);
+  expect(holdsReachable(both, "c9", ["c2"])).toBe(true);
+  expect(holdsReachable(both, "c2", undefined)).toBe(true);
 });
 
 test("the new slot's draft holds the pull from anywhere", () => {
-  const d = run(emptyDrafts(at(1, NEW_SLOT), new Set(["c1"])), typed("新"), {
-    kind: "moved",
-    place: at(2, "c1"),
-  });
-  expect(holdsReachable(d)).toBe(true);
+  const d = run(noDrafts, at(1, NEW_SLOT), typed("新"));
+  expect(holdsReachable(d, "c1", ["c1"])).toBe(true);
 });
 
 test("sending empties the draft on screen only", () => {
-  const d = run(
-    emptyDrafts(at(1, "c1")),
-    typed("甲"),
-    { kind: "moved", place: at(2, "c2") },
-    typed("乙"),
-    { kind: "sent" },
-  );
+  const d = run(run(noDrafts, at(1, "c1"), typed("甲")), at(2, "c2"), typed("乙"), {
+    kind: "sent",
+  });
   expect([...d.texts]).toEqual([["c1", "甲"]]);
+});
+
+test("a message for a session that does not hold the writing changes nothing", () => {
+  const d = run(noDrafts, at(1, "c1"), typed("甲"), start("v-2", 1));
+  expect(
+    run(d, at(1, "c1"), heard("舊的", true, "v-1"), { kind: "voice_over", session: "v-1" }),
+  ).toBe(d);
 });

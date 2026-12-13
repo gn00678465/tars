@@ -1,8 +1,6 @@
-diff --git a/apps/web/src/voice/useVoice.ts b/apps/web/src/voice/useVoice.ts
-index 436fe0f..a52f48c 100644
 --- a/apps/web/src/voice/useVoice.ts
 +++ b/apps/web/src/voice/useVoice.ts
-@@ -324,7 +324,7 @@ function controller(
+@@ -317,7 +317,7 @@
  
      message: (m: ServerMessage) => {
        const s = current;

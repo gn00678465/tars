@@ -494,3 +494,195 @@ test("voice under way, another conversation opened: the text stays where it was 
   expect(p.area.value).toBe("甲語音");
   p.unmount();
 });
+
+const press = (p: Awaited<ReturnType<typeof drafted>>) =>
+  act(async () =>
+    p.root.querySelector<HTMLButtonElement>('button[aria-label="語音輸入"]')?.click(),
+  );
+const box = (p: Awaited<ReturnType<typeof drafted>>) => p.root.querySelector("textarea")?.value;
+
+test.each(["ack", "turn", "nack"] as const)(
+  "the %s of 甲's message after 新對話 was opened: the page stays, each draft where it was typed",
+  async (kind) => {
+    const p = await drafted();
+    await p.click("甲");
+    await p.snapshot(A, "甲");
+    await p.type("初");
+    await act(async () => button(p.root, "送出").click());
+    const s = p.asked("turn.submit");
+    await p.type("甲草稿");
+    await act(async () => p.nav("新對話")?.click());
+    await p.type("新草稿");
+    await p.receive(
+      kind === "turn"
+        ? server(
+            "turn",
+            { requestId: s?.p.requestId, state: "started", turn: "turn-9" },
+            { conv: A },
+          )
+        : server(kind, kind === "ack" ? { turn: "turn-9" } : { reason: "busy" }, {
+            re: s?.id ?? "",
+            conv: A,
+          }),
+    );
+    expect([p.here(), box(p)]).toEqual([undefined, "新草稿"]);
+    await p.click("甲");
+    expect(box(p)).toBe("甲草稿");
+    await act(async () => p.nav("新對話")?.click());
+    expect(box(p)).toBe("新草稿");
+    p.unmount();
+  },
+);
+
+test("the scripts page and back: every draft is still there, and still holds the pull", async () => {
+  await import("./components/scripts/ScriptsPage.tsx");
+  const p = await drafted();
+  await p.receive(server("status", { ...VOICE_STATUS, scriptsAwaiting: 1 }));
+  await p.type("新草稿");
+  await p.click("甲");
+  await p.snapshot(A, "甲");
+  await p.type("甲草稿");
+  await act(async () =>
+    [...p.root.querySelectorAll("button")]
+      .find((b) => b.textContent?.trim().startsWith("待核可腳本"))
+      ?.click(),
+  );
+  expect(p.root.querySelector("textarea")).toBeNull();
+  await act(async () => p.nav("新對話")?.click());
+  expect(box(p)).toBe("新草稿");
+  await p.click("甲");
+  expect(box(p)).toBe("甲草稿");
+  const area = p.root.querySelector("textarea") as HTMLTextAreaElement;
+  area.blur();
+  const title = p.root.querySelector(".top-bar .title") as HTMLElement;
+  drag(title, 150, true);
+  expect(p.root.querySelector(".pull-indicator")?.getAttribute("data-pull")).toBe("blocked");
+  touch(title, "touchcancel", [], [{ y: 250 }]);
+  p.unmount();
+});
+
+test.each(["ack", "turn"] as const)(
+  "the %s of a new conversation's message from an earlier visit: voice in this visit stays here",
+  async (kind) => {
+    installFakeAudio();
+    await import("./voice/capture.ts");
+    const p = await drafted();
+    await p.receive(server("status", VOICE_STATUS));
+    await p.type("初");
+    await act(async () => button(p.root, "送出").click());
+    const s = p.asked("turn.submit");
+    await p.click("甲");
+    await p.snapshot(A, "甲");
+    await act(async () => p.nav("新對話")?.click());
+    await press(p);
+    const re = p.asked("voice.start")?.id ?? "";
+    await p.receive(server("voice.ready", {}, { re }));
+    await p.receive(server("voice.text", { text: "另一段" }, { re }));
+    await p.receive(
+      kind === "turn"
+        ? server(
+            "turn",
+            { requestId: s?.p.requestId, state: "started", turn: "turn-9" },
+            { conv: X },
+          )
+        : server("ack", { turn: "turn-9" }, { re: s?.id ?? "", conv: X }),
+    );
+    await p.receive(server("voice.text", { text: "另一段話" }, { re }));
+    expect([p.here(), box(p), p.stops()]).toEqual([undefined, "另一段話", 0]);
+    await act(async () => p.nav("新對話")?.click());
+    expect(box(p)).toBe("另一段話");
+    await p.receive(server("conv.list.result", { convs: [conv(X, "丙"), conv(A, "甲")] }));
+    await p.click("丙");
+    expect(box(p)).toBe("");
+    p.unmount();
+  },
+);
+
+test.each([
+  ["voice.text", "text", 1],
+  ["voice.end", "end", 0],
+] as const)(
+  "乙 opened and a %s in one update: 甲 keeps the text on screen when it was left",
+  async (_, kind, stops) => {
+    installFakeAudio();
+    await import("./voice/capture.ts");
+    const p = await drafted();
+    await p.receive(server("status", VOICE_STATUS));
+    await p.click("甲");
+    await p.snapshot(A, "甲");
+    await press(p);
+    const re = p.asked("voice.start")?.id ?? "";
+    await p.receive(server("voice.ready", {}, { re }));
+    await p.receive(server("voice.text", { text: "可見" }, { re }));
+    const b = [...p.root.querySelectorAll<HTMLButtonElement>(".side-bar .conv")].find(
+      (x) => x.querySelector("b")?.textContent === "乙",
+    );
+    await act(async () => {
+      b?.click();
+      p.h
+        .last()
+        .receive(
+          kind === "text"
+            ? server("voice.text", { text: "晚到" }, { re })
+            : server("voice.end", { text: "晚到", state: "done", costUsd: 0 }, { re }),
+        );
+    });
+    expect([box(p), p.stops()]).toEqual(["", stops]);
+    await p.click("甲");
+    expect(box(p)).toBe("可見");
+    p.unmount();
+  },
+);
+
+test("an IME composing when another conversation opens, and a second page: each draft its own", async () => {
+  const p = await drafted();
+  const q = await drafted();
+  await p.click("甲");
+  await p.snapshot(A, "甲");
+  await q.click("甲");
+  await q.snapshot(A, "甲");
+  await q.type("另一頁");
+  await act(async () =>
+    p.area.dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true })),
+  );
+  await p.type("組字");
+  await p.click("乙");
+  await p.snapshot(B, "乙");
+  await act(async () =>
+    p.area.dispatchEvent(new CompositionEvent("compositionend", { bubbles: true, data: "組字" })),
+  );
+  expect(p.area.value).toBe("");
+  await p.click("甲");
+  expect([p.area.value, q.area.value]).toEqual(["組字", "另一頁"]);
+  p.unmount();
+  q.unmount();
+});
+
+test("stopped, then the new conversation's id, then the final text: it lands there, the caret after it", async () => {
+  installFakeAudio();
+  await import("./voice/capture.ts");
+  const p = await drafted();
+  await p.receive(server("status", VOICE_STATUS));
+  await p.type("初");
+  await act(async () => button(p.root, "送出").click());
+  const s = p.asked("turn.submit");
+  await press(p);
+  const re = p.asked("voice.start")?.id ?? "";
+  await p.receive(server("voice.ready", {}, { re }));
+  await vi.waitFor(() => expect(p.line()).toBe(LISTENING));
+  await p.receive(server("voice.text", { text: "暫定" }, { re }));
+  await act(async () =>
+    p.root.querySelector<HTMLButtonElement>('button[aria-label="停止錄音"]')?.click(),
+  );
+  await act(async () => vi.advanceTimersByTimeAsync(250));
+  expect(p.stops()).toBe(1);
+  await p.receive(server("ack", { turn: "turn-9" }, { re: s?.id ?? "", conv: X }));
+  await p.receive(server("voice.end", { text: "定稿", state: "done", costUsd: 0 }, { re }));
+  await act(async () => vi.advanceTimersByTimeAsync(40));
+  expect([p.area.value, p.area.selectionStart, document.activeElement === p.area]).toEqual([
+    "定稿",
+    2,
+    true,
+  ]);
+  p.unmount();
+});

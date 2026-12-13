@@ -56,10 +56,11 @@ export interface Voice {
   readonly start: () => string | undefined;
   readonly stop: () => void;
   /**
-   * The page left the conversation the session began in: the session ends at once (DISCARDED
-   * says so), or with none, a failure said for that conversation goes.
+   * `writer` is the session App lets write into the draft on screen, and `moved` says another
+   * conversation was opened: a session that is not the writer ends at once (DISCARDED says so);
+   * with none under way, a move takes away a failure said for the conversation before.
    */
-  readonly left: () => void;
+  readonly keep: (writer: string | undefined, moved: boolean) => void;
   /** Clears a note or failure. */
   readonly dismiss: () => void;
 }
@@ -117,7 +118,7 @@ export function useVoice(o: VoiceOptions): Voice {
     level,
     start: c.start,
     stop: c.stop,
-    left: c.left,
+    keep: c.keep,
     dismiss: c.dismiss,
   };
 }
@@ -305,9 +306,10 @@ function controller(
   return {
     start,
     stop,
-    left: () => {
-      if (current !== undefined) abandon(current, { kind: "note", text: DISCARDED });
-      else if (shown.kind === "failed") show(IDLE);
+    keep: (writer: string | undefined, moved: boolean) => {
+      if (current !== undefined && current.id !== writer)
+        abandon(current, { kind: "note", text: DISCARDED });
+      else if (current === undefined && moved && shown.kind === "failed") show(IDLE);
     },
     dismiss: () => {
       if (shown.kind === "note" || shown.kind === "failed") show(IDLE);

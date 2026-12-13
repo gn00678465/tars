@@ -1,14 +1,7 @@
-import { type ReactNode, useEffect, useLayoutEffect, useReducer, useRef, useState } from "react";
+import { type ReactNode, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { type ServerMessage, TEXT_BYTES, type VoiceMode, type WireStatus } from "@tars/protocol";
 import { ASKING, LISTENING, STOPPING, unavailable } from "../voice/text.ts";
-import {
-  emptyDrafts,
-  holdsReachable,
-  movement,
-  NEW_SLOT,
-  type Place,
-  reduceDrafts,
-} from "../voice/drafts.ts";
+import type { DraftEvent } from "../voice/drafts.ts";
 import { useVoice, type Voice, type VoiceKind } from "../voice/useVoice.ts";
 import { Icon } from "./Icon.tsx";
 import { InputGroup, InputGroupAddon, InputGroupTextarea } from "./ui/input-group.tsx";
@@ -48,13 +41,24 @@ const micTitle = (status: WireStatus["voice"], off: string | undefined) => {
   return off ?? "語音輸入";
 };
 
-const NEW_PLACE: Place = { visit: 0, slot: NEW_SLOT };
+/** The draft on screen, held by App (state.drafts). */
+export interface ComposerDraft {
+  readonly text: string;
+  /** state.visits: changes each time a conversation is opened. */
+  readonly visit: number;
+  /** The voice session that may write into this draft. */
+  readonly writer: string | undefined;
+  /** Where the last voice.end done left the caret; here: in the draft on screen. */
+  readonly caret:
+    | { readonly at: number; readonly finalNo: number; readonly here: boolean }
+    | undefined;
+  readonly edit: (e: DraftEvent) => void;
+}
 
 /**
  * The composer (mobile-01, 06, 11, desktop-01): the text, the / menu above it, and the toolbar
  * under it: the run setup (mode, model), the context ring, the microphone and the send button,
- * which stops the turn while one runs. Never remounted per conversation: it keeps each one's
- * unsent text, in memory only.
+ * which stops the turn while one runs. Its text is App's draft for the conversation on screen.
  */
 export function Composer(props: {
   /** Each change gives the text box the focus: a new conversation was started. */
@@ -84,27 +88,11 @@ export function Composer(props: {
   /** The context ring (ContextRing), right of the room; hidden while recording. */
   ring?: ReactNode;
   voice?: ComposerVoice;
-  /** The conversation on screen, whose draft the box shows. */
-  place?: Place;
-  /** The conversations the list shows, once it came: a draft for one gone from it is dropped. */
-  listed?: readonly string[];
-  /** Whether any draft holds text or voice is under way, each time that changes. */
-  onDraft?: (draft: boolean) => void;
+  draft: ComposerDraft;
+  onVoicing?: (voicing: boolean) => void;
 }) {
   const v = props.voice;
-  const place = props.place ?? NEW_PLACE;
-  const [drafts, dispatch] = useReducer(reduceDrafts, undefined, () =>
-    emptyDrafts(place, setOf(props.listed)),
-  );
-  // Taken in the render that sees them, so no message of a session can reach a draft the page
-  // already left (React's "storing information from previous renders").
-  if (!sameIds(drafts.listed, props.listed))
-    dispatch({ kind: "listed", listed: setOf(props.listed) });
-  if (drafts.place.visit !== place.visit || drafts.place.slot !== place.slot)
-    dispatch({ kind: "moved", place });
-  const text = drafts.texts.get(place.slot) ?? "";
-  const slotNow = useRef(place.slot);
-  slotNow.current = place.slot;
+  const { text, edit } = props.draft;
   // Esc closes the menu until the text changes.
   const [closed, setClosed] = useState(false);
   const [index, setIndex] = useState(0);
@@ -118,7 +106,7 @@ export function Composer(props: {
     setRefused(undefined);
   };
   const change = (next: string) => {
-    dispatch({ kind: "typed", text: next });
+    edit({ kind: "typed", text: next });
     reset();
   };
   const micOff = props.blocked ?? unavailable(v?.status, true, v?.live ?? false);
@@ -130,49 +118,53 @@ export function Composer(props: {
     send: (kind, p) => v?.send(kind, p),
     subscribe: (on) => v?.subscribe(on) ?? (() => undefined),
     onText: (session, said, done) => {
-      dispatch({ kind: "voice_text", session, text: said, done });
+      edit({ kind: "voice_text", session, text: said, done });
       reset();
     },
-    onEnd: (session) => dispatch({ kind: "voice_over", session }),
+    onEnd: (session) => edit({ kind: "voice_over", session }),
   });
   const pressMic = () => {
     const el = input.current;
     const session = voice.start();
     if (session === undefined) return;
-    dispatch({
+    edit({
       kind: "voice_start",
       session,
       start: el?.selectionStart ?? text.length,
       end: el?.selectionEnd ?? text.length,
     });
   };
-  const was = useRef(place);
-  const { left } = voice;
+  const { writer, visit, caret } = props.draft;
+  const seenVisit = useRef(visit);
+  const { keep } = voice;
   useLayoutEffect(() => {
-    if (movement(was.current, place) === "leave") left();
-    was.current = place;
-  }, [place, left]);
-  const caretNow = useRef(drafts.caret);
-  caretNow.current = drafts.caret;
-  const finalNo = drafts.caret?.finalNo;
+    const moved = seenVisit.current !== visit;
+    seenVisit.current = visit;
+    keep(writer, moved);
+  }, [writer, visit, keep]);
+  const caretNow = useRef(caret);
+  caretNow.current = caret;
+  const finalNo = caret?.finalNo;
+  // A final text placed before this mount (the composer was off the page) is not placed again.
+  const placed = useRef(finalNo);
   useEffect(() => {
-    if (finalNo === undefined) return;
+    if (finalNo === undefined || finalNo === placed.current) return;
+    placed.current = finalNo;
     const frame = requestAnimationFrame(() => {
-      const caret = caretNow.current;
-      if (caret === undefined || slotNow.current !== caret.slot) return;
+      const now = caretNow.current;
+      if (now?.here !== true) return;
       input.current?.focus();
-      input.current?.setSelectionRange(caret.at, caret.at);
+      input.current?.setSelectionRange(now.at, now.at);
     });
     return () => cancelAnimationFrame(frame);
   }, [finalNo]);
   const listening = voice.phase.kind === "listening";
   const voicing = listening || voice.phase.kind === "connecting" || voice.phase.kind === "stopping";
-  const unsent = holdsReachable(drafts) || voicing;
-  const { onDraft } = props;
+  const { onVoicing } = props;
   useEffect(() => {
-    onDraft?.(unsent);
-  }, [onDraft, unsent]);
-  useEffect(() => () => onDraft?.(false), [onDraft]);
+    onVoicing?.(voicing);
+  }, [onVoicing, voicing]);
+  useEffect(() => () => onVoicing?.(false), [onVoicing]);
 
   useEffect(() => {
     if ((props.focus ?? 0) > 0) input.current?.focus();
@@ -225,7 +217,7 @@ export function Composer(props: {
     const bytes = new TextEncoder().encode(out).length;
     if (bytes > TEXT_BYTES) return setRefused(tooLong(bytes));
     props.onSend(out);
-    dispatch({ kind: "sent" });
+    edit({ kind: "sent" });
     reset();
   };
   const move = (by: number) => {
@@ -436,10 +428,3 @@ function VoiceLine({ voice }: { voice: Voice }) {
     </div>
   );
 }
-
-const setOf = (ids: readonly string[] | undefined) =>
-  ids === undefined ? undefined : new Set<string>(ids);
-const sameIds = (had: ReadonlySet<string> | undefined, ids: readonly string[] | undefined) =>
-  had === undefined || ids === undefined
-    ? had === ids
-    : had.size === ids.length && ids.every((id) => had.has(id));

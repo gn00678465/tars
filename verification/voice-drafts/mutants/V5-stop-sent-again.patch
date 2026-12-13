@@ -1,8 +1,6 @@
-diff --git a/apps/web/src/voice/useVoice.ts b/apps/web/src/voice/useVoice.ts
-index 436fe0f..f2ddfb9 100644
 --- a/apps/web/src/voice/useVoice.ts
 +++ b/apps/web/src/voice/useVoice.ts
-@@ -177,7 +177,6 @@ function controller(
+@@ -176,7 +176,6 @@
      opts.current.onEnd(s.id);
    };
    const sendStopOnce = (s: Session): boolean => {
