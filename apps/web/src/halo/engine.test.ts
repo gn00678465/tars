@@ -184,3 +184,25 @@ test("with no canvas context at all the sweep still runs its course and ends", (
   expect(frames.pending()).toBe(0);
   expect(container.classList.contains("halo-active")).toBe(false);
 });
+
+test("a WebGL2 context lost between sweeps: the next one plays on the 2D canvas", () => {
+  const drawn = fake2d();
+  const frames = fakeFrames();
+  const flat2d = flatCanvas.getContext("2d");
+  let lost = false;
+  const gl = new Proxy(
+    { isContextLost: () => lost },
+    { get: (o, k) => (k in o ? o[k as keyof typeof o] : () => true) },
+  );
+  vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockImplementation(((kind: string) =>
+    kind === "webgl2" ? gl : kind === "2d" ? flat2d : null) as never);
+  const engine = createHaloEngine(container, glCanvas, flatCanvas);
+  engine.play(PLAY);
+  expect([glCanvas.hidden, flatCanvas.hidden]).toEqual([false, true]);
+  engine.stop();
+  lost = true;
+  engine.play(PLAY);
+  expect([glCanvas.hidden, flatCanvas.hidden]).toEqual([true, false]);
+  frames.run(0, 300);
+  expect(drawn.gradients.length).toBeGreaterThan(5);
+});

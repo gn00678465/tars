@@ -547,10 +547,10 @@ node tools/visual/wiki.ts
 
 ### 光環與特效設定
 
-- 光環（`src/halo/`）只疊一層半透明的色環在畫面上，不截圖頁面，也不扭曲或分色。有 WebGL2 時用 shader，沒有時用 2D canvas。canvas 用 `hidden` 屬性顯示與隱藏，`pointer-events: none`、`aria-hidden`，平常不建 context，也不跑 rAF。繪圖在 `engine.ts`，是另外的 chunk，掛上時就先載入。
+- 光環（`src/halo/`）只疊一層半透明的色環在畫面上，不截圖頁面，也不扭曲或分色。有 WebGL2 時用 shader，沒有時用 2D canvas。WebGL2 的 context 失效後，下一次播放改用 2D canvas。canvas 用 `hidden` 屬性顯示與隱藏，`pointer-events: none`、`aria-hidden`，平常不建 context，也不跑 rAF。繪圖在 `engine.ts`，是另外的 chunk，掛上時就先載入。
 - 減少動態效果時，光環縮短到 600 ms、強度減半、半徑不動，邊框也不閃。
 - 要讓某個邊框在光環經過時亮起，加 `data-halo-border`。邊框平常不是 `--line` 時，另外設 `--halo-base-border`。每一幀的亮度由 `engine.ts` 寫進 `--halo-glint`，這是 CSP 規則唯一的 CSSOM 例外，`ui.test.ts` 鎖住只有這個屬性、只在這個檔案。
-- 特效設定（配色、光環起點、轉寫模式）存在瀏覽器的 localStorage，key 是 `tars.effects.v1`，不經過本機端。欄位壞掉或缺少時，那一欄回到預設（aurora、bottom-arc、SMART）。改了欄位的意思就換 key 的版本號。
+- 特效設定（配色、光環起點、轉寫模式）存在瀏覽器的 localStorage，key 是 `tars.effects.v1`，不經過本機端。欄位壞掉或缺少時，那一欄回到預設（aurora、bottom-arc、SMART）。改了欄位的意思就換 key 的版本號。另一個分頁改了或清空 localStorage，這一頁的 `useEffectSettings()` 也會更新。
 - 其他程式讀設定用 `src/settings/effects.ts` 的 `readEffects()` 或 `useEffectSettings()`。播放光環用 App 裡 `ShockwaveHalo` 的 ref：`trigger(point?)`，`point` 是視窗座標，mic-radial 從那裡擴散；沒給時從底部掃上來。
 
 改了 `src/halo/`、`src/components/settings/` 或 App 掛光環的位置之後跑：
@@ -560,7 +560,7 @@ cd apps/web
 node tools/visual/halo.ts
 ```
 
-- 系統要求深色與淺色各跑一次（頁面固定是深色，`html.dark`）。從側欄進特效設定、按「預覽」：播放中只有一個 canvas 顯示，對讀屏隱藏、不接指標，點下面的選項照常有效；播完兩個 canvas 都隱藏，沒有殘留的閃光。選的配色與起點重新載入後還在。手機寬度不橫向溢位；減少動態效果時 600 ms 內播完。CSP 違規或 page error 都算失敗。
+- 系統要求深色與淺色各跑一次（頁面固定是深色，`html.dark`）。從側欄進特效設定、按「預覽」：播放中只有一個 canvas 顯示，對讀屏隱藏、不接指標，點下面的選項照常有效；播完兩個 canvas 都隱藏，沒有殘留的閃光。選的配色與起點重新載入後還在。手機寬度不橫向溢位。平板寬度（900 px）抽屜收起後，設定頁有返回鍵，按下回到對話。減少動態效果時 600 ms 內播完。CSP 違規或 page error 都算失敗。
 - 截圖在 `.visual/halo/`：設定頁，以及四種配色與兩種起點播放中的樣子。
 
 ## 手動驗收

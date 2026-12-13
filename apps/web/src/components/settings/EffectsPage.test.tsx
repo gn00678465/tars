@@ -13,11 +13,15 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-async function page(phone = false) {
+async function page(phone = false, back = phone) {
   const previews: (Point | null)[] = [];
   const backs: number[] = [];
   const r = await render(
-    <EffectsPage phone={phone} onBack={() => backs.push(1)} onPreview={(p) => previews.push(p)} />,
+    <EffectsPage
+      phone={phone}
+      {...(back ? { onBack: () => backs.push(1) } : {})}
+      onPreview={(p) => previews.push(p)}
+    />,
   );
   const group = (name: string) => {
     const g = [...r.root.querySelectorAll('[role="radiogroup"]')].find(
@@ -79,11 +83,30 @@ test("預覽 plays from the bottom, or from the button itself under mic-radial",
   expect(p.previews).toEqual([null, { x: 730, y: 97 }]);
 });
 
-test("on a phone, a back button; on a desktop, none", async () => {
+test("a back button when there is somewhere to go back to, on a phone or a tablet", async () => {
   const desk = await page(false);
   expect(desk.root.querySelector('[aria-label="返回"]')).toBeNull();
   desk.unmount();
-  const phone = await page(true);
-  await press(phone.root.querySelector('[aria-label="返回"]') as HTMLButtonElement);
-  expect(phone.backs).toEqual([1]);
+  for (const phone of [true, false]) {
+    const p = await page(phone, true);
+    await press(p.root.querySelector('[aria-label="返回"]') as HTMLButtonElement);
+    expect(p.backs).toEqual([1]);
+    p.unmount();
+  }
+});
+
+test("a choice made in another tab shows here, and so does that tab clearing storage", async () => {
+  const p = await page();
+  const fromElsewhere = async (key: string | null, newValue: string | null) =>
+    act(async () => {
+      if (key === null) localStorage.clear();
+      else localStorage.setItem(key, newValue ?? "");
+      window.dispatchEvent(
+        new StorageEvent("storage", { key, newValue, storageArea: localStorage }),
+      );
+    });
+  await fromElsewhere(EFFECTS_KEY, JSON.stringify({ palette: "spark" }));
+  expect(p.checked("配色")).toBe("星芒");
+  await fromElsewhere(null, null);
+  expect(p.checked("配色")).toBe("極光");
 });

@@ -4,7 +4,9 @@ import { afterEach, expect, test, vi } from "vite-plus/test";
 import { App } from "./App.tsx";
 import { fake2d, fakeFrames } from "./halo/fake.ts";
 import { render } from "./render.ts";
+import { EFFECTS_KEY } from "./settings/effects.ts";
 import { server, socketHarness } from "./testing.ts";
+import { LIST, STATUS } from "./wiki/fixtures.ts";
 
 afterEach(() => {
   document.body.innerHTML = "";
@@ -84,4 +86,86 @@ test("預覽 plays the halo over the app, with the colour picked", async () => {
   frames.run(0, 1008);
   expect(canvases.every((c) => (c as HTMLCanvasElement).hidden)).toBe(true);
   expect(shell.classList.contains("halo-active")).toBe(false);
+});
+
+const widthIs = (width: number) =>
+  vi.stubGlobal("matchMedia", (q: string) => ({
+    matches: width <= Number(/max-width: (\d+)px/.exec(q)?.[1]),
+    addEventListener: () => undefined,
+    removeEventListener: () => undefined,
+  }));
+
+test.each([767, 768, 1023])(
+  "at %ipx the drawer closes on the page, which offers 返回 back to the chat",
+  async (width) => {
+    widthIs(width);
+    await page();
+    await act(async () =>
+      (document.querySelector('[aria-label="展開對話列表"]') as HTMLElement).click(),
+    );
+    await act(async () => entry().click());
+    await settle();
+    await act(async () =>
+      (document.querySelector('main.fx-page [aria-label="返回"]') as HTMLButtonElement).click(),
+    );
+    expect(document.body.querySelector("main.fx-page")).toBeNull();
+    expect(document.body.querySelector(".top-bar")).not.toBeNull();
+  },
+);
+
+test("at 1024px the sidebar stays, and the page has no 返回", async () => {
+  widthIs(1024);
+  await page();
+  await act(async () => entry().click());
+  await settle();
+  expect(document.body.querySelector("main.fx-page")).not.toBeNull();
+  expect(document.body.querySelector('[aria-label="返回"]')).toBeNull();
+});
+
+test("opened from Knowledge, a page picked in the sidebar or 回到對話 leaves it", async () => {
+  const { h } = await page();
+  const asked = (kind: string) =>
+    h
+      .last()
+      .messages()
+      .findLast((m) => m.kind === kind)?.id;
+  await act(async () =>
+    h.last().receive(server("wiki.status.result", STATUS, { re: asked("wiki.status") })),
+  );
+  await act(async () => (byText("Knowledge") as HTMLButtonElement).click());
+  await act(async () =>
+    h.last().receive(server("wiki.list.result", LIST, { re: asked("wiki.list") })),
+  );
+  const fx = () => document.body.querySelector("main.fx-page");
+  await act(async () => entry().click());
+  await settle();
+  expect(fx()).not.toBeNull();
+  await act(async () => (document.querySelector('button[title="王小明"]') as HTMLElement).click());
+  expect(fx()).toBeNull();
+  await act(async () => entry().click());
+  await settle();
+  expect(fx()).not.toBeNull();
+  await act(async () => (byText("回到對話") as HTMLButtonElement).click());
+  expect(fx()).toBeNull();
+  expect(document.body.querySelector(".top-bar")).not.toBeNull();
+});
+
+test("a colour picked in another tab is the one checked here and the one 預覽 plays", async () => {
+  fake2d();
+  fakeFrames();
+  await page();
+  await act(async () => entry().click());
+  await settle();
+  await act(async () => {
+    const newValue = JSON.stringify({ palette: "spark" });
+    localStorage.setItem(EFFECTS_KEY, newValue);
+    window.dispatchEvent(
+      new StorageEvent("storage", { key: EFFECTS_KEY, newValue, storageArea: localStorage }),
+    );
+  });
+  await act(async () => (byText("預覽") as HTMLButtonElement).click());
+  await settle();
+  const checked = document.querySelector<HTMLInputElement>(".fx-page input:checked")?.value;
+  expect(checked).toBe("spark");
+  expect((document.querySelector(".app-shell") as HTMLElement).dataset.haloPalette).toBe("spark");
 });

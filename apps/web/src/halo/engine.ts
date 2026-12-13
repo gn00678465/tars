@@ -277,6 +277,8 @@ export function createHaloEngine(
   let glints: Glint[] = [];
 
   const pick = (): Renderer => {
+    // A lost context stays lost on its canvas: getContext hands back the same one.
+    if (renderer?.kind === "gl" && renderer.gl.isContextLost()) renderer = flat();
     renderer ??= glRenderer(glCanvas) ?? flat();
     return renderer;
   };

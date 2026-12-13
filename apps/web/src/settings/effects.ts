@@ -64,10 +64,18 @@ export function readEffects(): EffectSettings {
 
 const listeners = new Set<() => void>();
 
+/** Another tab's write or clear; this tab's own writes fire no storage event. */
+const onStorage = (e: StorageEvent) => {
+  if (e.key !== EFFECTS_KEY && e.key !== null) return;
+  for (const l of listeners) l();
+};
+
 const subscribe = (listener: () => void) => {
+  if (listeners.size === 0) window.addEventListener("storage", onStorage);
   listeners.add(listener);
   return () => {
     listeners.delete(listener);
+    if (listeners.size === 0) window.removeEventListener("storage", onStorage);
   };
 };
 

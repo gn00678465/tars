@@ -27,17 +27,23 @@ const failures: string[] = [];
 const results: string[] = [];
 const check = (ok: boolean, what: string) => (ok ? results : failures).push(what);
 
+/** Below 1024px the sidebar is a drawer; from 768px the page keeps its desktop layout. */
+const LOOKS = {
+  ...WIDTHS,
+  tablet: { viewport: { width: 900, height: 1180 }, isMobile: true, hasTouch: true },
+};
+
 const ENTRY = 'nav[aria-label="主要導覽"] button:has-text("特效設定")';
 const PREVIEW = 'main.fx-page button:has-text("預覽")';
 const choice = (name: string) => `label.fx-choice:has(.fx-name:text-is("${name}"))`;
 
 async function opened(
   scheme: "dark" | "light",
-  look: keyof typeof WIDTHS,
+  look: keyof typeof LOOKS,
   reduced: "reduce" | "no-preference" = "no-preference",
 ) {
   const context = await browser.newContext({
-    ...WIDTHS[look],
+    ...LOOKS[look],
     colorScheme: scheme,
     reducedMotion: reduced,
     locale: "zh-TW",
@@ -50,7 +56,7 @@ async function opened(
   await page.clock.setFixedTime(NOW);
   await page.goto(`${url}/?scene=1`, { waitUntil: "load" });
   await page.waitForTimeout(400);
-  if (look === "phone") await page.locator(drawer).click();
+  if (look !== "desktop") await page.locator(drawer).click();
   await page.locator(ENTRY).click();
   await page.locator("main.fx-page").waitFor();
   return { context, page };
@@ -168,6 +174,18 @@ for (const scheme of ["dark", "light"] as const) {
   const wide = await page.evaluate(() => document.documentElement.scrollWidth - innerWidth);
   check(wide <= 0, `phone 頁面不比螢幕寬（${wide}px）`);
   await violations(page, "phone");
+  await context.close();
+}
+
+{
+  const { context, page } = await opened("dark", "tablet");
+  await page.screenshot({ path: join(shots, "settings-dark-tablet.png") });
+  await page.locator('main.fx-page [aria-label="返回"]').click();
+  check(
+    (await page.locator("main.fx-page").count()) === 0,
+    "tablet 抽屜收起後，設定頁的返回回到對話",
+  );
+  await violations(page, "tablet");
   await context.close();
 }
 

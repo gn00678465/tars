@@ -76,7 +76,7 @@ const centreOf = (el: Element): Point => {
 
 export default function EffectsPage(props: {
   phone: boolean;
-  onBack: () => void;
+  onBack?: () => void;
   onPreview: (point: Point | null) => void;
 }) {
   const { phone } = props;
@@ -88,7 +88,7 @@ export default function EffectsPage(props: {
       aria-labelledby={`${id}-title`}
     >
       <header className="mcp-top">
-        {phone ? (
+        {props.onBack === undefined ? null : (
           <button className="mcp-icon-btn" type="button" aria-label="返回" onClick={props.onBack}>
             <svg
               className="mcp-glyph"
@@ -105,7 +105,7 @@ export default function EffectsPage(props: {
               <path d="m15 18-6-6 6-6" />
             </svg>
           </button>
-        ) : null}
+        )}
         <div className="mcp-title">
           <h1 id={`${id}-title`}>特效設定</h1>
           {phone ? null : <p>只存在這個瀏覽器，換裝置要重新設定</p>}

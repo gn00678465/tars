@@ -744,11 +744,15 @@ export function App({
                     wiki={wiki}
                     now={today}
                     dispatch={toWiki}
-                    onPicked={() => setDrawer(false)}
+                    onPicked={() => {
+                      setDrawer(false);
+                      setEffectsOn(false);
+                    }}
                   />
                 ),
                 onBack: () => {
                   setDrawer(false);
+                  setEffectsOn(false);
                   toWiki({ type: "view", view: "chat" });
                 },
               }
@@ -764,7 +768,7 @@ export function App({
             <Suspense fallback={null}>
               <EffectsPage
                 phone={phone}
-                onBack={() => setEffectsOn(false)}
+                {...(compact ? { onBack: () => setEffectsOn(false) } : {})}
                 onPreview={(point) => halo.current?.trigger(point)}
               />
             </Suspense>
