@@ -224,8 +224,8 @@ export function createGuardedFetch(opts: GuardedFetchOptions): McpFetch {
     )
       throw new TypeError("guardedFetch sends only string or URLSearchParams bodies");
 
-    let address: LookupAddress;
-    if (loopbackOrigin) address = { address: host, family: isIP(host) || 4 };
+    let addresses: readonly LookupAddress[];
+    if (loopbackOrigin) addresses = [{ address: host, family: isIP(host) || 4 }];
     else {
       const literal = isIP(host);
       const found: readonly LookupAddress[] = literal
@@ -241,7 +241,9 @@ export function createGuardedFetch(opts: GuardedFetchOptions): McpFetch {
         if (!allowed(a.address))
           throw new McpBlockedAddressError(host, blockedKind(a.address) ?? "不允許的");
       }
-      address = found[0] as LookupAddress;
+      // Every address was checked above; the connection tries them in order, so a host without an
+      // IPv6 route still reaches a server whose DNS lists IPv6 first.
+      addresses = found;
       if (signal?.aborted) throw abortReason(signal);
     }
 
@@ -290,10 +292,19 @@ export function createGuardedFetch(opts: GuardedFetchOptions): McpFetch {
           headers,
           agent: false,
           servername: secure && isIP(host) === 0 ? host : undefined,
-          lookup: ((_h: string, o: { all?: boolean } | undefined, cb: (...a: unknown[]) => void) =>
-            o?.all
-              ? cb(null, [{ address: address.address, family: address.family }])
-              : cb(null, address.address, address.family)) as never,
+          lookup: ((
+            _h: string,
+            o: { all?: boolean } | undefined,
+            cb: (...a: unknown[]) => void,
+          ) => {
+            const first = addresses[0] as LookupAddress;
+            return o?.all
+              ? cb(
+                  null,
+                  addresses.map((a) => ({ address: a.address, family: a.family })),
+                )
+              : cb(null, first.address, first.family);
+          }) as never,
         },
         (incoming) => {
           res = incoming;
