@@ -488,7 +488,6 @@ export function model(plan: readonly Action[]): Expected {
         if (busy) reach("idle-ends-turn");
         busy = false;
         turnIn = undefined;
-        if (pending?.acked === true) pending = undefined;
         return;
       case "away":
         if (page !== "chat") return;

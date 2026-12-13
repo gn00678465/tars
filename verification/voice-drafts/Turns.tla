@@ -99,15 +99,15 @@ Nack ==
   /\ UNCHANGED <<view, running, shown, told, sends>>
 
 (* status with turnRunning false, sent once nothing runs: a started turn   *)
-(* and a request acked are over.  A request not yet acked may still start. *)
+(* is over.  A request keeps its wait, acked or not: the page sends it     *)
+(* again until a named ack or its turn answers it (socket.ts).            *)
 Idle ==
   /\ (running = None \/ Variant = "stale")
   /\ told' = TRUE
   /\ IF Variant = "r2turn"
-       THEN UNCHANGED <<shown, pend>>
-       ELSE /\ shown' = "none"
-            /\ pend' = IF pend # NoPend /\ pend.acked THEN NoPend ELSE pend
-  /\ UNCHANGED <<view, running, err, sends>>
+       THEN UNCHANGED shown
+       ELSE shown' = "none"
+  /\ UNCHANGED <<view, pend, running, err, sends>>
 
 Next ==
   \/ \E c \in Slots : Open(c)

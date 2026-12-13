@@ -209,6 +209,8 @@ export interface State {
   readonly sentFrom?: { readonly visit: number; readonly conv?: string; readonly acked?: true };
   /** The composer's drafts and which voice session writes into which (voice/drafts.ts). */
   readonly drafts: Drafts;
+  /** The last visit of the new conversation that a reply named: its draft is now conv's. */
+  readonly follows?: { readonly visit: number; readonly conv: string };
   /** The submitting one is a form's ui.submit: the ui_show call it came from. */
   readonly form?: { readonly callId: string; readonly requestId: string };
   /** Why the last form sent was refused, shown under that form until it is sent again. */
@@ -1000,13 +1002,27 @@ const sentFromScreen = (s: State) =>
   s.sentFrom !== undefined &&
   (s.conv === undefined ? sentFromThisNewVisit(s) : s.sentFrom.conv === s.conv);
 
-/** status says no turn runs: a started turn shown here, and a request acked, are over. */
-const idle = (s: State): State => {
-  const shown = s.turn?.state === "started" ? withoutKeys(s, "turn", "running") : s;
-  return s.sentFrom?.acked === true ? withoutKeys(shown, "submitting", "sentFrom", "form") : shown;
-};
+/**
+ * status says no turn runs: a started turn shown here is over. A request acked plainly keeps its
+ * wait: the socket sends it again until a named ack or its turn says where it went.
+ */
+const idle = (s: State): State =>
+  s.turn?.state === "started" ? withoutKeys(s, "turn", "running") : s;
 
-const followed = (s: State, conv: string) => ({ conv, drafts: renamed(s.drafts, conv) });
+const followed = (s: State, conv: string) => ({
+  conv,
+  drafts: renamed(s.drafts, conv),
+  follows: { visit: s.visits ?? 0, conv },
+});
+
+/**
+ * An edit made on the new conversation's screen before it was renamed (both in one React update)
+ * belongs to the conversation it became: the owner did not leave it.
+ */
+const sourced = (s: State, e: DraftEvent): DraftEvent =>
+  "from" in e && e.from.slot === NEW_SLOT && s.follows?.visit === e.from.visit
+    ? { ...e, from: { ...e.from, slot: s.follows.conv } }
+    : e;
 
 /**
  * Every event, in the order it came: a session's writing ends in the same step as the move off its
@@ -1022,7 +1038,7 @@ export function reduce(s: State, e: Event): State {
 function step(s: State, e: Event): State {
   switch (e.type) {
     case "draft":
-      return { ...s, drafts: reduceDrafts(s.drafts, screenOf(s), e.e) };
+      return { ...s, drafts: reduceDrafts(s.drafts, screenOf(s), sourced(s, e.e)) };
     case "connection": {
       // Back after a drop: a decision sent but never acked may not have arrived. It can be sent
       // again (the local end answers already_decided if it had). One acked keeps waiting: no

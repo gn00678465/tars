@@ -180,7 +180,8 @@ export function usePullToRefresh(
       if (finger === undefined) return;
       const id = finger.id;
       if (![...e.changedTouches].some((x) => x.identifier === id)) return;
-      if (!ready) return back();
+      // A draft may have become reachable since the last move: the reload is decided here.
+      if (!ready || opts.current.draft()) return back();
       finger = undefined;
       busy = true;
       moveTo(REST_PX);

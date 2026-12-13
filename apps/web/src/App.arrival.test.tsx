@@ -7,9 +7,9 @@
  */
 import { act } from "react";
 import { afterEach, beforeAll, beforeEach, expect, test, vi } from "vite-plus/test";
-import { A, box, drafted, press, VOICE_STATUS } from "./app-harness.tsx";
+import { A, box, conv, drafted, press, VOICE_STATUS, X } from "./app-harness.tsx";
 import { button } from "./render.ts";
-import { server } from "./testing.ts";
+import { drag, server, touch } from "./testing.ts";
 import { installFakeAudio, removeFakeAudio } from "./voice/fake-audio.ts";
 
 beforeAll(async () => {
@@ -197,5 +197,83 @@ test("the microphone refused after 停止: that session is over, the next press 
       (m) => p.sent().filter((x) => x.kind === "voice.stop" && x.p.session === m.id).length,
     ),
   ]).toEqual([2, 1, [1, 0]]);
+  p.unmount();
+});
+
+test.each(["mic", "type"] as const)(
+  "the new conversation renamed by its ack in the same update as a %s: it stays where the user is",
+  async (mode) => {
+    installFakeAudio();
+    const p = await drafted();
+    await p.receive(server("status", VOICE_STATUS));
+    await p.type("初");
+    await send(p);
+    const s = p.asked("turn.submit");
+    await together(
+      p,
+      () => p.h.last().receive(server("ack", { turn: "turn-9" }, { re: s?.id ?? "", conv: X })),
+      () => {
+        if (mode === "mic")
+          p.root.querySelector<HTMLButtonElement>('button[aria-label="語音輸入"]')?.click();
+        else {
+          // oxlint-disable-next-line typescript/unbound-method
+          const set = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")?.set;
+          set?.call(p.area, "次");
+          p.area.dispatchEvent(new Event("input", { bubbles: true }));
+        }
+      },
+    );
+    expect([p.stops(), p.line().includes("切換了對話"), box(p)]).toEqual([
+      0,
+      false,
+      mode === "type" ? "次" : "",
+    ]);
+    await act(async () => p.nav("新對話")?.click());
+    expect(box(p)).toBe("");
+    p.unmount();
+  },
+);
+
+test.each([true, false])(
+  "a plain ack, a drop, and on the way back the idle status first (%s): the resent named ack still renames",
+  async (first) => {
+    const p = await drafted();
+    await p.type("初");
+    await send(p);
+    const s = p.asked("turn.submit");
+    await p.receive(server("ack", {}, { re: s?.id ?? "" }));
+    await p.type("草稿");
+    await act(async () => p.h.last().end(1006));
+    await act(async () => p.h.advance(2000));
+    await act(async () => p.h.last().ready());
+    await p.receive(server("relay.status", { online: true, localSince: 1 }));
+    if (first) await p.receive(server("status", VOICE_STATUS));
+    const r = p.asked("turn.submit");
+    expect(r?.p.requestId).toBe(s?.p.requestId);
+    await p.receive(server("ack", { turn: "turn-9" }, { re: r?.id ?? "", conv: A }));
+    if (!first) await p.receive(server("status", VOICE_STATUS));
+    expect([p.here(), box(p), p.asked("conv.open")?.conv]).toEqual(["甲", "草稿", A]);
+    p.unmount();
+  },
+);
+
+test("a pull let go after the draft's conversation came back to the list: no reload", async () => {
+  const p = await drafted();
+  await p.click("甲");
+  await p.type("留著");
+  await p.click("乙");
+  const list = (yes: boolean) =>
+    p.receive(server("conv.list.result", { convs: yes ? [conv(A, "甲")] : [] }));
+  await list(false);
+  const title = p.root.querySelector(".top-bar .title") as HTMLElement;
+  const shown = () => p.root.querySelector(".pull-indicator")?.getAttribute("data-pull");
+  p.area.blur();
+  await act(async () => drag(title, 150, true));
+  expect(shown()).toBe("ready");
+  await list(true);
+  await act(async () => touch(title, "touchend", [], [{ y: 250 }]));
+  expect(shown()).not.toBe("busy");
+  await p.click("甲");
+  expect(box(p)).toBe("留著");
   p.unmount();
 });

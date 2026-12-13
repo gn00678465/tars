@@ -107,7 +107,6 @@ export async function drive(
   const pages: Harness[] = [];
   const replied = new Set<string>();
   /** Requests a plain ack answered, their turn not yet told of. */
-  const acked = new Set<string>();
   const sessions: { page: Harness; id: string }[] = [];
   const h = () => pages.at(-1) as Harness;
   const receive = (m: ServerMessage) => h().last().receive(m);
@@ -222,10 +221,7 @@ export async function drive(
         const m = waiting();
         if (m === undefined || !online) return false;
         const requestId = String(m.p["requestId"]);
-        if (a.how === "plain") {
-          acked.add(requestId);
-          return delivered(server("ack", {}, { re: m.id }));
-        }
+        if (a.how === "plain") return delivered(server("ack", {}, { re: m.id }));
         replied.add(requestId);
         if (a.how === "nack") {
           const reason = REPLY_NACKS[a.reason % REPLY_NACKS.length];
@@ -255,9 +251,8 @@ export async function drive(
       }
       case "idle":
         if (!online) return false;
-        // The local end runs nothing: a turn acked and not yet told of is over too.
-        for (const id of acked) replied.add(id);
-        acked.clear();
+        // The local end runs nothing. A request acked plainly stays answerable: its resend gets
+        // the named ack (dispatch.ts), which a later reply here stands for.
         turn = undefined;
         return delivered(server("status", { ...STATUS, turnRunning: false }));
       case "away":

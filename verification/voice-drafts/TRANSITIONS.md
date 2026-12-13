@@ -159,10 +159,10 @@ App 一次只有一個請求在等（`submitting`），請求記得從哪個畫�
 | 可送出 | status turnRunning true | `status` 存下，`runBusy` 因此停用送出（另一個分頁的回合） | 不建模 | 不建模 | state.test「…runBusy(s)…回合進行中」（approval 與 status 一列） |
 | 可送出 | status turnRunning false | `idle` 不動（`state.ts:1004`}） | `Idle`（只在 `running = None` 時，見文末） | `case "idle"`（`voice-drafts.model.ts:486`） | oracle 隨機 |
 | 等回覆（來源在畫面上） | ack 不帶 turn | `sentFrom.acked = true`，繼續等（`state.ts:1135`） | `Plain` | `answer`：`plain`（`voice-drafts.model.ts:343`}） | oracle 隨機（reply plain） |
-| 等回覆（來源在畫面上） | ack 帶 turn | 結束等待；新對話的這次造訪改名，載入那個對話 | `Started` 前的回覆（`Turns.tla` 合併進 `Started`） | `answer`：`ack` | state.test「the reply to a message sent from this visit of the new conversation renames it…」 |
+| 等回覆（來源在畫面上） | ack 帶 turn | 結束等待；新對話的這次造訪改名，載入那個對話。同一次更新裡在改名前的畫面打字或按麥克風，算改名後那個對話的（`state.ts` `sourced`） | `Started` 前的回覆（`Turns.tla` 合併進 `Started`） | `answer`：`ack` | state.test「the reply to a message sent from this visit of the new conversation renames it…」；App 測試「the new conversation renamed by its ack in the same update as a %s…」 |
 | 等回覆（來源在畫面上） | turn started | 結束等待，畫面顯示回合進行中（`state.ts:747`） | `Started`（`OnScreen`） | `answer`：`started`，`busy = true` | oracle 隨機 |
 | 等回覆（來源在畫面上） | nack | 結束等待，顯示原因（`state.ts:1131`） | `Nack`（`OnScreen`，`err' = pend.from`） | `answer`：`nack` | state.test；oracle 隨機 |
-| 等回覆（來源在畫面上） | status turnRunning false | 還沒 ack：繼續等（本機端在 ack 前就設好 current，ack 前的 status 可能是送出前組的） | `Idle`：`~pend.acked` 不動 | `case "idle"`：`pending.acked` 才清 | `Turns.cfg` 的 `NotStuck` |
+| 等回覆（來源在畫面上） | status turnRunning false | 繼續等，ack 過的也一樣（本機端在 ack 前就設好 current，ack 前的 status 可能是送出前組的；ack 過的見「已 ack，等回合」） | `Idle`：`pend` 不動 | `case "idle"`：`pending` 不動 | `Turns.cfg` 的 `NotStuck` |
 | 等回覆（來源在畫面上） | 換對話 | 等待留著，變成「來源已離開」 | `Open(c)`：`pend.here = FALSE` | `move` | oracle「review r8: 甲's turn started and completed after 新對話 was opened…」 |
 | 等回覆（來源已離開） | turn started | 結束等待；回合不放到畫面上（`state.ts:698`}） | `Started`（`~OnScreen`，`shown` 不變；r2turn 違反 `TurnOnItsConversation`） | `answer`：`started-elsewhere` | App 測試「甲's turn started and completed after 新對話 was opened…」；oracle 同名歷程；mutant `V6-old-turn-on-screen` |
 | 等回覆（來源已離開） | nack | 結束等待，畫面不顯示拒絕 | `Nack`（`~OnScreen`；r2turn 違反 `RefusalOnItsConversation`） | `answer`：`refused-elsewhere` | App 測試「甲's message refused after 新對話 was opened…」 |
@@ -171,7 +171,7 @@ App 一次只有一個請求在等（`submitting`），請求記得從哪個畫�
 | 等回覆（來源已離開） | status turnRunning false | 同「來源在畫面上」 | `Idle` | `case "idle"` | oracle 隨機 |
 | 等回覆（來源已離開） | 回到來源 | 變回「來源在畫面上」（新對話除外：新的造訪不是送出的那次） | `Open(c)`：`here` 只在 `Send` 設定 | `move`；`here` 比對 `visit` | oracle「review r7 ①」 |
 | 已 ack，等回合 | turn started | 同上兩列，依來源 | `Started` | `answer`：`started` | oracle 隨機 |
-| 已 ack，等回合 | status turnRunning false | 結束等待（`state.ts:1006`） | `Idle`：`pend.acked` 時清掉 | `case "idle"`：`pending?.acked` | oracle 隨機；`NotStuck` |
+| 已 ack，等回合 | status turnRunning false | 繼續等。連線中，回合訊息一定比這個 status 先到；會走到這裡只有斷線漏掉回合訊息，這時 socket 會重送，等具名 ack（`socket.ts` transmit，`dispatch.ts` 從資料庫回） | `Idle`：`pend` 不動 | `case "idle"`：`pending` 不動；driver 之後的 reply 代表重送拿到的回覆 | App 測試「a plain ack, a drop, and on the way back the idle status first…」；oracle 隨機；`NotStuck` |
 | 畫面上的回合進行中 | turn completed、failed 等 | 回合結束，送出恢復 | `Completed`（`running = view`） | `case "completed"`（`voice-drafts.model.ts:480`） | oracle 隨機 |
 | 畫面上的回合進行中 | status turnRunning false | 回合結束（漏掉的 completed） | `Idle` | `case "idle"`：`idle-ends-turn` | App 測試「a started turn here and then a status with no turn running…」 |
 | 畫面上的回合進行中 | 換對話 | `open_conv` 清掉畫面的 `turn`；回合仍在本機端跑，completed 之後只結束它自己的對話 | `Open(c)`：`shown' = "none"` | `move`：`busy = false` | oracle「review r8: 甲's turn started and completed after 新對話…」 |
