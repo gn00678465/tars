@@ -469,10 +469,10 @@ function setEstimate(
   );
 }
 
-/** Reconcile: a reservation left by a dead process keeps its reserved amount as an estimate. */
+/** Reconcile: a reservation left becomes an estimate at its reserved amount, or its accrued cost. */
 export function settleReserved(db: Database): string[] {
   const turns =
-    // A transcription's reservation has no turn to sync; the UPDATE below still settles it.
+    // A voice session's reservation has no turn to sync; the UPDATE below still settles it.
     (
       db
         .query(
@@ -480,7 +480,11 @@ export function settleReserved(db: Database): string[] {
         )
         .all() as { turn_id: string }[]
     ).map((r) => r.turn_id);
-  db.run("UPDATE usage SET state = 'estimated', cost_source = 'estimate' WHERE state = 'reserved'");
+  db.run(
+    `UPDATE usage SET state = 'estimated', cost_source = 'estimate',
+       cost_usd = COALESCE(json_extract(price, '$.accruedUsd'), cost_usd)
+     WHERE state = 'reserved'`,
+  );
   for (const t of turns) syncTurnCost(db, t);
   return turns;
 }
@@ -523,9 +527,9 @@ export function limitReached(
 }
 
 /**
- * A transcription (serve/voice.ts) is billed per request, with no turn and no token price known
- * beforehand: it is held to the provider's two caps with an amount reserved up front, then
- * settled with the provider's own figure. The check and the reserved row commit in one
+ * A voice session (serve/voice.ts) is billed per session, with no turn and no token price: it is
+ * held to the provider's two caps with its longest session's estimate reserved up front, then
+ * settled with the estimate for the audio it sent. The check and the reserved row commit in one
  * immediate transaction, so two pages at once cannot both pass on the same room.
  */
 export function reserveVoice(
@@ -561,7 +565,7 @@ export function reserveVoice(
           v.model,
           v.reserveUsd,
           v.reserveUsd,
-          JSON.stringify({ kind: "voice", durationMs: v.durationMs }),
+          JSON.stringify({ kind: "voice", durationMs: v.durationMs, accruedUsd: 0 }),
           v.now.getTime(),
           utcDay(v.now),
           month(v.now),
@@ -572,36 +576,40 @@ export function reserveVoice(
 }
 
 /**
- * The transcription's end. The provider's cost is the figure; without one the reservation stays
- * as an estimate, as for a chat request that reported no usage. voided: refused with a status
- * before it ran, so nothing was charged.
+ * The cost a voice session has run up so far, kept on its reservation for reconcile: a session
+ * whose settleVoice failed, or whose process died, is booked at it instead of the reservation.
+ */
+export function accrueVoice(db: Database, usageId: number, costUsd: number): void {
+  db.run(
+    "UPDATE usage SET price = json_set(price, '$.accruedUsd', ?) WHERE id = ? AND state = 'reserved'",
+    [costUsd, usageId],
+  );
+}
+
+/**
+ * The voice session's end. Gemini Live is priced by the minute and reports no cost, so the
+ * figure is tars's estimate from the audio sent, with the tokens it reported if any. voided:
+ * it never reached the model, so nothing was charged.
  */
 export function settleVoice(
   db: Database,
   usageId: number,
   end:
     | {
-        readonly kind: "final";
-        readonly costUsd?: number;
+        readonly kind: "estimated";
+        readonly costUsd: number;
         readonly input?: number;
         readonly output?: number;
       }
-    | { readonly kind: "estimated" }
     | { readonly kind: "voided" },
 ): number {
   if (end.kind === "voided")
     db.run("UPDATE usage SET state = 'voided', cost_usd = 0, cost_source = 'none' WHERE id = ?", [
       usageId,
     ]);
-  else if (end.kind === "estimated" || end.costUsd === undefined)
-    db.run(
-      `UPDATE usage SET state = 'estimated', cost_usd = reserved_usd, cost_source = 'estimate'
-       WHERE id = ?`,
-      [usageId],
-    );
   else
     db.run(
-      `UPDATE usage SET state = 'final', cost_usd = ?, cost_source = 'provider',
+      `UPDATE usage SET state = 'estimated', cost_usd = ?, cost_source = 'estimate',
          uncached_input_tokens = ?, output_tokens = ? WHERE id = ?`,
       [end.costUsd, end.input ?? 0, end.output ?? 0, usageId],
     );

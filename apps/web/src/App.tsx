@@ -11,10 +11,11 @@ import {
 import { useAnnounce } from "./components/announce.ts";
 import { ArchiveToast } from "./components/ArchiveToast.tsx";
 import { Composer } from "./components/Composer.tsx";
+import { NEW_SLOT } from "./voice/drafts.ts";
 import { PullIndicator } from "./components/PullIndicator.tsx";
 import { ContextHint, ContinueHints } from "./components/ContinueHints.tsx";
 import { ContextRing, ContextSheet } from "./components/ContextSheet.tsx";
-import { COMPACT_FOCUS_CHARS, type QuestionAnswer } from "@tars/protocol";
+import { COMPACT_FOCUS_CHARS, type QuestionAnswer, type ServerMessage } from "@tars/protocol";
 import { ForkBanner, spendOf, type ForkFrom, type ModelRef } from "./components/ModelSheet.tsx";
 import { Sidebar, type Waiting } from "./components/ConversationList.tsx";
 import { Dock, dockItems, type DockLayout } from "./components/Dock.tsx";
@@ -157,16 +158,20 @@ export function App({
   const [tick, setTick] = useState(now);
 
   const waitingIds = useRef<readonly string[]>([]);
+  const [voiceSubscribers] = useState(() => new Set<(m: ServerMessage) => void>());
   useEffect(() => {
     waitingIds.current = waitingApprovals(state);
   }, [state]);
 
   useEffect(() => {
-    socket.listener = dispatch;
+    socket.listener = (e) => {
+      dispatch(e);
+      if (e.type === "message") for (const on of voiceSubscribers) on(e.m);
+    };
     socket.pending = () => waitingIds.current;
     socket.start();
     return () => socket.stop();
-  }, [socket]);
+  }, [socket, voiceSubscribers]);
 
   // The countdown on approval cards.
   useEffect(() => {
@@ -363,7 +368,8 @@ export function App({
     const frame = requestAnimationFrame(place);
     return () => cancelAnimationFrame(frame);
   }, [wikiOn, state.conv]);
-  // Whether the composer holds unsent text: a pull does not reload over it.
+  // Whether the composer holds unsent text in any conversation, or voice runs: a pull does not
+  // reload over it.
   const draft = useRef(false);
   const workspace = useRef<HTMLDivElement>(null);
   const pull = usePullToRefresh(thread, { page: workspace, draft: () => draft.current });
@@ -987,6 +993,8 @@ export function App({
                   )}
                   <Composer
                     focus={started}
+                    place={{ visit: state.visits ?? 0, slot: state.conv ?? NEW_SLOT }}
+                    {...(state.listed === true ? { listed: state.convs.map((c) => c.id) } : {})}
                     onDraft={(d) => {
                       draft.current = d;
                     }}
@@ -1069,12 +1077,11 @@ export function App({
                     voice={{
                       status: state.status?.voice,
                       live: state.connection === "open" && state.relay.online,
-                      view: state.conv ?? `new-${started}`,
-                      reply: state.voice,
-                      send: (r) => {
-                        const id = socket.send("voice.transcribe", r, state.conv);
-                        if (id !== undefined) dispatch({ type: "voice_sent", id });
-                        return id;
+                      send: (kind, p) =>
+                        socket.send(kind, p, kind === "voice.start" ? state.conv : undefined),
+                      subscribe: (on) => {
+                        voiceSubscribers.add(on);
+                        return () => void voiceSubscribers.delete(on);
                       },
                     }}
                     {...(models === undefined

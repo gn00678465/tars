@@ -1,5 +1,5 @@
 /**
- * A transcription's usage row has no turn (turn_id NULL, migration 12). Every reader of usage that
+ * A voice session's usage row has no turn (turn_id NULL, migration 12). Every reader of usage that
  * adds up money must count it: an INNER JOIN on turns would drop it. One test per kind of reader.
  */
 import type { Database } from "bun:sqlite";
@@ -10,6 +10,7 @@ import { resolvePaths } from "../../../src/core/paths.ts";
 import { CONFIG_TEMPLATE } from "../../../src/features/agent/config.ts";
 import { openDb } from "../../../src/features/agent/db.ts";
 import {
+  accrueVoice,
   limitReached,
   reconcileLedger,
   reserve,
@@ -45,7 +46,7 @@ const LIMITS = {
   cache_ttl: "5m" as const,
 };
 
-/** A transcription's reservation, as serve/voice.ts writes it: caps wide enough to pass. */
+/** A voice session's reservation, as serve/voice.ts writes it: caps wide enough to pass. */
 function voiceReserved(db: Database, reserveUsd: number, convId = ""): number {
   const r = reserveVoice(db, {
     provider: "openrouter",
@@ -54,17 +55,16 @@ function voiceReserved(db: Database, reserveUsd: number, convId = ""): number {
     reserveUsd,
     other: { period: 0, today: 0 },
     convId,
-    model: "openai/gpt-4o-transcribe",
-    durationMs: 6000,
+    model: "gemini-3.5-transcribe-live",
+    durationMs: 600_000,
   });
   if (!r.ok) throw new Error(r.reason);
   return r.usageId;
 }
 
-/** A finished transcription of `usd`, booked as serve/voice.ts books one. */
 function voiceRow(db: Database, usd: number, convId = ""): number {
-  const id = voiceReserved(db, 0.002, convId);
-  settleVoice(db, id, { kind: "final", costUsd: usd });
+  const id = voiceReserved(db, 0.09, convId);
+  settleVoice(db, id, { kind: "estimated", costUsd: usd });
   return id;
 }
 
@@ -81,7 +81,7 @@ const chatReserve = (db: Database, turnKind: "chat" | "sync", cfg = PROVIDER) =>
     now: NOW,
   });
 
-describe("a transcription with no turn counts in", () => {
+describe("a voice session with no turn counts in", () => {
   test("T130(d) the period's spend, so the stop line (budget_stopped) refuses a chat request", async () => {
     const { db } = await agentDb();
     // A daily cap above the stop line, so the stop line is the one reached.
@@ -123,7 +123,7 @@ describe("a transcription with no turn counts in", () => {
     const b = usageBoundary(db, "openrouter");
     expect(b.pending).toEqual([inFlight]);
     expect(spentAfterAdjust(db, "openrouter", PROVIDER, NOW, 2, b)).toBe(2.5);
-    settleVoice(db, inFlight, { kind: "final", costUsd: 0.25 });
+    settleVoice(db, inFlight, { kind: "estimated", costUsd: 0.25 });
     // The key says 2 was used; the transcription in flight then is on top: 2.25 > 0.25 local.
     expect(reconcileOpenRouter(db, PROVIDER, { limit: 10, remaining: 8 }, NOW, b)).toEqual({
       kind: "raised",
@@ -135,14 +135,17 @@ describe("a transcription with no turn counts in", () => {
     expect(spentAfterAdjust(db, "openrouter", PROVIDER, NOW, 3, later)).toBe(3);
   });
 
-  test("a start after a crash: a reservation left becomes the estimate, with no turn to update", async () => {
+  test("a start after a crash: a reservation left becomes the cost it accrued, with no turn to update", async () => {
     const { db } = await agentDb();
+    const id = voiceReserved(db, 0.5);
     voiceReserved(db, 0.5);
+    accrueVoice(db, id, 0.125);
     expect(reconcileLedger(db, NOW)).toEqual({ usage: 0, turns: 0 });
     expect(db.query("SELECT state, cost_usd FROM usage").all()).toEqual([
-      { state: "estimated", cost_usd: 0.5 },
+      { state: "estimated", cost_usd: 0.125 },
+      { state: "estimated", cost_usd: 0 },
     ]);
-    expect(spent(db, "openrouter", PROVIDER, NOW)).toBe(0.5);
+    expect(spent(db, "openrouter", PROVIDER, NOW)).toBe(0.125);
   });
 
   test("tars cost: the provider's totals and the recent requests", async () => {
@@ -165,12 +168,31 @@ describe("a transcription with no turn counts in", () => {
       out.providers.find((p: { provider: string }) => p.provider === "openrouter"),
     ).toMatchObject({ spentUsd: 0.125, todayUsd: 0.125 });
     expect(out.recent).toMatchObject([
-      { model: "openai/gpt-4o-transcribe", state: "final", costUsd: 0.125, costSource: "provider" },
+      {
+        model: "gemini-3.5-transcribe-live",
+        state: "estimated",
+        costUsd: 0.125,
+        costSource: "estimate",
+      },
     ]);
   });
 });
 
 describe("T130(i) a start after a crash", () => {
+  test("a reservation from before accruedUsd (ded33a2's row) keeps its reserved amount, as ded33a2's reconcile did", async () => {
+    const { db } = await agentDb();
+    const id = voiceReserved(db, 0.09);
+    db.run("UPDATE usage SET price = ? WHERE id = ?", [
+      JSON.stringify({ kind: "voice", durationMs: 600_000 }),
+      id,
+    ]);
+    settleReserved(db);
+    settleReserved(db);
+    expect(db.query("SELECT state, cost_usd, cost_source FROM usage").all()).toEqual([
+      { state: "estimated", cost_usd: 0.09, cost_source: "estimate" },
+    ]);
+  });
+
   test("T130(i) a voice reservation and a turn's both settle as estimates; once only", async () => {
     const home = tempHome();
     const env = {
@@ -183,7 +205,8 @@ describe("T130(i) a start after a crash", () => {
     writeFileSync(paths.configFile, CONFIG_TEMPLATE);
     const db = await openDb(paths);
     const r = 0.375;
-    const voice = voiceReserved(db, r);
+    const voice = voiceReserved(db, 0.5);
+    accrueVoice(db, voice, r);
     const t = seedTurn(db);
     const chat = insertReserved(db, {
       turnId: t.turnId,

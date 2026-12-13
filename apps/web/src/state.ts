@@ -27,7 +27,6 @@ import {
   type DrawnEvent,
   type DrawnState,
 } from "./drawn/state.ts";
-import type { VoiceReply } from "./voice/useVoice.ts";
 import type {
   NackReason,
   Phase,
@@ -171,6 +170,11 @@ export interface State {
   readonly listed?: boolean;
   /** The open conversation; undefined is a new one. */
   readonly conv?: string;
+  /**
+   * How many times a conversation was opened (open_conv). conv changing while it stays the same is
+   * the new conversation getting its id, not another conversation: the composer's draft follows.
+   */
+  readonly visits?: number;
   readonly items: readonly WireItem[];
   readonly more: boolean;
   readonly running?: { readonly turn: string; readonly text: string };
@@ -206,9 +210,6 @@ export interface State {
   readonly turnTimes: Readonly<Record<string, TurnTime>>;
   /** The open conversation's thinking, while the page saw it. */
   readonly thoughts: readonly Thought[];
-  /** The last answer to this page's voice.transcribe, and the id of the one on its way. */
-  readonly voice?: VoiceReply;
-  readonly voiceSent?: string;
   readonly notices: readonly Notice[];
   readonly error?: string;
   readonly wiki: WikiState;
@@ -292,8 +293,6 @@ export type Event =
       readonly choice?: "approved" | "denied";
       readonly scope?: "conversation";
     }
-  /** voice.transcribe went: its nack is the hook's answer too. */
-  | { readonly type: "voice_sent"; readonly id: string }
   /** question.answer went (its id), or could not be sent at all (no id). */
   | { readonly type: "answering"; readonly questionId: string; readonly id?: string }
   /** approval.decide could not be sent at all: the card says so instead of waiting. */
@@ -512,8 +511,12 @@ function message(s: State, m: ServerMessage, at: number): State {
     case "text.part":
     case "tool.input.result":
       return s;
-    case "voice.result":
-      return m.re === undefined ? s : { ...s, voice: { re: m.re, result: m.p } };
+    // The microphone's own (useVoice), past the reducer: a session's messages come too fast for
+    // state that keeps only the last of them.
+    case "voice.ready":
+    case "voice.text":
+    case "voice.end":
+      return s;
     case "conv.access":
       return {
         ...s,
@@ -848,8 +851,6 @@ function message(s: State, m: ServerMessage, at: number): State {
           compactEnd: { state: "failed", nack: m.p.reason },
         };
       }
-      if (m.kind === "nack" && m.re !== undefined && m.re === s.voiceSent)
-        return { ...s, voice: { re: m.re, nack: m.p.reason } };
       const asked = s.questions.find((q) => q.answering !== undefined && q.answering === m.re);
       if (asked !== undefined) {
         const settled: QuestionCard =
@@ -1006,7 +1007,11 @@ export function reduce(s: State, e: Event): State {
         "compactReq",
         "compactEnd",
       );
-      const chat = { ...base, wiki: wikiReduce(s.wiki, { type: "view", view: "chat" }) };
+      const chat = {
+        ...base,
+        visits: (s.visits ?? 0) + 1,
+        wiki: wikiReduce(s.wiki, { type: "view", view: "chat" }),
+      };
       return e.conv === undefined ? chat : { ...chat, conv: e.conv };
     }
     case "submitted": {
@@ -1075,8 +1080,6 @@ export function reduce(s: State, e: Event): State {
             : c,
         ),
       };
-    case "voice_sent":
-      return { ...s, voiceSent: e.id };
     case "answering":
       return {
         ...s,

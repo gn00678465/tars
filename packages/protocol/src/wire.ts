@@ -418,7 +418,7 @@ export const wireStatus = z.strictObject({
    * turn.submit's fullAccess and pending.check: the page offers them only when this is here.
    */
   access: z.literal(true).optional(),
-  /** The local end takes voice.transcribe: ready, or why not. Absent from an older local end. */
+  /** The local end takes voice.start: ready, or why not. Absent from an older local end. */
   voice: wireVoiceStatus.optional(),
   /**
    * Submissions with gate 2's report attached, waiting for the owner's 入庫核可. Present when the

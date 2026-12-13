@@ -73,6 +73,13 @@ const DETAIL_LIMIT = 500;
 const TOKEN_RUN = /[A-Za-z0-9+/=_%]{16,}/g;
 const TOKEN_MARK = /[0-9+/=%]/;
 
+/** Whitespace between its characters too: a transcript joins the pieces it hears with spaces. */
+export function maskKey(text: string, apiKey: string): string {
+  if (apiKey === "") return text;
+  const spaced = [...apiKey].map((c) => c.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("\\s*");
+  return text.replace(new RegExp(spaced, "g"), "[金鑰已遮蔽]");
+}
+
 /**
  * A provider's own complaint, as shown to the owner: it is stored in the error item and shown on
  * the terminal, and an upstream may echo the request back. Callers pass only the body's
@@ -85,7 +92,7 @@ const TOKEN_MARK = /[0-9+/=%]/;
  * no such run stays.
  */
 export function scrubDetail(message: string, apiKey: string, limit = DETAIL_LIMIT): string {
-  const out = apiKey === "" ? message : message.replaceAll(apiKey, "[金鑰已遮蔽]");
+  const out = maskKey(message, apiKey);
   return out.replace(TOKEN_RUN, (run) => (TOKEN_MARK.test(run) ? "[已遮蔽]" : run)).slice(0, limit);
 }
 

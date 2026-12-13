@@ -51,7 +51,7 @@ export type LogEvent =
   | "pi_abort_slow"
   | "pi_abort_slow_orphan"
   | "quarantine_poll_failed"
-  /** tars serve: a transcription for the page's microphone. */
+  /** tars serve: a voice session for the page's microphone. */
   | "voice"
   /** tars serve: a review the page was shown for 入庫核可, and the owner's decision on it. */
   | "script_gate3";
@@ -128,8 +128,8 @@ export interface LogFields {
   readonly signalResult?: "delivered" | "duplicate" | "invalid" | "closed" | "not_found";
   /** A Pi report's kind: one of Pi's own words. */
   readonly piKind?: string;
-  /** voice: why it gave no text, or that the provider reported no cost. */
-  readonly voice?: VoiceFailure | "no_cost";
+  /** voice: why a session ended without its text. */
+  readonly voice?: VoiceFailure;
 }
 
 export type LinkState = "connecting" | "connected" | "keyring" | "replaced";

@@ -185,11 +185,11 @@ test("every file under /assets/ is named by its hash, so _headers may cache it a
   expect(pub.filter((f) => f === "assets" || f.startsWith("assets/"))).toEqual([]);
 });
 
-test("T132 voice/record.ts, the Plugin page and the run setup's menus come only by import()", () => {
+test("T132 voice/capture.ts, the Plugin page and the run setup's menus come only by import()", () => {
   const first = firstLoad();
   const late = later();
-  // record.ts's own format string; the mode menu's full-access confirm; the MCP page's button.
-  for (const marker of ["audio/webm;codecs=opus", "開啟全面放行", "建立並前往授權"]) {
+  // capture.ts's worklet path; the mode menu's full-access confirm; the MCP page's button.
+  for (const marker of ["/voice-pcm.js", "開啟全面放行", "建立並前往授權"]) {
     for (const src of first)
       expect(js.get(src)?.includes(marker), `${marker} in ${src}`).toBe(false);
     expect(

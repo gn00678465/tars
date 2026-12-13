@@ -1,7 +1,11 @@
 import { describe, expect, test } from "bun:test";
 import {
   MAX_CONVERSATION_ALLOWS,
+  MESSAGE_BYTES,
   PENDING_IDS,
+  VOICE_CHUNK_BYTES,
+  VOICE_CHUNK_CHARS,
+  VOICE_TEXT_CHARS,
   parseClient,
   parseServer,
   wireApproval,
@@ -132,15 +136,30 @@ describe("T112 M5 的協定", () => {
     ).toBe("bad_message");
   });
 
-  test("T112 voice.transcribe 與 voice.result", () => {
-    expect(client(CLIENT["voice.transcribe"] as object)).toBe("ok");
-    const v = (p: object) =>
-      msg("voice.transcribe", { audio: "AAAA", format: "webm", durationMs: 1000, ...p });
-    expect(client(v({ format: "ogg" }))).toBe("bad_message");
-    expect(client(v({ audio: "AAA" }))).toBe("bad_message");
-    expect(client(v({ durationMs: 36_000 }))).toBe("bad_message");
-    expect(server(msg("voice.result", { state: "failed", reason: "no_key" }))).toBe("ok");
-    expect(server(msg("voice.result", { state: "failed", reason: "nope" }))).toBe("bad_message");
+  test("voice.start、voice.audio、voice.stop 與 voice.end 的邊界", () => {
+    expect(client(CLIENT["voice.start"] as object)).toBe("ok");
+    expect(client(msg("voice.start", { mode: "VERBATIM" }))).toBe("ok");
+    expect(client(msg("voice.start", { mode: "smart" }))).toBe("bad_message");
+    expect(client(msg("voice.start", {}))).toBe("bad_message");
+    const audio = (data: string) => msg("voice.audio", { session: ID, data });
+    const pcm = (bytes: number) => audio(Buffer.alloc(bytes).toString("base64"));
+    expect(client(pcm(VOICE_CHUNK_BYTES))).toBe("ok");
+    expect(client(pcm(2))).toBe("ok");
+    expect(client(pcm(VOICE_CHUNK_BYTES + 1))).toBe("bad_message");
+    expect(client(pcm(VOICE_CHUNK_BYTES + 2))).toBe("bad_message");
+    expect(client(pcm(VOICE_CHUNK_BYTES - 1))).toBe("bad_message");
+    expect(client(pcm(1))).toBe("bad_message");
+    expect(client(audio("A".repeat(VOICE_CHUNK_CHARS)))).toBe("bad_message");
+    expect(client(audio("AAA"))).toBe("bad_message");
+    expect(client(audio("not base64!!"))).toBe("bad_message");
+    expect(JSON.stringify(audio("A".repeat(VOICE_CHUNK_CHARS))).length).toBeLessThan(
+      MESSAGE_BYTES / 10,
+    );
+    expect(server(msg("voice.end", { state: "failed", reason: "no_key" }))).toBe("ok");
+    expect(server(msg("voice.end", { state: "failed", reason: "credits" }))).toBe("bad_message");
+    expect(server(msg("voice.text", { text: "x".repeat(VOICE_TEXT_CHARS + 1) }))).toBe(
+      "bad_message",
+    );
   });
 
   test("T112 wireApproval 的 dangerous 與 allowConversation 只接受 true", () => {

@@ -6,7 +6,9 @@ import { composerBlocked, initial, runBusy, type State } from "../state.ts";
 import { Composer } from "./Composer.tsx";
 import { skillInvocationText } from "@tars/protocol";
 import type { Builtin, Skill } from "./slash.ts";
-import type { Recording, VoiceReply } from "../voice/useVoice.ts";
+import type { ServerMessage } from "@tars/protocol";
+import { installFakeAudio } from "../voice/fake-audio.ts";
+import { LISTENING, STOPPING } from "../voice/text.ts";
 
 afterEach(() => {
   document.body.innerHTML = "";
@@ -464,30 +466,6 @@ test("P3c: shadcn's Input Group: the box, the text that grows with its lines, th
   expect(c.root.querySelector("[style], style")).toBeNull();
 });
 
-/** A MediaRecorder the test drives, as useVoice.test.tsx's: stop() hands over what it got. */
-class FakeRecorder {
-  static last: FakeRecorder | undefined;
-  static isTypeSupported = (m: string) => m === "audio/webm;codecs=opus";
-  state: "inactive" | "recording" = "inactive";
-  ondataavailable: ((e: { data: Blob }) => void) | null = null;
-  onstop: (() => void) | null = null;
-  onerror: (() => void) | null = null;
-  constructor() {
-    FakeRecorder.last = this;
-  }
-  start() {
-    this.state = "recording";
-  }
-  emit(bytes: number) {
-    this.ondataavailable?.({ data: new Blob([new Uint8Array(bytes).fill(1)]) });
-  }
-  stop() {
-    if (this.state === "inactive") return;
-    this.state = "inactive";
-    queueMicrotask(() => this.onstop?.());
-  }
-}
-
 const flush = () => act(async () => new Promise((r) => setTimeout(r, 0)));
 async function until(done: () => boolean) {
   for (let i = 0; i < 100 && !done(); i++) await flush();
@@ -496,25 +474,20 @@ async function until(done: () => boolean) {
 
 beforeAll(async () => {
   // useVoice loads it with import() on the first press.
-  await import("../voice/record.ts");
+  await import("../voice/capture.ts");
 });
 
-/** A composer with the toolbar's parts and a microphone whose recordings the test holds. */
 async function voiced(
   status: { ready: boolean; reason?: "no_key" | "not_configured" } | undefined,
 ) {
-  let clock = 1_000;
-  vi.spyOn(Date, "now").mockImplementation(() => clock);
-  (globalThis as { MediaRecorder?: unknown }).MediaRecorder = FakeRecorder;
-  Object.defineProperty(navigator, "mediaDevices", {
-    configurable: true,
-    value: {
-      getUserMedia: async () => ({ getTracks: () => [{ stop: () => undefined }] }),
-    },
-  });
-  const recorded: Recording[] = [];
+  const audio = installFakeAudio();
+  const voiceSent: { kind: string; p: unknown }[] = [];
+  const subscribers = new Set<(m: ServerMessage) => void>();
   const sent: string[] = [];
-  const view = (reply?: VoiceReply) => (
+  const drafts: boolean[] = [];
+  let place = { visit: 1, slot: "c1" };
+  let live = true;
+  const el = () => (
     <Composer
       blocked={undefined}
       busy={undefined}
@@ -524,6 +497,8 @@ async function voiced(
       onSend={(t) => sent.push(t)}
       onAbort={() => undefined}
       onCommand={() => undefined}
+      onDraft={(d) => drafts.push(d)}
+      place={place}
       setup={
         <button className="pill" type="button">
           Manual
@@ -532,17 +507,19 @@ async function voiced(
       ring={<button className="ring" type="button" aria-label="Context 已用 24%" />}
       voice={{
         status,
-        live: true,
-        view: "c1",
-        reply,
-        send: (r) => {
-          recorded.push(r);
-          return `v-${recorded.length}`;
+        live,
+        send: (kind, p) => {
+          voiceSent.push({ kind, p });
+          return `v-${voiceSent.length}`;
+        },
+        subscribe: (on) => {
+          subscribers.add(on);
+          return () => void subscribers.delete(on);
         },
       }}
     />
   );
-  const r = await render(view());
+  const r = await render(el());
   const area = r.root.querySelector("textarea") as HTMLTextAreaElement;
   const mic = () => r.root.querySelector<HTMLButtonElement>('[aria-label="語音輸入"]');
   const stop = () => r.root.querySelector<HTMLButtonElement>('[aria-label="停止錄音"]');
@@ -553,17 +530,47 @@ async function voiced(
       set?.call(area, value);
       area.dispatchEvent(new Event("input", { bubbles: true }));
     });
-  const record = async () => {
+  const hear = (kind: string, p: object, re = "v-1") =>
+    act(async () => {
+      for (const on of subscribers) on({ v: 2, id: `s-${kind}`, re, kind, p } as ServerMessage);
+    });
+  const listen = async () => {
     await act(async () => mic()?.click());
-    await until(() => stop() !== null);
+    await hear("voice.ready", {});
+    await until(() => r.root.querySelector(".voice-halo") !== null);
   };
-  const finish = async () => {
-    FakeRecorder.last?.emit(4_000);
-    clock += 3_000;
-    await act(async () => stop()?.click());
-    await until(() => recorded.length === 1);
+  /** view: another conversation opened (state.visits goes up); rename: the same one gets its id. */
+  const update = async (next: { view?: string; rename?: string; live?: boolean }) => {
+    if (next.view !== undefined) place = { visit: place.visit + 1, slot: next.view };
+    if (next.rename !== undefined) place = { visit: place.visit, slot: next.rename };
+    live = next.live ?? live;
+    await r.rerender(el());
   };
-  return { ...r, area, mic, stop, type, record, finish, recorded, sent, view };
+  const switchTo = (next: string) => update({ view: next });
+  const visit = async (...views: string[]) => {
+    const out: string[] = [];
+    for (const v of views) {
+      await switchTo(v);
+      out.push(area.value);
+    }
+    return out;
+  };
+  return {
+    ...r,
+    audio,
+    area,
+    mic,
+    stop,
+    type,
+    hear,
+    listen,
+    voiceSent,
+    sent,
+    drafts,
+    switchTo,
+    update,
+    visit,
+  };
 }
 
 test("desktop-01: the toolbar left to right: the setup, room, the ring, the microphone, send", async () => {
@@ -580,42 +587,358 @@ test("desktop-01: the toolbar left to right: the setup, room, the ring, the micr
   expect(c.mic()?.title).toBe("語音輸入");
 });
 
-test("T131(a): recording: the halo, five bars and the line word for word; the stop button in the microphone's place, send off, no ring", async () => {
+test("T131(a): listening: the halo, five bars and the line word for word; the stop button in the microphone's place, send off, no ring", async () => {
   const c = await voiced({ ready: true });
   await c.type("草稿");
-  await c.record();
+  await c.listen();
   const box = c.root.querySelector(".box") as HTMLElement;
   expect(box.classList.contains("voice-halo")).toBe(true);
   expect(c.root.querySelectorAll(".voice-bars i")).toHaveLength(5);
-  expect(c.root.querySelector(".voice-line")?.textContent).toBe(
-    "聆聽中 · 按停止鈕結束收音，內容留框編修",
-  );
+  expect(c.root.querySelector(".voice-line")?.textContent).toBe(LISTENING);
   expect(c.mic()).toBeNull();
   expect(c.stop()?.textContent).toBe("");
   expect(button(c.root, "送出").disabled).toBe(true);
   expect(c.root.querySelector(".ring")).toBeNull();
   // Bars and halo move by class rules and keyframes alone (CSP, D13).
   expect(c.root.querySelector("[style]")).toBeNull();
-  await c.finish();
+  await act(async () => c.stop()?.click());
   expect(box.classList.contains("voice-halo")).toBe(false);
-  expect(c.root.querySelector(".ring")).not.toBeNull();
-  expect(c.root.querySelector(".voice-line")?.textContent).toBe("轉文字中…");
+  expect(c.root.querySelector(".voice-line")?.textContent).toBe(STOPPING);
+  expect(c.voiceSent.map((s) => s.kind)).toEqual(["voice.start", "voice.stop"]);
 });
 
-test("T131(g): the text goes where the caret was when recording began, and is not sent", async () => {
+test("T131(g): the text comes in where the caret was as it is heard, the box read-only meanwhile; never sent", async () => {
   const c = await voiced({ ready: true });
   await c.type("前後");
   c.area.setSelectionRange(1, 1);
-  await c.record();
-  await c.finish();
-  await c.rerender(c.view({ re: "v-1", result: { state: "ok", text: "中間", costUsd: 0.001 } }));
+  await c.listen();
+  expect(c.area.readOnly).toBe(true);
+  await c.hear("voice.text", { text: "中" });
+  expect(c.area.value).toBe("前中後");
+  await c.hear("voice.text", { text: "中間" });
   expect(c.area.value).toBe("前中間後");
+  await act(async () => c.stop()?.click());
+  await c.hear("voice.end", { state: "done", text: "中間的", costUsd: 0.001 });
+  expect(c.area.value).toBe("前中間的後");
+  expect(c.area.readOnly).toBe(false);
   expect(c.sent).toEqual([]);
   expect(c.root.querySelector(".voice-line")?.textContent).toBe("");
 });
 
+test("another conversation mid-session: the text heard so far stays in the conversation it began in", async () => {
+  const c = await voiced({ ready: true });
+  await c.type("草稿");
+  await c.listen();
+  await c.hear("voice.text", { text: "說到一半" });
+  expect(c.area.value).toBe("草稿說到一半");
+  await c.switchTo("c2");
+  expect(c.area.value).toBe("");
+  await c.switchTo("c1");
+  expect(c.area.value).toBe("草稿說到一半");
+  expect(c.voiceSent.map((s) => s.kind)).toEqual(["voice.start", "voice.stop"]);
+});
+
+test("each conversation keeps its own draft: typed text stays where it was typed", async () => {
+  const c = await voiced({ ready: true });
+  await c.type("一號");
+  await c.switchTo("c2");
+  expect(c.area.value).toBe("");
+  await c.type("二號");
+  await c.switchTo("c1");
+  expect(c.area.value).toBe("一號");
+  await c.switchTo("c2");
+  expect(c.area.value).toBe("二號");
+});
+
+test("a new conversation's first message: the box empties, nothing left in the new slot or moved to the id", async () => {
+  const c = await voiced({ ready: true });
+  await c.switchTo("new");
+  await c.type("第一則");
+  await act(async () => button(c.root, "送出").click());
+  expect(c.sent).toEqual(["第一則"]);
+  expect(c.area.value).toBe("");
+  await c.update({ rename: "c9" });
+  expect(c.area.value).toBe("");
+  await c.switchTo("new");
+  expect(c.area.value).toBe("");
+});
+
+test.each<{
+  name: string;
+  stopped?: "sent" | "flushing";
+  next: { view?: string; live?: boolean };
+  area: string;
+  stops: number;
+}>([
+  { name: "another conversation", next: { view: "c2" }, area: "", stops: 1 },
+  { name: "the connection lost", next: { live: false }, area: "草稿舊對話語音", stops: 0 },
+  {
+    name: "another conversation and the connection lost in one render",
+    next: { view: "c2", live: false },
+    area: "",
+    stops: 0,
+  },
+  {
+    name: "another conversation after 停止 sent voice.stop",
+    stopped: "sent",
+    next: { view: "c2" },
+    area: "",
+    stops: 1,
+  },
+  {
+    name: "another conversation while 停止 flushes the worklet",
+    stopped: "flushing",
+    next: { view: "c2" },
+    area: "",
+    stops: 1,
+  },
+])(
+  "mid-session, $name: the text only in the conversation it began in; voice.stop at most once, never offline; the microphone and context let go",
+  async ({ stopped, next, area, stops }) => {
+    const c = await voiced({ ready: true });
+    await c.type("草稿");
+    await c.listen();
+    await c.hear("voice.text", { text: "舊對話語音" });
+    expect(c.area.value).toBe("草稿舊對話語音");
+    if (stopped !== undefined) {
+      if (stopped === "flushing") c.audio.tail = "never";
+      await act(async () => c.stop()?.click());
+      if (stopped === "sent") await until(() => c.voiceSent.some((m) => m.kind === "voice.stop"));
+      else expect(c.voiceSent.map((m) => m.kind)).toEqual(["voice.start"]);
+    }
+    await c.update(next);
+    await flush();
+    expect(c.area.value).toBe(area);
+    expect(c.voiceSent.filter((m) => m.kind === "voice.stop")).toHaveLength(stops);
+    expect(c.sent).toEqual([]);
+    expect(c.audio.live()).toBe(0);
+    expect(c.audio.contexts.map((x) => x.state)).toEqual(["closed"]);
+    expect(c.audio.nodes.every((n) => n.disconnected)).toBe(true);
+    if (next.view !== undefined) {
+      await c.switchTo("c1");
+      expect(c.area.value).toBe("草稿舊對話語音");
+    }
+  },
+);
+
+test("the connection lost, then the owner edits the text: leaving keeps the edit", async () => {
+  const c = await voiced({ ready: true });
+  await c.type("草稿");
+  await c.listen();
+  await c.hear("voice.text", { text: "舊語音" });
+  await c.update({ live: false });
+  await c.type("草稿舊語音改過");
+  await c.update({ view: "c2", live: true });
+  expect(c.area.value).toBe("");
+  await c.switchTo("c1");
+  expect(c.area.value).toBe("草稿舊語音改過");
+});
+
+const END_DONE = { state: "done", text: "舊定稿", costUsd: 0.001 };
+const END_FAILED = { state: "failed", reason: "connection" };
+
+test.each<{
+  name: string;
+  run: (c: Awaited<ReturnType<typeof voiced>>) => Promise<void>;
+  origin: string;
+  stops: number;
+}>([
+  {
+    name: "another conversation and voice.end done in one update",
+    run: (c) =>
+      act(async () => {
+        await c.update({ view: "c2" });
+        await c.hear("voice.end", END_DONE);
+      }),
+    origin: "草稿舊定稿",
+    stops: 0,
+  },
+  {
+    name: "another conversation and voice.end failed with no text in one update",
+    run: (c) =>
+      act(async () => {
+        await c.update({ view: "c2" });
+        await c.hear("voice.end", END_FAILED);
+      }),
+    origin: "草稿舊語音",
+    stops: 0,
+  },
+  {
+    name: "another conversation and the connection lost in one update",
+    run: (c) => c.update({ view: "c2", live: false }),
+    origin: "草稿舊語音",
+    stops: 0,
+  },
+  {
+    name: "the connection lost, another conversation in the next update",
+    run: async (c) => {
+      await c.update({ live: false });
+      expect(c.area.value).toBe("草稿舊語音");
+      await c.update({ view: "c2", live: true });
+    },
+    origin: "草稿舊語音",
+    stops: 0,
+  },
+  {
+    name: "another conversation, then voice.end done",
+    run: async (c) => {
+      await c.switchTo("c2");
+      await c.hear("voice.text", { text: "舊語音之後" });
+      await c.hear("voice.end", END_DONE);
+    },
+    origin: "草稿舊語音",
+    stops: 1,
+  },
+  {
+    name: "another conversation, then voice.end failed",
+    run: async (c) => {
+      await c.switchTo("c2");
+      await c.hear("voice.end", { ...END_FAILED, text: "舊語音之後" });
+    },
+    origin: "草稿舊語音",
+    stops: 1,
+  },
+  {
+    name: "another conversation and back before voice.end done",
+    run: async (c) => {
+      await c.switchTo("c2");
+      await c.switchTo("c1");
+      expect(c.area.value).toBe("草稿舊語音");
+      await c.hear("voice.end", END_DONE);
+      expect(c.area.value).toBe("草稿舊語音");
+      await c.switchTo("c2");
+    },
+    origin: "草稿舊語音",
+    stops: 1,
+  },
+])(
+  "$name: the new conversation shows only its own draft; the one it began in keeps what it showed when left",
+  async ({ run, origin, stops }) => {
+    const c = await voiced({ ready: true });
+    await c.type("草稿");
+    await c.listen();
+    await c.hear("voice.text", { text: "舊語音" });
+    await run(c);
+    await flush();
+    expect(c.area.value).toBe("");
+    expect(c.voiceSent.filter((m) => m.kind === "voice.stop")).toHaveLength(stops);
+    expect(c.sent).toEqual([]);
+    expect(c.audio.live()).toBe(0);
+    expect(c.audio.contexts.map((x) => x.state)).toEqual(["closed"]);
+    await c.update({ view: "c1", live: true });
+    expect(c.area.value).toBe(origin);
+    expect(c.sent).toEqual([]);
+  },
+);
+
+async function leftForC3() {
+  const c = await voiced({ ready: true });
+  await c.type("甲");
+  await c.listen();
+  await c.hear("voice.text", { text: "語音" });
+  await c.switchTo("c2");
+  await c.type("乙長長長長長");
+  await c.switchTo("c3");
+  await c.type("丙");
+  return c;
+}
+
+test("a second session refused (busy) while the first ends: the first's late done text goes nowhere", async () => {
+  const c = await leftForC3();
+  await act(async () => c.mic()?.click());
+  const second = c.voiceSent.at(-1);
+  expect([second?.kind, c.voiceSent.length]).toEqual(["voice.start", 3]);
+  await c.hear("nack", { reason: "busy" }, "v-3");
+  await c.hear("voice.end", END_DONE);
+  expect(c.area.value).toBe("丙");
+  expect(await c.visit("c1", "c2", "c3")).toEqual(["甲語音", "乙長長長長長", "丙"]);
+  expect(c.sent).toEqual([]);
+  expect(c.voiceSent.map((m) => m.kind)).toEqual(["voice.start", "voice.stop", "voice.start"]);
+  expect(c.audio.live()).toBe(0);
+  expect(c.audio.contexts.map((x) => x.state)).toEqual(["closed", "closed"]);
+});
+
+test.each([false, true])(
+  "back in the conversation left, typed into (sent: %s): the late done text changes nothing",
+  async (send) => {
+    const c = await leftForC3();
+    await c.switchTo("c1");
+    expect(c.area.value).toBe("甲語音");
+    expect(c.area.readOnly).toBe(false);
+    await c.type("甲新字");
+    if (send) await act(async () => button(c.root, "送出").click());
+    const before = c.area.value;
+    expect(before).toBe(send ? "" : "甲新字");
+    await c.hear("voice.end", END_DONE);
+    expect(c.area.value).toBe(before);
+    expect(await c.visit("c2", "c3", "c1")).toEqual(["乙長長長長長", "丙", before]);
+    expect(c.sent).toEqual(send ? ["甲新字"] : []);
+  },
+);
+
+test("a new conversation left mid-session, then sent from and given its id: the late done text goes nowhere", async () => {
+  const c = await voiced({ ready: true });
+  await c.switchTo("new");
+  await c.type("甲");
+  await c.listen();
+  await c.switchTo("c2");
+  await c.switchTo("new");
+  expect(c.area.value).toBe("甲");
+  await c.type("甲新字");
+  await act(async () => button(c.root, "送出").click());
+  await c.update({ rename: "c9" });
+  await c.hear("voice.end", END_DONE);
+  expect(c.sent).toEqual(["甲新字"]);
+  expect(c.area.value).toBe("");
+  expect(await c.visit("new", "c9")).toEqual(["", ""]);
+});
+
+test("done text and another conversation in one update: the caret there does not move, the box keeps its focus elsewhere", async () => {
+  const c = await voiced({ ready: true });
+  await c.type("甲");
+  await c.switchTo("c2");
+  await c.type("乙長長長長長");
+  await c.switchTo("c1");
+  await c.listen();
+  await c.hear("voice.text", { text: "語音" });
+  const other = document.body.appendChild(document.createElement("button"));
+  other.focus();
+  await act(async () => {
+    await c.update({ view: "c2" });
+    await c.hear("voice.end", END_DONE);
+  });
+  expect(c.area.value).toBe("乙長長長長長");
+  c.area.setSelectionRange(1, 1);
+  other.focus();
+  await act(async () => new Promise((r) => requestAnimationFrame(() => r(undefined))));
+  expect([c.area.selectionStart, c.area.selectionEnd]).toEqual([1, 1]);
+  expect(document.activeElement).toBe(other);
+  expect(await c.visit("c1")).toEqual(["甲舊定稿"]);
+});
+
+test("onDraft: unsent text in any conversation, or a voice session under way", async () => {
+  const c = await voiced({ ready: true });
+  const last = () => c.drafts.at(-1);
+  expect(last()).toBe(false);
+  await c.type("甲");
+  expect(last()).toBe(true);
+  await c.switchTo("c2");
+  expect(last()).toBe(true);
+  await c.switchTo("c1");
+  await c.type("");
+  expect(last()).toBe(false);
+  await c.switchTo("c2");
+  await c.listen();
+  expect(last()).toBe(true);
+  await act(async () => c.stop()?.click());
+  await until(() => c.voiceSent.some((m) => m.kind === "voice.stop"));
+  expect(last()).toBe(true);
+  await c.hear("voice.end", { state: "done", text: "", costUsd: 0 });
+  expect(last()).toBe(false);
+});
+
 test.each([
-  ["no_key", "語音需要 OpenRouter 金鑰"],
+  ["no_key", "語音需要 Gemini 金鑰"],
   ["not_configured", "語音未設定"],
 ] as const)(
   "T131(h): voice not ready (%s): the microphone off, its title says why",

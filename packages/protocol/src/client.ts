@@ -12,7 +12,7 @@ import {
 import { mcpAdd, mcpServerRequest, mcpSignInComplete, mcpToolPolicy } from "./plugin.ts";
 import { questionAnswerRequest } from "./question.ts";
 import { scriptDecideRequest, scriptReviewRequest, scriptStateRequest } from "./script.ts";
-import { voiceTranscribe } from "./voice.ts";
+import { voiceAudio, voiceStart, voiceStop } from "./voice.ts";
 import { toolInputRequest, wireEffort, wireModelRef } from "./wire.ts";
 import { WIKI_PATH, wikiSearchRequest, wikiSourceRequest } from "./wiki.ts";
 
@@ -127,11 +127,14 @@ export const clientMessage = z.discriminatedUnion("kind", [
    */
   envelope("pending.check", z.strictObject({ ids: z.array(id).min(1).max(PENDING_IDS) })),
   /**
-   * One recording to turn into text, answered by voice.result with re = this id; conv is where
-   * the page was, for the books only. A local end older than it answers bad_message, so the page
-   * offers the microphone only when status says voice.
+   * Voice input (voice.ts). voice.start opens a session, answered by voice.ready, voice.text and
+   * voice.end with re = its id, or a nack (busy: this connection has one); conv is where the page
+   * was, for the books only. voice.audio and voice.stop name the session by that id; voice.audio
+   * is never answered.
    */
-  envelope("voice.transcribe", voiceTranscribe),
+  envelope("voice.start", voiceStart),
+  envelope("voice.audio", voiceAudio),
+  envelope("voice.stop", voiceStop),
   /**
    * Switches the page's approval mode (M5 story 3), one for every device; the local end keeps it
    * and says it in status. A local end older than it answers bad_message, so the page offers the

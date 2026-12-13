@@ -1,7 +1,8 @@
-import { type ReactNode, useEffect, useRef, useState } from "react";
-import { TEXT_BYTES, type WireStatus } from "@tars/protocol";
-import { ASKING, unavailable } from "../voice/text.ts";
-import { type Recording, useVoice, type Voice, type VoiceReply } from "../voice/useVoice.ts";
+import { type ReactNode, useEffect, useLayoutEffect, useReducer, useRef, useState } from "react";
+import { type ServerMessage, TEXT_BYTES, type VoiceMode, type WireStatus } from "@tars/protocol";
+import { ASKING, LISTENING, STOPPING, unavailable } from "../voice/text.ts";
+import { emptyDrafts, movement, NEW_SLOT, type Place, reduceDrafts } from "../voice/drafts.ts";
+import { useVoice, type Voice, type VoiceKind } from "../voice/useVoice.ts";
 import { Icon } from "./Icon.tsx";
 import { InputGroup, InputGroupAddon, InputGroupTextarea } from "./ui/input-group.tsx";
 import {
@@ -25,26 +26,29 @@ export interface ComposerVoice {
   readonly status: WireStatus["voice"];
   /** The connection is open and the local end online. */
   readonly live: boolean;
-  /** Changes each time another conversation is opened: a recording for the one left is dropped. */
-  readonly view: number | string;
-  /** state.voice: the last answer to this page's voice.transcribe. */
-  readonly reply: VoiceReply | undefined;
-  /** Sends voice.transcribe; its message id, or undefined when it could not go. */
-  readonly send: (r: Recording) => string | undefined;
+  /** Sends a voice.* message; its id, or undefined when it could not go. */
+  readonly send: (kind: VoiceKind, p: object) => string | undefined;
+  /** Every message from the local end, until the returned function is called. */
+  readonly subscribe: (on: (m: ServerMessage) => void) => () => void;
+  /** SMART unless given. */
+  readonly mode?: VoiceMode;
+  readonly micDelayMs?: number;
 }
 
 /** Why the microphone is off, as its title: the local end's reason in a few words (D12 7). */
 const micTitle = (status: WireStatus["voice"], off: string | undefined) => {
   if (status?.ready === false)
-    return status.reason === "no_key" ? "語音需要 OpenRouter 金鑰" : "語音未設定";
+    return status.reason === "no_key" ? "語音需要 Gemini 金鑰" : "語音未設定";
   return off ?? "語音輸入";
 };
+
+const NEW_PLACE: Place = { visit: 0, slot: NEW_SLOT };
 
 /**
  * The composer (mobile-01, 06, 11, desktop-01): the text, the / menu above it, and the toolbar
  * under it: the run setup (mode, model), the context ring, the microphone and the send button,
- * which stops the turn while one runs. Never remounted per conversation: a transcription waits
- * across a switch, and says it was dropped (useVoice).
+ * which stops the turn while one runs. Never remounted per conversation: it keeps each one's
+ * unsent text, in memory only.
  */
 export function Composer(props: {
   /** Each change gives the text box the focus: a new conversation was started. */
@@ -74,15 +78,27 @@ export function Composer(props: {
   /** The context ring (ContextRing), right of the room; hidden while recording. */
   ring?: ReactNode;
   voice?: ComposerVoice;
-  /** Whether there is unsent text, each time that changes. */
+  /** The conversation on screen, whose draft the box shows (voice/drafts.ts). */
+  place?: Place;
+  /** The conversations the list shows, once it came: a draft for one gone from it is dropped. */
+  listed?: readonly string[];
+  /** Whether any draft holds text or voice is under way, each time that changes. */
   onDraft?: (draft: boolean) => void;
 }) {
-  const [text, setText] = useState("");
-  const { onDraft } = props;
-  const draft = text !== "";
-  useEffect(() => {
-    onDraft?.(draft);
-  }, [onDraft, draft]);
+  const v = props.voice;
+  const place = props.place ?? NEW_PLACE;
+  const [drafts, dispatch] = useReducer(reduceDrafts, undefined, () =>
+    emptyDrafts(place, setOf(props.listed)),
+  );
+  // Taken in the render that sees them, so no message of a session can reach a draft the page
+  // already left (React's "storing information from previous renders").
+  if (!sameIds(drafts.listed, props.listed))
+    dispatch({ kind: "listed", listed: setOf(props.listed) });
+  if (drafts.place.visit !== place.visit || drafts.place.slot !== place.slot)
+    dispatch({ kind: "moved", place });
+  const text = drafts.texts.get(place.slot) ?? "";
+  const slotNow = useRef(place.slot);
+  slotNow.current = place.slot;
   // Esc closes the menu until the text changes.
   const [closed, setClosed] = useState(false);
   const [index, setIndex] = useState(0);
@@ -90,44 +106,66 @@ export function Composer(props: {
   const off = props.blocked !== undefined;
   const input = useRef<HTMLTextAreaElement>(null);
 
-  const change = (next: string) => {
-    setText(next);
+  const reset = () => {
     setClosed(false);
     setIndex(0);
     setRefused(undefined);
   };
-  /** Where the caret was, in which text, when recording began: where the words go. */
-  const caret = useRef<{ start: number; end: number; text: string } | undefined>(undefined);
-  const v = props.voice;
+  const change = (next: string) => {
+    dispatch({ kind: "typed", text: next });
+    reset();
+  };
   const micOff = props.blocked ?? unavailable(v?.status, true, v?.live ?? false);
   const voice = useVoice({
     off: micOff,
     live: v?.live ?? false,
-    view: v?.view ?? 0,
-    reply: v?.reply,
-    send: (r) => v?.send(r),
-    // Into the box, never sent: at the caret (over a selection) when the text is still the one it
-    // was in, else after the text. Nothing is added either side.
-    onText: (said) => {
-      const c = caret.current;
-      const at = c !== undefined && c.text === text ? c : { start: text.length, end: text.length };
-      const next = text.slice(0, at.start) + said + text.slice(at.end);
-      change(next);
-      const end = at.start + said.length;
-      caret.current = undefined;
-      requestAnimationFrame(() => {
-        input.current?.focus();
-        input.current?.setSelectionRange(end, end);
-      });
+    ...(v?.mode === undefined ? {} : { mode: v.mode }),
+    ...(v?.micDelayMs === undefined ? {} : { micDelayMs: v.micDelayMs }),
+    send: (kind, p) => v?.send(kind, p),
+    subscribe: (on) => v?.subscribe(on) ?? (() => undefined),
+    onText: (session, said, done) => {
+      dispatch({ kind: "voice_text", session, text: said, done });
+      reset();
     },
+    onEnd: (session) => dispatch({ kind: "voice_over", session }),
   });
-  const recording = voice.phase.kind === "recording";
   const pressMic = () => {
     const el = input.current;
-    if (el !== null)
-      caret.current = { start: el.selectionStart, end: el.selectionEnd, text: el.value };
-    voice.toggle();
+    const session = voice.start();
+    if (session === undefined) return;
+    dispatch({
+      kind: "voice_start",
+      session,
+      start: el?.selectionStart ?? text.length,
+      end: el?.selectionEnd ?? text.length,
+    });
   };
+  // Leaving the conversation a session began in ends it, before the page paints.
+  const was = useRef(place);
+  const { left } = voice;
+  useLayoutEffect(() => {
+    if (movement(was.current, place) === "leave") left();
+    was.current = place;
+  }, [place, left]);
+  const { caret } = drafts;
+  useEffect(() => {
+    if (caret === undefined) return;
+    const frame = requestAnimationFrame(() => {
+      if (slotNow.current !== caret.slot) return;
+      input.current?.focus();
+      input.current?.setSelectionRange(caret.at, caret.at);
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [caret]);
+  const listening = voice.phase.kind === "listening";
+  const voicing = listening || voice.phase.kind === "connecting" || voice.phase.kind === "stopping";
+  const unsent = drafts.texts.size > 0 || voicing;
+  const { onDraft } = props;
+  useEffect(() => {
+    onDraft?.(unsent);
+  }, [onDraft, unsent]);
+  // Unmounted (the plugin or scripts page), its drafts are gone: no pull is held for them.
+  useEffect(() => () => onDraft?.(false), [onDraft]);
 
   useEffect(() => {
     if ((props.focus ?? 0) > 0) input.current?.focus();
@@ -167,7 +205,7 @@ export function Composer(props: {
     else change(`/${o.name} `);
   };
   const send = () => {
-    if (off || recording || text.trim() === "") return;
+    if (off || voicing || text.trim() === "") return;
     const s = slashOf(text.trim(), props.skills, props.builtins);
     if (s.kind === "builtin") return run(s.name, s.arg);
     if (s.kind === "refused") return setRefused(s.text);
@@ -180,7 +218,8 @@ export function Composer(props: {
     const bytes = new TextEncoder().encode(out).length;
     if (bytes > TEXT_BYTES) return setRefused(tooLong(bytes));
     props.onSend(out);
-    change("");
+    dispatch({ kind: "sent" });
+    reset();
   };
   const move = (by: number) => {
     const n = enabled.length;
@@ -260,7 +299,7 @@ export function Composer(props: {
         </div>
       )}
       {/* shadcn's Input Group: the box, the text that grows with its lines, the toolbar. */}
-      <InputGroup className={recording ? "box voice-halo" : "box"}>
+      <InputGroup className={listening ? "box voice-halo" : "box"}>
         <InputGroupTextarea
           id="composer-input"
           ref={input}
@@ -277,6 +316,7 @@ export function Composer(props: {
           placeholder="輸入訊息，或 / 開啟選單"
           value={text}
           disabled={off}
+          readOnly={voicing}
           onChange={(e) => change(e.target.value)}
           onKeyDown={(e) => {
             // A key the IME takes, picking a word: Safari's last one, the Enter that ends it,
@@ -306,8 +346,8 @@ export function Composer(props: {
         <InputGroupAddon align="block-end" className="tools">
           {props.setup}
           <span className="sp" />
-          {recording ? null : props.ring}
-          {v?.status === undefined ? null : recording ? (
+          {voicing ? null : props.ring}
+          {v?.status === undefined ? null : listening || voice.phase.kind === "connecting" ? (
             <button
               className="icon-btn mic live"
               type="button"
@@ -322,8 +362,8 @@ export function Composer(props: {
               type="button"
               aria-label="語音輸入"
               title={micTitle(v.status, micOff)}
-              disabled={micOff !== undefined}
-              aria-busy={voice.phase.kind === "asking" || voice.phase.kind === "transcribing"}
+              disabled={micOff !== undefined || voice.phase.kind === "stopping"}
+              aria-busy={voice.phase.kind === "stopping"}
               onClick={pressMic}
             >
               <Icon name="mic" size={16} />
@@ -340,7 +380,7 @@ export function Composer(props: {
             <button
               className="send"
               type="submit"
-              disabled={off || recording || props.busy !== undefined || text.trim() === ""}
+              disabled={off || voicing || props.busy !== undefined || text.trim() === ""}
             >
               {/* An arrow, not the menus' chevron: this sends, it opens nothing. */}
               <span className="disc">
@@ -357,13 +397,13 @@ export function Composer(props: {
 
 /**
  * What the microphone is doing, in words, between the text and the toolbar (mobile-11). One live
- * region that stays, so what comes into it is read: asking, listening, a note, a failure.
+ * region that stays, so what comes into it is read: connecting, listening, a note, a failure.
  */
 function VoiceLine({ voice }: { voice: Voice }) {
   const { phase } = voice;
   return (
     <div className={phase.kind === "failed" ? "voice-line failed" : "voice-line"} role="status">
-      {phase.kind === "recording" ? (
+      {phase.kind === "listening" ? (
         <>
           <span className="voice-bars" aria-hidden="true">
             <i />
@@ -372,20 +412,15 @@ function VoiceLine({ voice }: { voice: Voice }) {
             <i />
             <i />
           </span>
-          <span>聆聽中 · 按停止鈕結束收音，內容留框編修</span>
+          <span>{LISTENING}</span>
         </>
-      ) : phase.kind === "transcribing" ? (
-        <span>轉文字中…</span>
-      ) : phase.kind === "asking" ? (
+      ) : phase.kind === "stopping" ? (
+        <span>{STOPPING}</span>
+      ) : phase.kind === "connecting" ? (
         <span>{ASKING}</span>
       ) : phase.kind === "idle" ? null : (
         <>
           <span className="said">{phase.text}</span>
-          {phase.kind === "failed" && phase.retry ? (
-            <button className="btn ghost slim" type="button" onClick={voice.retry}>
-              重試
-            </button>
-          ) : null}
           <button className="btn ghost slim" type="button" onClick={voice.dismiss}>
             關閉
           </button>
@@ -394,3 +429,10 @@ function VoiceLine({ voice }: { voice: Voice }) {
     </div>
   );
 }
+
+const setOf = (ids: readonly string[] | undefined) =>
+  ids === undefined ? undefined : new Set<string>(ids);
+const sameIds = (had: ReadonlySet<string> | undefined, ids: readonly string[] | undefined) =>
+  had === undefined || ids === undefined
+    ? had === ids
+    : had.size === ids.length && ids.every((id) => had.has(id));
