@@ -404,6 +404,24 @@ describe("a voice session", () => {
     });
   });
 
+  test.each([
+    [1000, { state: "done" }],
+    [1011, { state: "failed", reason: "upstream" }],
+  ] as const)(
+    "closed with %i after stop, while the last words were awaited: the text heard stays",
+    async (code, end) => {
+      const { fake, started, ended } = await setup({ timing: { flushMs: VOICE_TIMING.flushMs } });
+      const { session, heard, conn } = await started("VERBATIM");
+      session.audio(CHUNK);
+      conn.send(live.final("先說的"));
+      await fake.until(() => heard.texts.length === 1);
+      session.stop();
+      await fake.until(() => conn.ended());
+      conn.close(code, code === 1000 ? "" : "Internal error encountered.");
+      expect(await ended(heard)).toEqual({ ...end, text: "先說的", costUsd: usdFor(1) });
+    },
+  );
+
   test("Gemini off or no key: refused before anything is sent or booked", async () => {
     const off = await setup({ config: CONFIG_TEMPLATE });
     const a = off.start();

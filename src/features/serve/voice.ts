@@ -250,8 +250,8 @@ class GeminiVoice implements VoiceSession {
   private closed(code: number, reason: string): void {
     const p = this.phase;
     if (p.kind === "ended" || p.kind === "preparing") return;
-    // Gemini closing the stream it was told had ended, or a session that reached its length.
-    if (p.kind === "flushing" || (p.kind === "live" && code === 1000))
+    // A normal close: the stream it was told had ended, or a session that reached its length.
+    if ((p.kind === "flushing" || p.kind === "live") && code === 1000)
       return this.finish({ state: "done" });
     const why = failureOf(code, reason);
     const detail =
