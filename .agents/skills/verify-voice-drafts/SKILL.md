@@ -15,7 +15,7 @@ description: 重跑 tars 網頁語音輸入與各對話草稿的形式驗證（T
 | Oracles | `apps/web/src/verification/voice-drafts.{oracle.test.tsx,model.ts,driver.tsx}` | 真的 `Composer`，經它跑 `useVoice` 與 `drafts.ts` |
 | 校準 | `verification/voice-drafts/mutants/*.patch`、`mutants.sh`、`against.sh` | 每個 mutant 與 archive 版都要被拒絕 |
 
-驗證與程式同步於 commit `934e139`。之後改到上表的程式，就重跑一次。
+驗證與程式同步於 commit `10e245d`。之後改到上表的程式，就重跑一次。
 
 ## 重跑
 
