@@ -8,19 +8,30 @@
  * its own conversation, the text around its insertion point and whether it may still write, and
  * the conversation a reply names is decided from the history of visits.
  *
- * A step is one React update: its events land in the order given, and the composer's effects
- * (ending a session that lost its writing, a lost connection) run once at its end.
+ * A step is one React update: its events land in the order given, and each one's effects on the
+ * voice session (ending a session that lost its writing, a lost connection) come with it, as
+ * App's reducer and useVoice take every event when it arrives. Only what the browser does later
+ * (the worklet's flush, the microphone's answer) waits for the end of the step.
+ *
+ * Marks (the coverage states) name the events of the step they need; a mark counts only once the
+ * driver reports each of those events delivered to App (the oracle's `reached`).
  */
 
 export const NEW = "new";
 
-export type Reply = "ack" | "started" | "nack";
+/**
+ * ack names the turn and its conversation; plain is an ack before the turn exists (its turn
+ * message follows); started is the turn message; nack refuses it.
+ */
+export type Reply = "ack" | "plain" | "started" | "nack";
 
 export type Action =
   /** The owner types: the step's token goes at the end of the box. */
   | { readonly k: "type" }
   | { readonly k: "erase" }
   | { readonly k: "send" }
+  /** The owner types /new over the line and sends it: the built-in, not a message. */
+  | { readonly k: "slash" }
   /** Enter in the box: an IME composing takes it. */
   | { readonly k: "enter" }
   | { readonly k: "ime"; readonly on: boolean }
@@ -34,13 +45,20 @@ export type Action =
   /** The local end answers the message on its way: ack or turn started name its conversation. */
   /** A nack gives one of REPLY_NACKS. */
   | { readonly k: "reply"; readonly how: Reply; readonly reason: number }
+  /** The turn last started ends (turn completed), in its conversation. */
+  | { readonly k: "completed" }
+  /** status says no turn runs. */
+  | { readonly k: "idle" }
   /**
    * The scripts page opens (the composer unmounts); back is the way to the conversations a
    * desktop page has, the sidebar: the conversation marked current, or 新對話 when none is.
    */
   | { readonly k: "away" }
   | { readonly k: "back" }
-  /** The page loads again, back on the conversation it was on. */
+  /**
+   * The page loads again, back on the conversation it was on (kept.ts), listed or not: the list
+   * comes as the local end has it.
+   */
   | { readonly k: "reload" }
   | { readonly k: "press"; readonly at: "start" | "mid" | "end" }
   /** 停止; held: the worklet's last part comes only after FLUSH_WAIT_MS. */
@@ -66,16 +84,32 @@ export type Action =
   /** The page's end wait (10 s) passes. */
   | { readonly k: "wait" }
   /**
-   * One React update (one act), in this order: the local end's messages and at most one of the
-   * owner's clicks, since React renders between two clicks.
+   * One React update (one act), in this order: the local end's messages, the connection's changes
+   * and at most one of the owner's clicks, since React renders between two clicks.
    */
   | { readonly k: "batch"; readonly acts: readonly Batched[] };
 
 export type Srv = Extract<Action, { k: "srv" }>;
 export type Batched = Extract<
   Action,
-  { k: "open" | "archive" | "reply" | "away" | "srv" | "live" | "hide" }
+  {
+    k:
+      | "open"
+      | "archive"
+      | "reply"
+      | "completed"
+      | "idle"
+      | "away"
+      | "back"
+      | "press"
+      | "stop"
+      | "srv"
+      | "live"
+      | "hide";
+  }
 >;
+/** The owner's clicks: one at most in a batch. */
+export const CLICKS: readonly Action["k"][] = ["open", "away", "back", "press", "stop"];
 
 export const REPLY_NACKS = ["busy", "bad_message", "too_large", "conv_archived"] as const;
 export const NACK_REASONS = ["busy", "bad_message", "not_allowed", "too_large"] as const;
@@ -100,6 +134,12 @@ export interface Obs {
   readonly pull: boolean | null;
 }
 
+/** A coverage state, and the events of its step (index in the batch, 0 alone) it needs delivered. */
+export interface Mark {
+  readonly name: string;
+  readonly needs: readonly number[];
+}
+
 /** Facts about the step that pick what a law compares. */
 export interface StepFacts {
   readonly action: Action["k"];
@@ -117,7 +157,7 @@ export interface StepFacts {
    * conversation on screen, or the box mounting again after one of those.
    */
   readonly boxFocus: boolean;
-  readonly reach: readonly string[];
+  readonly reach: readonly Mark[];
 }
 
 export interface Expected {
@@ -157,6 +197,8 @@ interface Session {
   stopping: boolean;
   /** Its last audio part is held by the worklet. */
   flushHeld: boolean;
+  /** 停止 asked the worklet for its last part this step; it comes after the step. */
+  flushSoon: boolean;
   /** voice.stop went, or could not: its end wait runs. */
   stopped: boolean;
   /** Audio torn down: the flush done, or over. */
@@ -171,6 +213,8 @@ interface Sent {
   readonly from: string;
   /** The visit of `from` it went in. */
   readonly visit: number;
+  /** A plain ack came: the local end runs it, its turn message to come. */
+  acked: boolean;
 }
 
 const VOICING: readonly Phase[] = ["connecting", "listening", "stopping"];
@@ -186,6 +230,9 @@ export function model(plan: readonly Action[]): Expected {
   const archived = new Set<string>();
   const created: string[] = [];
   let pending: Sent | undefined;
+  /** The conversation of the turn last started, until it ends. */
+  let turnIn: string | undefined;
+  /** A started turn shown on screen: the send button waits for it. */
   let busy = false;
   let live = true;
   let composing = false;
@@ -249,11 +296,16 @@ export function model(plan: readonly Action[]): Expected {
         s.left = true;
       }
   };
+  /** A mark of this step; it needs the event being applied, or the ones given. */
+  let at = 0;
+  let marks: Mark[] = [];
+  const reach = (name: string, needs: readonly number[] = [at]) => marks.push({ name, needs });
+
   /** The conversation on screen changes, by the owner or an archive: another visit. */
-  const move = (to: string, reach: string[]) => {
-    if (voicing()) reach.push("leave-while-voicing");
-    if (phase === "stopping") reach.push("leave-while-stopping");
-    if (textOf(slot) !== "" && slot === NEW) reach.push("new-draft-left");
+  const move = (to: string) => {
+    if (voicing()) reach("leave-while-voicing");
+    if (phase === "stopping") reach("leave-while-stopping");
+    if (textOf(slot) !== "" && slot === NEW) reach("new-draft-left");
     composing = composing && page === "chat";
     slot = to;
     visit += 1;
@@ -284,9 +336,66 @@ export function model(plan: readonly Action[]): Expected {
   const thread = (step: StepState) => {
     step.boxFocus = false;
   };
+  /** The reply to the message on its way, as the local end words it. */
+  const answer = (how: Reply) => {
+    if (pending === undefined || !live) return;
+    const from = pending;
+    if (how === "plain") {
+      from.acked = true;
+      return;
+    }
+    pending = undefined;
+    if (how === "nack") {
+      if (from.from !== slot) reach("refused-elsewhere");
+      return;
+    }
+    const conv = from.from === NEW ? createdId(created.length + 1) : from.from;
+    if (from.from === NEW) created.push(conv);
+    const here = from.from === NEW && slot === NEW && from.visit === visit;
+    if (!here && slot === NEW && voicing()) reach("reply-elsewhere-while-voicing");
+    if (!here && slot === NEW && textOf(NEW) !== "") reach("reply-elsewhere-new-draft");
+    if (how === "started") turnIn = conv;
+    if (here) {
+      if (voicing()) reach("rename-while-voicing");
+      if (phase === "stopping") reach("rename-while-stopping");
+      setText(conv, textOf(NEW));
+      setText(NEW, "");
+      if (sentClean.delete(NEW)) sentClean.add(conv);
+      for (const s of sessions) if (s.conv === NEW && s.writes) s.conv = conv;
+      if (caret?.conv === NEW) caret = { ...caret, conv };
+      slot = conv;
+      stepNow.renamed = true;
+    }
+    // Only a turn in the conversation on screen holds its send button.
+    if (how === "started") {
+      if (slot === conv) busy = true;
+      else reach("started-elsewhere");
+    }
+  };
 
+  /**
+   * What useVoice does with App's state after each event: a session that lost its writing is
+   * abandoned (voice.stop once, if the connection is up), one whose connection is gone ends with
+   * no voice.stop, and a move takes away a failure said for the conversation before.
+   */
+  const sync = () => {
+    if (!shown()) return;
+    const moved = seenVisit !== visit;
+    seenVisit = visit;
+    const s = current();
+    if (s !== undefined && !live) {
+      reach("disconnect-while-voicing");
+      end(s, "failed");
+    } else if (s !== undefined && !s.writes) {
+      stopOnce(s);
+      end(s, "note");
+    } else if (s === undefined && moved && phase === "failed") phase = "idle";
+  };
+
+  let stepNow: StepState = newStep(true);
+  /** In a batch: the list as the sidebar shows it, rendered before the update. */
+  let rendered: readonly string[] | undefined;
   const apply = (a: Action, i: number, step: StepState): void => {
-    const { reach } = step;
     switch (a.k) {
       case "type":
         if (shown() && live && !voicing()) {
@@ -299,23 +408,33 @@ export function model(plan: readonly Action[]): Expected {
         return;
       case "ime":
         if (shown()) {
-          if (a.on && !composing) reach.push("ime-composing");
+          if (a.on && !composing) reach("ime-composing");
           composing = a.on;
         }
+        return;
+      case "slash":
+        // The built-in runs even while a message waits; the line it was typed in is cleared.
+        if (!shown() || !live || voicing()) return;
+        if (slot !== NEW && textOf(NEW) !== "") reach("slash-new-over-draft");
+        setText(slot, "");
+        sentClean.delete(slot);
+        move(NEW);
+        start(step);
         return;
       case "enter":
       case "send": {
         if (!shown() || !live || voicing() || busy || pending !== undefined) return;
         if (a.k === "enter" && composing) {
-          if (textOf(slot) !== "") reach.push("ime-enter");
+          if (textOf(slot) !== "") reach("ime-enter");
           return;
         }
         if (textOf(slot).trim() === "") return;
-        if (sessions.some((s) => s.conv === slot && s.left)) reach.push("send-after-left-voice");
+        if (sessions.some((s) => s.conv === slot && s.left)) reach("send-after-left-voice");
+        if (turnIn !== undefined && turnIn !== slot) reach("send-after-turn-elsewhere");
         sent.push(textOf(slot));
         setText(slot, "");
         sentClean.add(slot);
-        pending = { from: slot, visit };
+        pending = { from: slot, visit, acked: false };
         return;
       }
       case "open": {
@@ -324,7 +443,7 @@ export function model(plan: readonly Action[]): Expected {
         if (to !== NEW && !step.listShown) return;
         const away = page === "away";
         page = "chat";
-        move(to, reach);
+        move(to);
         if (to === NEW) start(step);
         if (away) mount(step);
         if (to !== NEW) thread(step);
@@ -333,80 +452,78 @@ export function model(plan: readonly Action[]): Expected {
       case "hide": {
         const c = listed[a.pick % Math.max(listed.length, 1)];
         if (c === undefined) return;
-        if (textOf(c) !== "") reach.push("hidden-draft");
+        if (textOf(c) !== "") reach("hidden-draft");
         listed = listed.filter((x) => x !== c);
         return;
       }
       case "refresh": {
         const back = [...BASE.map((c) => c.id), ...created].filter((c) => !archived.has(c));
-        if (back.some((c) => !listed.includes(c) && textOf(c) !== "")) reach.push("draft-relisted");
+        if (back.some((c) => !listed.includes(c) && textOf(c) !== "")) reach("draft-relisted");
         listed = back;
         return;
       }
       case "archive": {
         const c = listed[a.pick % Math.max(listed.length, 1)];
         if (c === undefined) return;
-        if (textOf(c) !== "") reach.push("archived-draft");
+        if (textOf(c) !== "") reach("archived-draft");
         listed = listed.filter((x) => x !== c);
         archived.add(c);
         if (slot !== c) return;
-        move(NEW, reach);
+        move(NEW);
         start(step);
         return;
       }
-      case "reply": {
-        if (pending === undefined || !live) return;
-        const from = pending;
-        pending = undefined;
-        if (a.how === "nack") return;
-        const conv = from.from === NEW ? createdId(created.length + 1) : from.from;
-        if (from.from === NEW) created.push(conv);
-        const here = from.from === NEW && slot === NEW && from.visit === visit;
-        if (!here && slot === NEW && voicing()) reach.push("reply-elsewhere-while-voicing");
-        if (!here && slot === NEW && textOf(NEW) !== "") reach.push("reply-elsewhere-new-draft");
-        if (a.how === "started") busy = true;
-        if (!here) return;
-        if (voicing()) reach.push("rename-while-voicing");
-        if (phase === "stopping") reach.push("rename-while-stopping");
-        setText(conv, textOf(NEW));
-        setText(NEW, "");
-        if (sentClean.delete(NEW)) sentClean.add(conv);
-        for (const s of sessions) if (s.conv === NEW && s.writes) s.conv = conv;
-        if (caret?.conv === NEW) caret = { ...caret, conv };
-        slot = conv;
-        step.renamed = true;
+      case "reply":
+        return answer(a.how);
+      case "completed":
+        if (turnIn === undefined || !live) return;
+        if (turnIn === slot) busy = false;
+        else reach("completed-elsewhere");
+        turnIn = undefined;
         return;
-      }
+      case "idle":
+        if (!live) return;
+        if (busy) reach("idle-ends-turn");
+        busy = false;
+        turnIn = undefined;
+        if (pending?.acked === true) pending = undefined;
+        return;
       case "away":
         if (page !== "chat") return;
-        if ([...texts.values()].some((t) => t !== "")) reach.push("away-with-drafts");
-        if (voicing()) reach.push("away-while-voicing");
+        if ([...texts.values()].some((t) => t !== "")) reach("away-with-drafts");
+        if (voicing()) reach("away-while-voicing");
         unmount();
         page = "away";
         return;
       case "back": {
         if (page !== "away") return;
-        const to = step.listShown && slot !== NEW && listed.includes(slot) ? slot : NEW;
+        // The sidebar clicked is the one on screen: in an update, as rendered before it.
+        const seen = rendered ?? listed;
+        const to = step.listShown && slot !== NEW && seen.includes(slot) ? slot : NEW;
         page = "chat";
-        move(to, reach);
+        move(to);
         if (to === NEW) start(step);
         mount(step);
         if (to !== NEW) thread(step);
         return;
       }
       case "reload": {
-        if (slot !== NEW && !listed.includes(slot)) reach.push("reload-unlisted");
+        if (slot !== NEW && !listed.includes(slot)) reach("reload-unlisted");
         leaveWriting(() => false);
         for (const s of sessions) if (s.current) end(s, "idle");
-        if (pending?.from === NEW) created.push(createdId(created.length + 1));
+        // The local end made the conversation the message on its way went to; the list is its own.
+        if (pending?.from === NEW) {
+          created.push(createdId(created.length + 1));
+          listed = [...listed, createdId(created.length)];
+        }
         pending = undefined;
-        listed = [...BASE.map((c) => c.id), ...created].filter((c) => !archived.has(c));
         texts = new Map();
         sentClean = new Set();
         caret = undefined;
         page = "chat";
         visit = 0;
         busy = false;
+        turnIn = undefined;
         live = true;
         composing = false;
         started = 0;
@@ -416,12 +533,12 @@ export function model(plan: readonly Action[]): Expected {
       case "press": {
         if (!shown() || !live || voicing() || current() !== undefined) return;
         const t = textOf(slot);
-        const at = a.at === "start" ? 0 : a.at === "end" ? t.length : Math.floor(t.length / 2);
+        const n = a.at === "start" ? 0 : a.at === "end" ? t.length : Math.floor(t.length / 2);
         sessions.push({
           no: sessions.length + 1,
           conv: slot,
-          before: t.slice(0, at),
-          after: t.slice(at),
+          before: t.slice(0, n),
+          after: t.slice(n),
           writes: true,
           current: true,
           ready: false,
@@ -429,6 +546,7 @@ export function model(plan: readonly Action[]): Expected {
           granted: false,
           stopping: false,
           flushHeld: false,
+          flushSoon: false,
           stopped: false,
           released: false,
           stops: 0,
@@ -447,38 +565,40 @@ export function model(plan: readonly Action[]): Expected {
         s.stopping = true;
         phase = "stopping";
         if (a.held && running) s.flushHeld = true;
-        else flushed(s);
+        else s.flushSoon = true;
         return;
       }
       case "tick":
         for (const s of sessions) if (s.flushHeld && s.current) flushed(s);
+        // FLUSH_WAIT_MS is longer than a frame.
+        frame(step);
         return;
       case "mic":
         for (const s of sessions) {
           if (!s.asked) continue;
           s.asked = false;
-          if (!s.current || s.stopping) continue;
+          if (!s.current) continue;
           if (a.deny) {
-            reach.push("mic-denied");
+            // Refused after 停止 too: that session is over, and the next press starts another.
+            reach(s.stopping ? "mic-denied-while-stopping" : "mic-denied");
             stopOnce(s);
             end(s, "failed");
-          } else {
+          } else if (!s.stopping) {
             s.granted = true;
             if (s.ready) phase = "listening";
           }
         }
         return;
       case "srv": {
-        if (!live) return;
         const s = sessions[sessions.length - 1 - a.back];
         if (s === undefined) return;
         if (!s.current) {
           step.stale = true;
-          if (s.left && current() !== undefined) reach.push("stale-after-leave");
+          if (s.left && current() !== undefined) reach("stale-after-leave");
+          if (!live) reach("message-after-offline");
           return;
         }
         if (a.m !== "ready" && a.m !== "nack" && s.writes) step.ends = true;
-        if (!s.writes && a.m !== "ready") reach.push("message-after-leave-in-update");
         const heard = heardToken(s.no, i);
         switch (a.m) {
           case "ready":
@@ -491,7 +611,7 @@ export function model(plan: readonly Action[]): Expected {
           case "done":
             if (write(s, heard)) {
               caret = { conv: s.conv, at: s.before.length + heard.length, frame: shown() };
-              reach.push("done-final");
+              reach("done-final");
             }
             end(s, "idle");
             return;
@@ -500,21 +620,22 @@ export function model(plan: readonly Action[]): Expected {
             return;
           case "failed":
             write(s, heard);
-            reach.push("failed-end");
+            reach("failed-end");
             end(s, "failed");
             return;
           case "nack":
-            reach.push("voice-nack");
+            reach("voice-nack");
             end(s, "failed");
             return;
         }
         return;
       }
-      case "live":
+      case "live": {
         if (a.on === live) return;
         if (!a.on && current()?.writes === true) step.ends = true;
         live = a.on;
         return;
+      }
       case "frame":
       case "wait":
         if (a.k === "wait") {
@@ -522,73 +643,93 @@ export function model(plan: readonly Action[]): Expected {
           if (s?.flushHeld === true) flushed(s);
           else if (s?.stopping === true && s.stopped) end(s, "failed");
         }
-        if (caret?.frame === true) {
-          if (caret.conv === slot && shown()) step.focus = Math.min(caret.at, textOf(slot).length);
-          else reach.push("caret-elsewhere");
-        }
-        if (caret !== undefined) caret.frame = false;
+        frame(step);
         return;
-      case "batch": {
-        const moves = a.acts.findIndex(
-          (x) => x.k === "open" || x.k === "archive" || x.k === "away",
-        );
-        const after = a.acts.slice(moves + 1);
-        if (moves >= 0 && current() !== undefined && after.some((x) => x.k === "srv")) {
-          reach.push("batch-move-message");
-          if (after.some((x) => x.k === "live" && !x.on)) reach.push("batch-move-offline-message");
-        }
-        for (const x of a.acts) apply(x, i, step);
+      case "batch":
+        batch(a.acts, i, step);
         return;
-      }
     }
   };
+
+  /** The frame after a done write places the caret, only in the conversation on screen. */
+  function frame(step: StepState) {
+    if (caret?.frame === true) {
+      if (caret.conv === slot && shown()) step.focus = Math.min(caret.at, textOf(slot).length);
+      else reach("caret-elsewhere");
+    }
+    if (caret !== undefined) caret.frame = false;
+  }
+
+  /** Each event of one React update in turn, each with its effects; marks over several of them. */
+  function batch(acts: readonly Batched[], i: number, step: StepState) {
+    rendered = listed;
+    let moveAt = -1;
+    /** The move ended a session under way (it ends at the move, before what follows). */
+    let moveVoicing = false;
+    let offAt = -1;
+    let offVoicing = false;
+    for (const [n, x] of acts.entries()) {
+      at = n;
+      const wasVoicing = current() !== undefined;
+      const wasLive = live;
+      const where = `${slot}/${visit}/${page}`;
+      apply(x, i, step);
+      sync();
+      if (where !== `${slot}/${visit}/${page}`) {
+        moveAt = n;
+        moveVoicing = wasVoicing;
+      }
+      if (wasLive && !live) {
+        offAt = n;
+        offVoicing = wasVoicing;
+      }
+      if (x.k === "srv" && moveAt >= 0 && moveVoicing) {
+        reach("batch-move-message", [moveAt, n]);
+        if (offAt > moveAt) reach("batch-move-offline-message", [moveAt, offAt, n]);
+      }
+      if (!wasLive && live && offVoicing) reach("offline-online-in-update", [offAt, n]);
+      if (x.k === "away" && offAt >= 0 && offAt < n)
+        reach("offline-then-away-in-update", [offAt, n]);
+      if (offAt === n && moveAt >= 0 && acts[moveAt]?.k === "away")
+        reach("away-then-offline-in-update", [moveAt, n]);
+      const clicked = acts.slice(0, n).findIndex((y) => CLICKS.includes(y.k));
+      if (x.k === "srv" && clicked >= 0) {
+        reach("click-and-message-in-update", [clicked, n]);
+        if (acts[clicked]?.k === "stop" && x.m === "done")
+          reach("stop-and-final-in-update", [clicked, n]);
+      }
+    }
+    rendered = undefined;
+    at = 0;
+  }
 
   /** The worklet's last part is out: the audio goes, then voice.stop and the end wait. */
   function flushed(s: Session) {
     release(s);
+    s.flushSoon = false;
     if (!live) end(s, "failed");
     else stopOnce(s);
   }
 
-  const effects = (wasLive: boolean) => {
-    if (!shown()) return;
-    const moved = seenVisit !== visit;
-    seenVisit = visit;
-    const s = current();
-    if (s !== undefined && !s.writes) {
-      stopOnce(s);
-      end(s, "note");
-    } else if (s === undefined && moved && phase === "failed") phase = "idle";
-    if (!live && wasLive) {
-      const c = current();
-      if (c !== undefined) {
-        reach("disconnect-while-voicing");
-        end(c, "failed");
-      }
-    }
-  };
-  let stepReach: string[] = [];
-  const reach = (r: string) => stepReach.push(r);
-
   plan.forEach((a, i) => {
-    const step: StepState = {
-      reach: [],
-      stale: false,
-      renamed: false,
-      focus: null,
-      ends: false,
-      boxFocus: false,
-      listShown: live,
-    };
-    stepReach = step.reach;
-    const wasLive = live;
+    const step = newStep(live);
+    stepNow = step;
+    marks = step.reach;
+    at = 0;
     apply(a, i, step);
-    effects(wasLive);
+    if (a.k !== "batch") sync();
+    // The browser's flush answers after the update: a session over by then sends nothing.
+    for (const s of sessions)
+      if (s.flushSoon) {
+        if (s.current) flushed(s);
+        s.flushSoon = false;
+      }
+    sync();
     // An offline page disables the box, which then takes no focus.
     const focused = step.boxFocus && shown() && live;
     const held = [...texts].filter(([, t]) => t !== "").map(([c]) => c);
     const back = (c: string) => c === slot || c === NEW || listed.includes(c);
-    if (held.some((c) => !back(c))) step.reach.push("unreachable-draft");
+    if (held.some((c) => !back(c))) marks.push({ name: "unreachable-draft", needs: [] });
     obs.push({
       where: where(),
       text: shown() ? textOf(slot) : null,
@@ -614,8 +755,20 @@ export function model(plan: readonly Action[]): Expected {
   return { obs, facts };
 }
 
+function newStep(listShown: boolean): StepState {
+  return {
+    reach: [],
+    stale: false,
+    renamed: false,
+    focus: null,
+    ends: false,
+    boxFocus: false,
+    listShown,
+  };
+}
+
 interface StepState {
-  readonly reach: string[];
+  readonly reach: Mark[];
   stale: boolean;
   renamed: boolean;
   focus: number | null;

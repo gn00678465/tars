@@ -3,7 +3,9 @@
 // reads what the page shows after each step. It plays the owner (clicks, keys, the IME), the
 // browser (the microphone, frames, time) and the local end (its conversations and list, the
 // replies to what the page sent, voice messages). A reply only names the conversation the local
-// end has for the message: what the page does with it is App's.
+// end has for the message: what the page does with it is App's. After each step it reports which
+// of the step's events it delivered (a click on a button that is there and enabled, a message
+// handed to the page's socket): the oracle counts a coverage state only for those.
 
 import type { ServerMessage } from "@tars/protocol";
 import { act } from "react";
@@ -31,6 +33,16 @@ import {
 } from "./voice-drafts.model.ts";
 
 const END_WAIT_MS = 10_000;
+const STATUS = {
+  now: 1,
+  providers: [],
+  pricesWarn: false,
+  pendingApprovals: 0,
+  turnRunning: false,
+  notify: "ok",
+  voice: { ready: true },
+  scriptsAwaiting: 1,
+};
 const FRAME_MS = 16;
 
 /** Enough turns of the microtask queue for a grant or a flush to reach the page. */
@@ -94,6 +106,8 @@ export async function drive(
 
   const pages: Harness[] = [];
   const replied = new Set<string>();
+  /** Requests a plain ack answered, their turn not yet told of. */
+  const acked = new Set<string>();
   const sessions: { page: Harness; id: string }[] = [];
   const h = () => pages.at(-1) as Harness;
   const receive = (m: ServerMessage) => h().last().receive(m);
@@ -109,18 +123,7 @@ export async function drive(
     await act(async () => page.last().ready());
     await act(async () => {
       receive(server("relay.status", { online: true, localSince: 1 }));
-      receive(
-        server("status", {
-          now: 1,
-          providers: [],
-          pricesWarn: false,
-          pendingApprovals: 0,
-          turnRunning: false,
-          notify: "ok",
-          voice: { ready: true },
-          scriptsAwaiting: 1,
-        }),
-      );
+      receive(server("status", STATUS));
       receive(list());
     });
   };
@@ -132,8 +135,10 @@ export async function drive(
     const a = area();
     return a !== null && !a.disabled && !a.readOnly ? a : undefined;
   };
-  const click = (b: HTMLButtonElement | null | undefined) => {
-    if (b !== null && b !== undefined && !b.disabled) b.click();
+  const click = (b: HTMLButtonElement | null | undefined): boolean => {
+    if (b === null || b === undefined || b.disabled) return false;
+    b.click();
+    return true;
   };
   const sidebar = (title: string) =>
     [...root.querySelectorAll<HTMLButtonElement>(".side-bar .conv")].find(
@@ -163,10 +168,15 @@ export async function drive(
       .filter((m) => m.kind === "turn.submit")
       .find((m) => !replied.has(String(m.p["requestId"])));
 
-  const voiceMessage = (a: Srv, i: number) => {
+  /** The turn last started, until it is completed. */
+  let turn: { requestId: string; conv: string; id: string } | undefined;
+
+  const voiceMessage = (a: Srv, i: number): boolean => {
+    noteSessions();
     const s = sessions[sessions.length - 1 - a.back];
-    // A session on an earlier page load: the local end closed it with that connection.
-    if (s === undefined || s.page !== h() || !online) return;
+    // A session on an earlier page load: the local end closed it with that connection. One the
+    // page let go (offline, left) still gets its late messages: what it does with them is App's.
+    if (s === undefined || s.page !== h()) return false;
     const heard = heardToken(sessions.indexOf(s) + 1, i);
     const end = (p: object) => ({ kind: "voice.end", p: { costUsd: 0, ...p } });
     const body = {
@@ -178,51 +188,78 @@ export async function drive(
       nack: { kind: "nack", p: { reason: NACK_REASONS[a.reason % NACK_REASONS.length] } },
     }[a.m];
     receive({ v: 2, id: `s-${i}`, re: s.id, ...body } as ServerMessage);
+    return true;
+  };
+  const delivered = (m: ServerMessage) => {
+    receive(m);
+    return true;
   };
 
   /** What one action does at once, inside the update it shares with the others of a batch. */
-  const perform = (a: Batched | Action, i: number) => {
+  const perform = (a: Batched | Action, i: number): boolean => {
     switch (a.k) {
       case "open":
         if (a.pick % (listed.length + 1) === 0) return click(nav("新對話"));
         return click(sidebar(titleOf(listed[(a.pick % (listed.length + 1)) - 1] as string)));
       case "hide": {
         const c = listed[a.pick % Math.max(listed.length, 1)];
+        if (c === undefined) return false;
         listed = listed.filter((x) => x !== c);
-        return receive(list());
+        return delivered(list());
       }
       case "refresh":
         listed = [...BASE.map((c) => c.id), ...created].filter((c) => !archived.has(c));
-        return receive(list());
+        return delivered(list());
       case "archive": {
         const c = listed[a.pick % Math.max(listed.length, 1)];
-        if (c === undefined) return;
+        if (c === undefined) return false;
         listed = listed.filter((x) => x !== c);
         archived.add(c);
         receive(list());
-        return receive(server("notice", { code: "conv_archived" }, { conv: c }));
+        return delivered(server("notice", { code: "conv_archived" }, { conv: c }));
       }
       case "reply": {
         const m = waiting();
-        if (m === undefined || !online) return;
+        if (m === undefined || !online) return false;
         const requestId = String(m.p["requestId"]);
+        if (a.how === "plain") {
+          acked.add(requestId);
+          return delivered(server("ack", {}, { re: m.id }));
+        }
         replied.add(requestId);
         if (a.how === "nack") {
           const reason = REPLY_NACKS[a.reason % REPLY_NACKS.length];
-          return receive(server("nack", { reason }, { re: m.id }));
+          return delivered(server("nack", { reason }, { re: m.id }));
         }
         let conv = m.conv;
         if (conv === undefined) {
           conv = createdId(created.length + 1);
           created.push(conv);
         }
-        const turn = `turn-${i}`;
-        return receive(
-          a.how === "ack"
-            ? server("ack", { turn }, { re: m.id, conv })
-            : server("turn", { requestId, state: "started", turn }, { conv }),
+        const id = `turn-${i}`;
+        if (a.how === "ack") return delivered(server("ack", { turn: id }, { re: m.id, conv }));
+        turn = { requestId, conv, id };
+        return delivered(server("turn", { requestId, state: "started", turn: id }, { conv }));
+      }
+      case "completed": {
+        const t = turn;
+        if (t === undefined || !online) return false;
+        turn = undefined;
+        return delivered(
+          server(
+            "turn",
+            { requestId: t.requestId, state: "completed", turn: t.id, costUsd: 0 },
+            { conv: t.conv },
+          ),
         );
       }
+      case "idle":
+        if (!online) return false;
+        // The local end runs nothing: a turn acked and not yet told of is over too.
+        for (const id of acked) replied.add(id);
+        acked.clear();
+        turn = undefined;
+        return delivered(server("status", { ...STATUS, turnRunning: false }));
       case "away":
         return click(
           [...root.querySelectorAll<HTMLButtonElement>("button")].find((b) =>
@@ -230,7 +267,7 @@ export async function drive(
           ),
         );
       case "back":
-        if (root.querySelector("main.mcp-page") === null) return;
+        if (root.querySelector("main.mcp-page") === null) return false;
         return click(
           root.querySelector<HTMLButtonElement>('.side-bar .conv[aria-current="true"]') ??
             nav("新對話"),
@@ -239,28 +276,31 @@ export async function drive(
         return voiceMessage(a, i);
       case "live":
         online = a.on;
-        return receive(server("relay.status", { online: a.on, localSince: 1 }));
+        return delivered(server("relay.status", { online: a.on, localSince: 1 }));
       case "type": {
         const t = usable();
-        if (t !== undefined) setValue(t, t.value + typedToken(i));
-        return;
+        if (t === undefined) return false;
+        setValue(t, t.value + typedToken(i));
+        return true;
       }
       case "erase": {
         const t = usable();
-        if (t !== undefined) setValue(t, "");
-        return;
+        if (t === undefined) return false;
+        setValue(t, "");
+        return true;
       }
       case "ime": {
         const t = area();
-        if (t === null) return;
+        if (t === null) return false;
         composing = a.on;
-        t.dispatchEvent(
+        return t.dispatchEvent(
           new CompositionEvent(a.on ? "compositionstart" : "compositionend", { bubbles: true }),
         );
-        return;
       }
-      case "enter":
-        area()?.dispatchEvent(
+      case "enter": {
+        const t = area();
+        if (t === null) return false;
+        t.dispatchEvent(
           new KeyboardEvent("keydown", {
             key: "Enter",
             bubbles: true,
@@ -268,7 +308,8 @@ export async function drive(
             isComposing: composing,
           }),
         );
-        return;
+        return true;
+      }
       case "send":
         return click(root.querySelector<HTMLButtonElement>('button.send[type="submit"]'));
       case "press": {
@@ -280,53 +321,76 @@ export async function drive(
         }
         return click(root.querySelector<HTMLButtonElement>('button[aria-label="語音輸入"]'));
       }
-      case "stop":
+      case "stop": {
         audio.tail = a.held ? "never" : 0;
-        click(root.querySelector<HTMLButtonElement>('button[aria-label="停止錄音"]'));
+        const done = click(root.querySelector<HTMLButtonElement>('button[aria-label="停止錄音"]'));
         audio.tail = 0;
-        return;
+        return done;
+      }
       case "mic":
         audio.answer(a.deny ? "NotAllowedError" : undefined);
         audio.hold();
-        return;
+        return true;
       default:
-        return;
+        return true;
     }
   };
 
-  const step = async (a: Action, i: number) => {
+  /** Plays one step; which of its events reached the page (index in the batch, 0 alone). */
+  const step = async (a: Action, i: number): Promise<number[]> => {
+    const one = async (f: () => boolean | void) => {
+      let done = false;
+      await act(async () => {
+        done = f() !== false;
+      });
+      return done ? [0] : [];
+    };
     switch (a.k) {
       case "reload": {
-        // The local end made the conversation a message from the new one was on its way to.
+        // The local end made the conversation a message from the new one was on its way to; the
+        // list it sends after the load is its own, the conversation the page comes back to listed
+        // or not.
         const m = waiting();
         if (m !== undefined && m.conv === undefined) {
           replied.add(String(m.p["requestId"]));
           created.push(createdId(created.length + 1));
+          listed = [...listed, createdId(created.length)];
         }
-        listed = [...BASE.map((c) => c.id), ...created].filter((c) => !archived.has(c));
+        turn = undefined;
         online = true;
         composing = false;
         unmount();
-        return load();
+        await load();
+        return [0];
+      }
+      case "slash": {
+        const t = usable();
+        if (t === undefined) return [];
+        await act(async () => setValue(t, "/new"));
+        // Submitted as Enter does: a built-in runs while a message waits, when 送出 is off.
+        return one(() => t.form?.requestSubmit());
       }
       case "frame":
-        return act(async () => {
-          vi.advanceTimersByTime(FRAME_MS);
-        });
+        return one(() => void vi.advanceTimersByTime(FRAME_MS));
       case "tick":
-        return act(async () => {
+        await act(async () => {
           await vi.advanceTimersByTimeAsync(FLUSH_WAIT_MS);
         });
+        return [0];
       case "wait":
-        return act(async () => {
+        await act(async () => {
           await vi.advanceTimersByTimeAsync(END_WAIT_MS);
         });
-      case "batch":
-        return act(async () => {
-          for (const x of a.acts) perform(x, i);
+        return [0];
+      case "batch": {
+        const got: number[] = [];
+        await act(async () => {
+          for (const [n, x] of a.acts.entries()) if (perform(x, i)) got.push(n);
         });
+        return got;
+      }
       default:
-        return act(async () => perform(a, i));
+        return one(() => perform(a, i));
     }
   };
 
@@ -369,9 +433,10 @@ export async function drive(
   try {
     await load();
     for (const [i, a] of plan.entries()) {
-      await step(a, i);
+      const got = await step(a, i);
       await settle();
       observe("page", read());
+      observe("delivered", got);
     }
   } finally {
     unmount();

@@ -1,7 +1,9 @@
 #!/bin/sh
-# Runs TLC on the voice-drafts model: the design must pass every rule, and cc8c698, aa3e8c1, each
-# fault of 2b98f6a and each broken variant must fail the rule named in its cfg. Exit 0 only when
-# all of that holds.
+# Runs TLC on the voice-drafts models: VoiceDrafts.tla (drafts and voice sessions) and Turns.tla
+# (each conversation's turn wait). Each design must pass every rule, and cc8c698, aa3e8c1, each
+# fault of 2b98f6a and c937fa5, and each broken variant must fail the rule named in its cfg
+# (variants/turns-*.cfg are Turns.tla's). Exit 0 only when all of that holds. TLC runs on at most
+# four workers in an 8 GB heap, so the machine stays usable.
 #   TLA_JAVA       a java binary, 11 or later
 #   TLA2TOOLS_JAR  tla2tools.jar of tlaplus v1.7.4
 #   $1             "design" to run only the design (a quick recheck after a change)
@@ -14,32 +16,35 @@ set -u
 here=$(cd "$(dirname "$0")" && pwd)
 work=$(mktemp -d "${TMPDIR:-/tmp}/voice-drafts.XXXXXX") || exit 2
 trap 'rm -rf "$work"' EXIT
-cp "$here/VoiceDrafts.tla" "$work/"
+cp "$here/VoiceDrafts.tla" "$here/Turns.tla" "$work/"
 
 # A broken variant runs on one worker, so its counterexample is a shortest one.
 tlc() {
   cp "$1" "$work/run.cfg"
-  (cd "$work" && "$TLA_JAVA" -XX:+UseParallelGC -cp "$TLA2TOOLS_JAR" tlc2.TLC \
-    -workers "$2" -metadir "$work/states" -cleanup -config run.cfg VoiceDrafts.tla 2>&1)
+  (cd "$work" && "$TLA_JAVA" -Xmx8g -XX:+UseParallelGC -cp "$TLA2TOOLS_JAR" tlc2.TLC \
+    -workers "$2" -metadir "$work/states" -cleanup -config run.cfg "$3" 2>&1)
 }
 
 failed=0
-echo "== design: every rule must hold"
-out=$(tlc "$here/VoiceDrafts.cfg" auto)
-echo "$out" | grep -E "states generated|No error|Invariant .* is violated|Error:" | sed 's/^/  /'
-if echo "$out" | grep -q "Model checking completed. No error has been found."; then
-  echo "PASS design"
-else
-  echo "$out"
-  echo "FAIL design"
-  failed=1
-fi
+for module in Turns VoiceDrafts; do
+  echo "== $module design: every rule must hold"
+  out=$(tlc "$here/$module.cfg" 4 "$module.tla")
+  echo "$out" | grep -E "states generated|No error|Invariant .* is violated|Error:" | sed 's/^/  /'
+  if echo "$out" | grep -q "Model checking completed. No error has been found."; then
+    echo "PASS $module design"
+  else
+    echo "$out"
+    echo "FAIL $module design"
+    failed=1
+  fi
+done
 [ "${1:-}" = design ] && exit $failed
 
 for cfg in "$here"/variants/*.cfg; do
   name=$(basename "$cfg" .cfg)
   rule=$(sed -n '/^INVARIANTS/{n;p;}' "$cfg" | tr -d ' ')
-  out=$(tlc "$cfg" 1)
+  case $name in turns-*) module=Turns.tla ;; *) module=VoiceDrafts.tla ;; esac
+  out=$(tlc "$cfg" 1 "$module")
   if echo "$out" | grep -q "Invariant $rule is violated"; then
     echo "PASS $name breaks $rule"
     echo "$out" | sed -n '/is violated/,/states generated/p' | grep -E "^State [0-9]+: <|is violated" | sed 's/^/  /'

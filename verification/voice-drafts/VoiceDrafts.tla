@@ -17,8 +17,8 @@
 (* Variant picks the design under check: "design" is the shipped one,     *)
 (* "archive" is cc8c698 (archive/01-voice-stream-attempt2), "a3r1" is      *)
 (* aa3e8c1, "r1ack", "r1page" and "r1batch" are each one fault of 2b98f6a, *)
-(* and each "brkVn" breaks one rule so that its invariant can be seen     *)
-(* failing.                                                                *)
+(* "r2slash" and "r2live" each one fault of c937fa5, and each "brkVn"     *)
+(* breaks one rule so that its invariant can be seen failing.             *)
 (*                                                                         *)
 (* Draft text is abstract: a sequence of segments, <<"t", k>> for the k-th *)
 (* typing and <<"v", s, n>> for session s's text (n = 1 while listening,  *)
@@ -27,6 +27,8 @@
 (*                                                                         *)
 (* Code map (each action names the code that does it):                     *)
 (*   OpenConv, NewConv        App.tsx open(), state.ts open_conv           *)
+(*   SlashNew                 Composer.tsx run(): the draft event names    *)
+(*                            the line it came from (state.ts draft)       *)
 (*   PageAway, PageBack       App.tsx toScriptsPage/toPluginPage, onBack;  *)
 (*                            state.ts composerShown                       *)
 (*   Ack                      state.ts submit_result / turn `follow`       *)
@@ -34,7 +36,9 @@
 (*   OpenUnlisted             a reload's kept conversation, a notice's link *)
 (*   ListHide, ListShow       conv.list.result's first CONV_LIST rows      *)
 (*   drafts, writer, Type, Erase, Send   voice/drafts.ts via state.ts      *)
-(*   Press .. EndTimeout      voice/useVoice.ts (sess: the audio side)     *)
+(*   Press .. EndTimeout      voice/useVoice.ts (sess: the audio side);    *)
+(*                            Disconnect: useVoice sync() on App's state   *)
+(*                            right after the event (App.tsx take())       *)
 (*   Frame                    Composer.tsx caret effect                    *)
 (*   Render                   r1batch only: 2b98f6a's Composer learning of *)
 (*                            a move in its next render                     *)
@@ -52,7 +56,8 @@ Archive == Variant = "archive"
 R1 == Variant \in {"r1ack", "r1page", "r1batch"}
 Brk(v) == Variant = v
 
-NoSess == [id |-> 0, phase |-> "none", media |-> FALSE, ready |-> FALSE, stopSent |-> FALSE]
+NoSess == [id |-> 0, phase |-> "none", media |-> FALSE, ready |-> FALSE, stopSent |-> FALSE,
+           cut |-> FALSE]
 NoWriter == [sid |-> 0, slot |-> None, snap |-> <<>>]
 NoZombie == [id |-> 0, owner |-> None, snap |-> <<>>]
 
@@ -333,12 +338,16 @@ Ack ==
   /\ interrupted' = (Active /\ Renames /\ sess'.id # sess.id)
 
 (* A page load: memory is gone, the local end closes the old socket's    *)
-(* sessions, the list comes again.                                        *)
+(* sessions.  The page comes back on the conversation it was on (kept.ts), *)
+(* listed or not, and the list comes as the local end has it: the one the *)
+(* message on its way made joins it.                                      *)
 Reload ==
   /\ ~lag
-  /\ view' = "n0" /\ newIdx' = 0 /\ page' = "chat" /\ composing' = FALSE /\ lag' = FALSE
+  /\ view' = IF view \in Convs THEN view ELSE "n0"
+  /\ newIdx' = 0 /\ page' = "chat" /\ composing' = FALSE /\ lag' = FALSE
   /\ exists' = IF IsNew(pendFrom) THEN exists \cup {"c2"} ELSE exists
-  /\ listed' = exists' /\ everListed' = Seen(exists')
+  /\ listed' = IF IsNew(pendFrom) THEN listed \cup {"c2"} ELSE listed
+  /\ everListed' = Seen(everListed \cup listed')
   /\ created' = (created \/ IsNew(pendFrom)) /\ pendFrom' = None /\ pendHere' = FALSE
   /\ drafts' = [k \in Keys |-> <<>>] /\ gone' = 1..typed
   /\ live' = TRUE /\ sess' = NoSess /\ writer' = NoWriter
@@ -368,6 +377,20 @@ Erase ==
   /\ drafts' = [drafts EXCEPT ![view] = <<>>]
   /\ gone' = gone \cup TypedIn(drafts[view])
   /\ UNCHANGED <<ui, vc, origin, left, frozen, stops, sentSegs, home>>
+  /\ StepReset
+
+(* /new typed over the line and sent: the built-in clears the line it was  *)
+(* typed in and opens the new conversation.  c937fa5 (r2slash) cleared the *)
+(* line on screen after the move, the new conversation's draft.            *)
+SlashNew ==
+  /\ ~lag /\ ~Archive
+  /\ Chat /\ ~Voicing
+  /\ view' = "n0" /\ pendHere' = FALSE /\ composing' = FALSE
+  /\ LET k == IF Variant = "r2slash" THEN "n0" ELSE view
+     IN drafts' = [drafts EXCEPT ![k] = <<>>]
+  /\ gone' = gone \cup TypedIn(drafts[view])
+  /\ UNCHANGED <<newIdx, page, listed, exists, everListed, pendFrom, created, typed, lag, vc,
+                 origin, left, frozen, stops, sentSegs, home>>
   /\ StepReset
 
 CompStart ==
@@ -404,7 +427,7 @@ Press ==
   /\ ~lag
   /\ Chat /\ live /\ ~Active /\ nextSid <= MaxSessions
   /\ sess' = [id |-> nextSid, phase |-> "run", media |-> FALSE, ready |-> FALSE,
-              stopSent |-> FALSE]
+              stopSent |-> FALSE, cut |-> FALSE]
   /\ writer' = [sid |-> nextSid, slot |-> view, snap |-> drafts[view]]
   /\ nextSid' = nextSid + 1
   /\ srv' = [srv EXCEPT ![nextSid] = "open"]
@@ -429,11 +452,14 @@ EndSession(keepStops) ==
   /\ mic' = (Brk("V5") /\ mic) /\ ctx' = (Brk("V5") /\ ctx)
   /\ stops' = keepStops
 
+(* A refusal ends the session in any phase, after 停止 too: voice.stop     *)
+(* once (none if it went already), and the next press starts another.     *)
 MicDeny ==
   /\ ~lag
-  /\ Active /\ ~sess.media /\ sess.phase = "run"
-  /\ EndSession(IF live THEN [stops EXCEPT ![sess.id] = @ + 1] ELSE stops)
-  /\ UNCHANGED <<ui, drafts, live, nextSid, srv, caretReq, dangling, zombie,
+  /\ Active /\ ~sess.media
+  /\ EndSession(IF live /\ ~sess.stopSent THEN [stops EXCEPT ![sess.id] = @ + 1] ELSE stops)
+  /\ dangling' = IF sess.phase = "flushing" THEN sess.id ELSE dangling
+  /\ UNCHANGED <<ui, drafts, live, nextSid, srv, caretReq, zombie,
                  origin, left, frozen, sentSegs, home, gone>>
   /\ StepReset
 
@@ -478,11 +504,19 @@ EndTimeout ==
                  origin, left, frozen, sentSegs, home, gone>>
   /\ StepReset
 
+(* The connection or the local end goes: the session ends when that event *)
+(* arrives, with no voice.stop; coming back later does not bring it back. *)
+(* c937fa5 (r2live) ended it in an effect that compared the connection    *)
+(* before and after a whole React update, so a drop and a return in one   *)
+(* update left the session running.                                        *)
 Disconnect ==
   /\ ~lag
   /\ live /\ live' = FALSE
   /\ srv' = [s \in Sids |-> IF srv[s] \in {"open", "ready"} THEN "closed" ELSE srv[s]]
-  /\ IF Active
+  /\ IF Active /\ Variant = "r2live"
+       THEN /\ sess' = [sess EXCEPT !.cut = TRUE]
+            /\ UNCHANGED <<writer, mic, ctx, stops>>
+     ELSE IF Active
        THEN EndSession(IF Brk("V8d") THEN [stops EXCEPT ![sess.id] = @ + 1] ELSE stops)
        ELSE UNCHANGED <<sess, writer, mic, ctx, stops>>
   /\ UNCHANGED <<ui, drafts, nextSid, caretReq, dangling, zombie, origin, left, frozen, sentSegs,
@@ -566,7 +600,7 @@ Frame ==
 Next ==
   \/ \E c \in Convs : OpenConv(c) \/ OpenUnlisted(c) \/ ArchiveConv(c) \/ ListHide(c) \/ ListShow(c)
   \/ NewConv \/ PageAway \/ PageBack \/ Ack \/ Reload \/ Render
-  \/ Type \/ Erase \/ CompStart \/ CompEnd \/ Send
+  \/ Type \/ Erase \/ SlashNew \/ CompStart \/ CompEnd \/ Send
   \/ Press \/ MicAllow \/ MicDeny \/ Stop \/ FlushDone \/ DanglingFlush \/ EndTimeout
   \/ Disconnect \/ Reconnect \/ Frame
   \/ \E s \in Sids : SrvNack(s) \/ SrvReady(s) \/ SrvText(s)
@@ -622,6 +656,9 @@ V8_DoneWritesSnapshotAndFinal == expect = <<>> \/ drafts[expect[1]] = expect[2]
 
 \* V8 A disconnect alone keeps the text and sends no voice.stop.
 V8_DisconnectKeeps == discOk
+
+\* V8 A disconnect ends the session under way when it arrives: none outlives one.
+V8_DisconnectEnds == Active => ~sess.cut
 
 TypeOK ==
   /\ view \in Keys /\ listed \subseteq exists /\ page \in {"chat", "away"}

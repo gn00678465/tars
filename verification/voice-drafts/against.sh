@@ -33,4 +33,4 @@ case $rev in
     fi
     ;;
 esac
-cd "$work" && HOME="$work" ./node_modules/.bin/vp test run "$@"
+cd "$work" && HOME="$work" ./node_modules/.bin/vp test run --maxWorkers=4 "$@"

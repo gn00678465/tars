@@ -7,34 +7,38 @@
  * independent model (voice-drafts.model.ts). The page is the real App, and through it state.ts,
  * voice/drafts.ts, Composer and useVoice, driven by voice-drafts.driver.tsx, which plays the owner,
  * the browser and the local end. The histories are the owner's actions (type, erase, send by the
- * button or by Enter under an IME, open a conversation or 新對話, the scripts page and back, a
- * reload, the microphone, stop with the worklet's last part on time or held), the local end's
- * (the reply to a message: ack, turn started or nack; the list cut, refreshed or an archive; going
- * offline; voice messages with any nack reason) and the browser's (the microphone prompt, a frame,
- * the flush and end waits), in any order, including several in one React update.
+ * button or by Enter under an IME, /new, open a conversation or 新對話, the scripts page and
+ * back, a reload, the microphone, stop with the worklet's last part on time or held), the local
+ * end's (the reply to a message: ack, plain ack, turn started or nack; the turn completed; a
+ * status with no turn running; the list cut, refreshed or an archive; going offline and back;
+ * voice messages with any nack reason, also after the page let the session go) and the browser's
+ * (the microphone prompt, a frame, the flush and end waits), in any order, including several in
+ * one React update.
+ *
+ * Coverage counts only what reached App: the driver reports which events of each step it
+ * delivered, and a state the model marks counts only when every event the mark names was.
  *
  * Limits shared by every law: the page is the desktop layout, where the way back from the
  * scripts page is the sidebar (the plugin pages unmount the composer the same way and are not
- * played); a batch holds the local end's messages and at most one click, since React renders
- * between two clicks; a reply only names the conversation (the page decides what it means); the
- * list cut is played as one conversation pushed out at a time; a started turn is not
- * ended, so it holds sends until the page moves; the microphone and worklet are fakes
- * (fake-audio.ts); the local end's messages are SMART's (each text replaces the last), and they
- * reach only the latest session or the one before, and only over the page load's own connection;
- * at most 24 steps.
+ * played); a batch holds the local end's messages, the connection's changes and at most one click
+ * (open, away, back, press, stop), since React renders between two clicks; a reply only names the
+ * conversation (the page decides what it means); the list cut is played as one conversation
+ * pushed out at a time; the local end never says a turn is running, and a conversation opened
+ * again gets no snapshot, so a started turn holds sends until it completes, a status says none
+ * runs, or the page moves; the microphone and worklet are fakes (fake-audio.ts); the local end's
+ * messages are SMART's (each text replaces the last), and they reach only the latest session or
+ * the one before, and only over the page load's own connection; at most 24 steps.
  */
 
-import fc from "fast-check";
 import { differs, oracleProperty, pass, type Observation, type Verdict } from "@tanstack/oracles";
 import { beforeAll } from "vite-plus/test";
 import { drive } from "./voice-drafts.driver.tsx";
+import { histories } from "./voice-drafts.histories.ts";
 import {
   type Action,
-  type Batched,
   type Expected,
   model,
   type Obs,
-  type Srv,
   type StepFacts,
 } from "./voice-drafts.model.ts";
 
@@ -50,312 +54,9 @@ const AUTHORITY =
   "the session); Router ruling #95 (2026-12-13): V4 keeps every draft, and only a draft the page " +
   "can show again (listed, the new slot, on screen) or voice under way holds the pull; Router " +
   "ruling #100 (2026-12-13): App owns the drafts, a page that unmounts the composer keeps them, a " +
-  "reply renames only the visit it was sent from, and events count in the order they came.";
-
-// --- Histories ---------------------------------------------------------------------------------
-// Legal by construction: every action is one the owner, the browser or the local end can take at
-// any time. One the page would refuse (a disabled button, typing into a read-only box) is
-// attempted and does nothing, in production and in the model alike.
-
-const srv: fc.Arbitrary<Srv> = fc.record({
-  k: fc.constant("srv" as const),
-  m: fc.constantFrom("ready", "ready", "text", "text", "done", "empty", "failed", "nack"),
-  back: fc.constantFrom(0, 0, 0, 1) as fc.Arbitrary<0 | 1>,
-  reason: fc.nat({ max: 3 }),
-});
-const pick = fc.nat({ max: 4 });
-const reply = fc.record({
-  k: fc.constant("reply" as const),
-  how: fc.constantFrom("ack", "ack", "started", "nack"),
-  reason: fc.nat({ max: 3 }),
-});
-const batched: fc.Arbitrary<Batched> = fc.oneof(
-  fc.record({ k: fc.constant("open" as const), pick }),
-  fc.record({ k: fc.constant("archive" as const), pick }),
-  fc.record({ k: fc.constant("hide" as const), pick }),
-  reply,
-  fc.record({ k: fc.constant("away" as const) }),
-  fc.record({ k: fc.constant("live" as const), on: fc.boolean() }),
-  srv,
-);
-const action: fc.Arbitrary<Action> = fc.oneof(
-  { weight: 3, arbitrary: fc.record({ k: fc.constant("type" as const) }) },
-  { weight: 1, arbitrary: fc.record({ k: fc.constant("erase" as const) }) },
-  { weight: 2, arbitrary: fc.record({ k: fc.constant("send" as const) }) },
-  { weight: 1, arbitrary: fc.record({ k: fc.constant("enter" as const) }) },
-  { weight: 1, arbitrary: fc.record({ k: fc.constant("ime" as const), on: fc.boolean() }) },
-  { weight: 3, arbitrary: fc.record({ k: fc.constant("open" as const), pick }) },
-  { weight: 3, arbitrary: reply },
-  { weight: 1, arbitrary: fc.record({ k: fc.constant("hide" as const), pick }) },
-  { weight: 1, arbitrary: fc.record({ k: fc.constant("refresh" as const) }) },
-  { weight: 1, arbitrary: fc.record({ k: fc.constant("archive" as const), pick }) },
-  { weight: 1, arbitrary: fc.record({ k: fc.constant("away" as const) }) },
-  { weight: 1, arbitrary: fc.record({ k: fc.constant("back" as const) }) },
-  { weight: 1, arbitrary: fc.record({ k: fc.constant("reload" as const) }) },
-  {
-    weight: 3,
-    arbitrary: fc.record({
-      k: fc.constant("press" as const),
-      at: fc.constantFrom("start", "mid", "end"),
-    }),
-  },
-  { weight: 2, arbitrary: fc.record({ k: fc.constant("stop" as const), held: fc.boolean() }) },
-  {
-    weight: 2,
-    arbitrary: fc.record({
-      k: fc.constant("mic" as const),
-      deny: fc.constantFrom(false, false, true),
-    }),
-  },
-  { weight: 5, arbitrary: srv },
-  { weight: 1, arbitrary: fc.record({ k: fc.constant("live" as const), on: fc.boolean() }) },
-  { weight: 2, arbitrary: fc.record({ k: fc.constant("frame" as const) }) },
-  { weight: 1, arbitrary: fc.record({ k: fc.constant("tick" as const) }) },
-  { weight: 1, arbitrary: fc.record({ k: fc.constant("wait" as const) }) },
-  {
-    weight: 2,
-    arbitrary: fc.record({
-      k: fc.constant("batch" as const),
-      acts: fc
-        .array(batched, { minLength: 2, maxLength: 3 })
-        .filter((acts) => acts.filter((x) => x.k === "open" || x.k === "away").length <= 1),
-    }),
-  },
-);
-const MAX_STEPS = 24;
-const arbitrary = fc.array(action, { minLength: 1, maxLength: MAX_STEPS });
-
-// Steps the constructed histories start from. Picks: 0 is 新對話, 1 甲 (c1), 2 乙, 3 丙.
-const steps = (...a: Action[]) => a;
-const open = (p: number): Batched => ({ k: "open", pick: p });
-const say = (m: Srv["m"], back: 0 | 1 = 0): Srv => ({ k: "srv", m, back, reason: 0 });
-const T: Action = { k: "type" };
-const send: Action = { k: "send" };
-const ack: Action = { k: "reply", how: "ack", reason: 0 };
-const listen: Action[] = [
-  { k: "press", at: "end" },
-  { k: "mic", deny: false },
-  say("ready"),
-  say("text"),
-];
-const STATES = [
-  "rename-while-voicing",
-  "rename-while-stopping",
-  "leave-while-voicing",
-  "leave-while-stopping",
-  "stale-after-leave",
-  "batch-move-message",
-  "message-after-leave-in-update",
-  "batch-move-offline-message",
-  "archived-draft",
-  "new-draft-left",
-  "unreachable-draft",
-  "hidden-draft",
-  "draft-relisted",
-  "reload-unlisted",
-  "away-with-drafts",
-  "away-while-voicing",
-  "reply-elsewhere-new-draft",
-  "reply-elsewhere-while-voicing",
-  "send-after-left-voice",
-  "done-final",
-  "caret-elsewhere",
-  "disconnect-while-voicing",
-  "failed-end",
-  "mic-denied",
-  "voice-nack",
-  "ime-composing",
-  "ime-enter",
-] as const;
-type State = (typeof STATES)[number];
-const constructed: { name: State; core: Action[] }[] = [
-  {
-    name: "rename-while-voicing",
-    core: [T, send, ...listen, ack, say("text"), say("done"), { k: "frame" }],
-  },
-  {
-    name: "rename-while-stopping",
-    core: [T, send, ...listen, { k: "stop", held: false }, ack, say("done"), { k: "frame" }],
-  },
-  { name: "leave-while-voicing", core: [open(1), T, ...listen, open(2), say("text"), open(1)] },
-  {
-    name: "leave-while-stopping",
-    core: [
-      open(1),
-      ...listen,
-      { k: "stop", held: true },
-      open(2),
-      { k: "tick" },
-      say("done"),
-      open(1),
-    ],
-  },
-  {
-    name: "stale-after-leave",
-    core: [
-      open(1),
-      ...listen,
-      open(2),
-      ...listen,
-      say("text", 1),
-      say("done", 1),
-      say("nack", 1),
-      say("text"),
-    ],
-  },
-  {
-    name: "batch-move-message",
-    core: [
-      open(1),
-      T,
-      ...listen,
-      { k: "batch", acts: [open(2), say("text")] },
-      open(1),
-      { k: "frame" },
-    ],
-  },
-  {
-    name: "message-after-leave-in-update",
-    core: [
-      open(1),
-      T,
-      ...listen,
-      { k: "batch", acts: [open(2), say("done")] },
-      open(1),
-      { k: "frame" },
-    ],
-  },
-  {
-    name: "batch-move-offline-message",
-    core: [
-      open(1),
-      ...listen,
-      { k: "batch", acts: [open(2), { k: "live", on: false }, say("done")] },
-    ],
-  },
-  { name: "archived-draft", core: [open(1), T, open(2), { k: "archive", pick: 0 }] },
-  { name: "new-draft-left", core: [T, open(1), open(0)] },
-  {
-    name: "unreachable-draft",
-    core: [open(3), { k: "hide", pick: 2 }, T, open(1), open(0), open(1)],
-  },
-  { name: "hidden-draft", core: [open(1), T, open(2), { k: "hide", pick: 0 }] },
-  {
-    name: "draft-relisted",
-    core: [open(1), T, open(2), { k: "hide", pick: 0 }, { k: "refresh" }, open(1)],
-  },
-  { name: "reload-unlisted", core: [open(3), { k: "hide", pick: 2 }, { k: "reload" }, T, open(1)] },
-  { name: "away-with-drafts", core: [T, open(1), T, { k: "away" }, open(0), open(1)] },
-  { name: "away-while-voicing", core: [open(1), T, ...listen, { k: "away" }, { k: "back" }] },
-  {
-    name: "reply-elsewhere-new-draft",
-    core: [open(1), T, send, T, open(0), T, ack, open(1), open(0)],
-  },
-  {
-    name: "reply-elsewhere-while-voicing",
-    core: [T, send, open(1), open(0), ...listen, ack, say("text"), open(0)],
-  },
-  {
-    name: "send-after-left-voice",
-    core: [open(1), ...listen, open(2), open(1), send, say("text"), say("done")],
-  },
-  {
-    name: "done-final",
-    core: [
-      open(1),
-      T,
-      T,
-      { k: "press", at: "mid" },
-      ...listen.slice(1),
-      say("done"),
-      { k: "frame" },
-    ],
-  },
-  { name: "caret-elsewhere", core: [open(1), ...listen, say("done"), open(2), { k: "frame" }] },
-  {
-    name: "disconnect-while-voicing",
-    core: [open(1), T, ...listen, { k: "live", on: false }, { k: "live", on: true }],
-  },
-  { name: "failed-end", core: [open(1), ...listen, say("failed")] },
-  { name: "mic-denied", core: [open(1), { k: "press", at: "end" }, { k: "mic", deny: true }] },
-  { name: "voice-nack", core: [open(1), { k: "press", at: "end" }, { ...say("nack"), reason: 2 }] },
-  {
-    name: "ime-composing",
-    core: [open(1), { k: "ime", on: true }, T, open(2), { k: "ime", on: false }, open(1)],
-  },
-  {
-    name: "ime-enter",
-    core: [
-      open(1),
-      T,
-      { k: "ime", on: true },
-      { k: "enter" },
-      { k: "ime", on: false },
-      { k: "enter" },
-    ],
-  },
-];
-
-const histories = {
-  arbitrary,
-  runs: 150,
-  fixedSeeds: [20261213, 7],
-  bases: 2,
-  // Regressions: each one a review's repro or a counterexample found here, judged as any history.
-  fixed: [
-    {
-      name: "the final text's caret, already used, moves again when the conversation gets its id",
-      history: steps(...listen, say("done"), { k: "frame" }, T, send, ack, { k: "frame" }),
-    },
-    ...(["ack", "started", "nack"] as const).map((how) => ({
-      name: `review r7 ①: the ${how} of 甲's message after 新對話 was opened`,
-      history: steps(
-        open(1),
-        T,
-        send,
-        T,
-        open(0),
-        T,
-        { k: "reply", how, reason: 0 },
-        open(1),
-        open(0),
-      ),
-    })),
-    {
-      name: "review r7 ②: the scripts page and back keeps the new conversation's and 甲's drafts",
-      history: steps(T, open(1), T, { k: "away" }, open(0), open(1)),
-    },
-    ...(["ack", "started"] as const).map((how) => ({
-      name: `review r7 ①: the ${how} of a new conversation's message from an earlier visit, voice in this one`,
-      history: steps(
-        T,
-        send,
-        open(1),
-        open(0),
-        ...listen,
-        { k: "reply", how, reason: 0 },
-        say("text"),
-        open(0),
-      ),
-    })),
-    ...(["text", "done"] as const).map((m) => ({
-      name: `review r7 ③: 乙 opened and a voice ${m} in one update`,
-      history: steps(open(1), ...listen, { k: "batch", acts: [open(2), say(m)] }, open(1)),
-    })),
-    {
-      name: "review r7 ④: stopped, then the id, then the final text",
-      history: steps(T, send, ...listen, { k: "stop", held: false }, ack, say("done"), {
-        k: "frame",
-      }),
-    },
-  ] as { name: string; history: Action[] }[],
-  states: STATES,
-  constructed: constructed.map(({ name, core }) => ({
-    name,
-    enters: [name],
-    build: (generated: Action[]) => [...core, ...generated.slice(0, MAX_STEPS - core.length)],
-  })),
-};
+  "reply renames only the visit it was sent from, and events count in the order they came; Router " +
+  "ruling #108 (2026-12-13): every input acts when it arrives and only on where it came from, " +
+  "a dropped connection ends the session then, and a turn's wait ends in its own conversation.";
 
 // --- The check ---------------------------------------------------------------------------------
 // Each law projects the page's observation and the model's at every step and compares them; the
@@ -398,11 +99,19 @@ const run = {
   histories,
   model: (plan: Action[]) => model(plan),
   driver: drive,
-  reached: (_: Action[], __: readonly Observation[], e: Expected) =>
-    e.facts.flatMap((f) => f.reach),
+  // A state counts only when the driver delivered every event its mark needs (Router ruling #108).
+  reached: (_: Action[], observations: readonly Observation[], e: Expected) => {
+    const got = observations
+      .filter((o) => o.checkpoint === "delivered")
+      .map((o) => o.value as number[]);
+    return e.facts.flatMap((f, i) =>
+      f.reach.filter((m) => m.needs.every((n) => got[i]?.includes(n) === true)).map((m) => m.name),
+    );
+  },
   timeout: 300_000,
   owns: [
     "src/App.tsx",
+    "src/arrivals.ts",
     "src/state.ts",
     "src/components/Composer.tsx",
     "src/voice/useVoice.ts",
@@ -415,8 +124,14 @@ const corruptAt =
   (at: (f: StepFacts, o: Obs) => boolean, change: (o: Obs) => Obs) =>
   (trace: readonly Observation[], plan: Action[]) => {
     const { facts } = model(plan);
-    const i = trace.findIndex((t, n) => facts[n] !== undefined && at(facts[n], t.value as Obs));
-    if (i < 0) return undefined;
+    // The step of each page observation (the driver also records what each step delivered).
+    const steps = trace.flatMap((t, n) => (t.checkpoint === "page" ? [n] : []));
+    const k = steps.findIndex((n, step) => {
+      const f = facts[step];
+      return f !== undefined && at(f, trace[n]?.value as Obs);
+    });
+    const i = steps[k];
+    if (i === undefined) return undefined;
     return trace.map((t, n) => (n === i ? { ...t, value: change(t.value as Obs) } : t));
   };
 
@@ -546,7 +261,9 @@ oracleProperty({
   ...run,
   check: lawCheck("V4", (o, f) => ({
     pull: o.pull,
-    ...(["open", "back", "reload", "archive", "away"].includes(f.action) ? { text: o.text } : {}),
+    ...(["open", "back", "reload", "archive", "away", "slash"].includes(f.action)
+      ? { text: o.text }
+      : {}),
   })),
   calibrations: [
     {
@@ -563,7 +280,7 @@ oracleProperty({
       law: "V4",
       history: { constructed: "unreachable-draft" },
       corrupt: corruptAt(
-        (f) => f.reach.includes("unreachable-draft"),
+        (f) => f.reach.some((m) => m.name === "unreachable-draft"),
         (o) => ({ ...o, pull: true }),
       ),
     },
@@ -612,7 +329,9 @@ oracleProperty({
       "Nothing is sent but by the send button. Sending empties that conversation's draft, and no " +
       "later event brings the text back.",
     authority: AUTHORITY,
-    limits: "A started turn holds sends until the page moves, as runBusy says.",
+    limits:
+      "A started turn shown here holds sends until it completes, a status says none runs, or " +
+      "the page moves, as runBusy says; one started elsewhere does not.",
   },
   ...run,
   check: lawCheck("V6", (o, f) => ({ sent: o.sent, ...(f.sentHere ? { text: o.text } : {}) })),
@@ -678,7 +397,7 @@ oracleProperty({
       law: "V8",
       history: { constructed: "done-final" },
       corrupt: corruptAt(
-        (f) => f.reach.includes("done-final"),
+        (f) => f.reach.some((m) => m.name === "done-final"),
         (o) => ({ ...o, text: (o.text ?? "").replace(/\[\d+\.\d+\]/g, "") }),
       ),
     },

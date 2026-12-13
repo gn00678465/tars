@@ -404,12 +404,20 @@ describe("a voice session", () => {
     });
   });
 
+  // Router ruling #108 (#100 point 4): after stop, only a normal close is done; any other is
+  // failed with failureOf's reason, and the text heard stays (review r8 appendix B).
   test.each([
-    [1000, { state: "done" }],
-    [1011, { state: "failed", reason: "upstream" }],
+    [1000, "", { state: "done" }],
+    [1011, "Internal error encountered.", { state: "failed", reason: "upstream" }],
+    [1011, "RESOURCE_EXHAUSTED", { state: "failed", reason: "rate_limit" }],
+    [
+      1007,
+      "Request contains an invalid argument.",
+      { state: "failed", reason: "rejected", detail: "Request contains an invalid argument." },
+    ],
   ] as const)(
-    "closed with %i after stop, while the last words were awaited: the text heard stays",
-    async (code, end) => {
+    "closed with %i %s after stop, while the last words were awaited: the text heard stays",
+    async (code, why, end) => {
       const { fake, started, ended } = await setup({ timing: { flushMs: VOICE_TIMING.flushMs } });
       const { session, heard, conn } = await started("VERBATIM");
       session.audio(CHUNK);
@@ -417,7 +425,7 @@ describe("a voice session", () => {
       await fake.until(() => heard.texts.length === 1);
       session.stop();
       await fake.until(() => conn.ended());
-      conn.close(code, code === 1000 ? "" : "Internal error encountered.");
+      conn.close(code, why);
       expect(await ended(heard)).toEqual({ ...end, text: "先說的", costUsd: usdFor(1) });
     },
   );
