@@ -9,7 +9,9 @@
 (* starts is shown only in the conversation it runs in, and only there do  *)
 (* its end and its refusal say anything.                                   *)
 (*                                                                         *)
-(* Variant "design" is the shipped one; "r2turn" is c937fa5, which put an  *)
+(* Variant "design" is the shipped one; "stale" lets a status that says no *)
+(* turn runs come while one does (f04b4b0's status(), which read the turn *)
+(* before its awaits); "r2turn" is c937fa5, which put an                  *)
 (* old request's started turn and refusal on the screen of the moment, so  *)
 (* its completed, coming for another conversation, never cleared it.      *)
 (*                                                                         *)
@@ -22,6 +24,13 @@
 (*   Nack      state.ts submit_result not ok                               *)
 (*   Idle      state.ts message "status" with turnRunning false            *)
 (*   Busy      state.ts runBusy, which Composer.tsx send() obeys           *)
+(*                                                                         *)
+(* Assumption: the replies and status come in the order of the local     *)
+(* end's state: Idle fires only while running = None.  StatusTrue states  *)
+(* it.  The local end keeps it: status() reads the turn in the step that  *)
+(* sends it, after every await (dispatch.ts status, Router ruling #113;   *)
+(* test "a turn that starts while status waits on its parts").  The       *)
+(* variant "stale" breaks it: the page then ends a turn that still runs.  *)
 (*                                                                         *)
 (* "a" is a conversation that exists (甲); "n" is the new conversation,     *)
 (* whose visits the page tells apart (a reply follows only the visit it    *)
@@ -92,7 +101,7 @@ Nack ==
 (* status with turnRunning false, sent once nothing runs: a started turn   *)
 (* and a request acked are over.  A request not yet acked may still start. *)
 Idle ==
-  /\ running = None
+  /\ (running = None \/ Variant = "stale")
   /\ told' = TRUE
   /\ IF Variant = "r2turn"
        THEN UNCHANGED <<shown, pend>>
@@ -111,6 +120,9 @@ TurnOnItsConversation == shown = "started" => running = view
 
 \* A refusal is said only in the conversation the message went from.
 RefusalOnItsConversation == err = None \/ err = view
+
+\* The page told that no turn runs, nothing started since: none runs (the order assumption).
+StatusTrue == told => running = None
 
 \* Once the local end says nothing runs and nothing waits, the screen can send.
 NotStuck == (told /\ pend = NoPend) => ~Busy

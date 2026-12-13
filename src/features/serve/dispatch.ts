@@ -432,7 +432,7 @@ export class Dispatch {
         return out === "ok" ? this.ack(conn, m.id) : this.reply(conn, "nack", out, m.id);
       }
       case "status.get":
-        return this.d.hub.send(conn, await this.status(m.id));
+        return this.status((st) => this.d.hub.send(conn, st), m.id);
       case "models.get":
         return this.models(conn, m.id);
       case "wiki.status":
@@ -537,9 +537,7 @@ export class Dispatch {
               message(this.d.hub, "script.decide.result", { name, outcome }, { re: m.id }),
             );
             if (outcome.kind !== "approved" && outcome.kind !== "already-approved") return;
-            const status = await this.status().catch(() => undefined);
-            if (status !== undefined)
-              broadcast(this.d.hub, () => ({ ...status, id: this.d.hub.newId() }) as ServerMessage);
+            await this.broadcastStatus();
           });
         return;
       }
@@ -632,7 +630,7 @@ export class Dispatch {
     );
     // Only after its own hello: a broadcast before it went to the ready ones, not to this one.
     reg.hello = true;
-    this.d.hub.send(conn, await this.status());
+    await this.status((st) => this.d.hub.send(conn, st));
     for (const a of approvals.listPending(this.d.db))
       this.d.hub.send(
         conn,
@@ -877,9 +875,7 @@ export class Dispatch {
         if (this.current === current) this.current = undefined;
         this.d.changed();
         await this.context(m.conv, this.subscribers(m.conv));
-        const status = await this.status().catch(() => undefined);
-        if (status !== undefined)
-          broadcast(this.d.hub, () => ({ ...status, id: this.d.hub.newId() }) as ServerMessage);
+        await this.broadcastStatus();
         this.d.hub.notifier.poke();
       }
     })();
@@ -938,9 +934,7 @@ export class Dispatch {
     if (approvals.setMode(this.d.db, m.p.mode, this.d.now()))
       this.d.log.log("approval_mode", { connId: store.shortId(conn), mode: m.p.mode });
     this.ack(conn, m.id);
-    const status = await this.status().catch(() => undefined);
-    if (status !== undefined)
-      broadcast(this.d.hub, () => ({ ...status, id: this.d.hub.newId() }) as ServerMessage);
+    await this.broadcastStatus();
   }
 
   /** With the turn and its conversation once it exists: enough for a page that missed its start. */
@@ -1220,9 +1214,7 @@ export class Dispatch {
       this.d.changed();
       const convId = frontend.convId ?? current.convId;
       if (convId !== undefined) await this.context(convId, this.subscribers(convId));
-      const status = await this.status().catch(() => undefined);
-      if (status !== undefined)
-        broadcast(this.d.hub, () => ({ ...status, id: this.d.hub.newId() }) as ServerMessage);
+      await this.broadcastStatus();
       this.d.hub.notifier.poke();
     }
   }
@@ -1250,12 +1242,19 @@ export class Dispatch {
     );
   }
 
-  /** Money as the books say now, by the local end's clock: the page counts down with it. */
-  async status(re?: string): Promise<ServerMessage> {
+  /**
+   * Money as the books say now, by the local end's clock: the page counts down with it. Every
+   * await comes first; the turn, the cards and the books are read in the step that sends, since
+   * the page ends a turn it shows when a status says none runs (Router ruling #113).
+   */
+  async status(send: (m: ServerMessage) => void, re?: string): Promise<void> {
     const config = await this.d.config();
+    const catalog = await loadCatalog(this.d.paths).catch(() => undefined);
+    const skills = await this.skills();
+    const voice = await this.voiceReady(config);
+    const scriptsAwaiting = await this.d.scripts.awaiting().catch(() => 0);
     const now = new Date(this.d.now());
     const providers = budgetStatuses(config, this.d.db, now, this.d.paths).slice(0, 8);
-    const catalog = await loadCatalog(this.d.paths).catch(() => undefined);
     const body: WireStatus = {
       now: now.getTime(),
       providers: providers.map((b) => ({
@@ -1273,18 +1272,25 @@ export class Dispatch {
       pendingApprovals: approvals.listPending(this.d.db).length,
       turnRunning: this.current !== undefined,
       notify: this.d.hub.notifier.configured ? "ok" : "not_configured",
-      skills: await this.skills(),
+      skills,
       archive: true,
       approvalMode: approvals.mode(this.d.db),
       access: true,
       timeZone: this.d.engine.timeZone.slice(0, 64),
-      voice: await this.voiceReady(config),
-      scriptsAwaiting: await this.d.scripts.awaiting().catch(() => 0),
+      voice,
+      scriptsAwaiting,
       ...(this.d.certExpiresAt?.() === undefined
         ? {}
         : { certExpiresAt: this.d.certExpiresAt() as number }),
     };
-    return message(this.d.hub, "status", body, re === undefined ? {} : { re });
+    send(message(this.d.hub, "status", body, re === undefined ? {} : { re }));
+  }
+
+  /** status to every ready connection, each with its own id; a status that fails is skipped. */
+  private broadcastStatus(): Promise<void> {
+    return this.status((st) =>
+      broadcast(this.d.hub, () => ({ ...st, id: this.d.hub.newId() }) as ServerMessage),
+    ).catch(() => undefined);
   }
 
   private voice(conn: string, m: Of<"voice.start">): void {
@@ -1312,15 +1318,7 @@ export class Dispatch {
           if (this.voices.get(conn)?.session === session) this.voices.delete(conn);
           if (this.registry.get(conn) !== undefined)
             this.d.hub.send(conn, message(this.d.hub, "voice.end", p, re));
-          if (p.costUsd !== undefined && p.costUsd > 0)
-            void this.status()
-              .then((status) =>
-                broadcast(
-                  this.d.hub,
-                  () => ({ ...status, id: this.d.hub.newId() }) as ServerMessage,
-                ),
-              )
-              .catch(() => undefined);
+          if (p.costUsd !== undefined && p.costUsd > 0) void this.broadcastStatus();
         },
       },
     );

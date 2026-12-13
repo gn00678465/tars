@@ -6,7 +6,8 @@
 # four workers in an 8 GB heap, so the machine stays usable.
 #   TLA_JAVA       a java binary, 11 or later
 #   TLA2TOOLS_JAR  tla2tools.jar of tlaplus v1.7.4
-#   $1             "design" to run only the design (a quick recheck after a change)
+#   $1             "design" to run only the designs (a quick recheck after a change), "turns" to
+#                  run only Turns.tla's design and variants
 set -u
 : "${TLA_JAVA:?set TLA_JAVA to a java binary (Java 11 or later)}"
 : "${TLA2TOOLS_JAR:?set TLA2TOOLS_JAR to tla2tools.jar of tlaplus v1.7.4}"
@@ -26,7 +27,9 @@ tlc() {
 }
 
 failed=0
-for module in Turns VoiceDrafts; do
+modules="Turns VoiceDrafts"
+[ "${1:-}" = turns ] && modules=Turns
+for module in $modules; do
   echo "== $module design: every rule must hold"
   out=$(tlc "$here/$module.cfg" 4 "$module.tla")
   echo "$out" | grep -E "states generated|No error|Invariant .* is violated|Error:" | sed 's/^/  /'
@@ -44,6 +47,7 @@ for cfg in "$here"/variants/*.cfg; do
   name=$(basename "$cfg" .cfg)
   rule=$(sed -n '/^INVARIANTS/{n;p;}' "$cfg" | tr -d ' ')
   case $name in turns-*) module=Turns.tla ;; *) module=VoiceDrafts.tla ;; esac
+  [ "${1:-}" = turns ] && [ "$module" != Turns.tla ] && continue
   out=$(tlc "$cfg" 1 "$module")
   if echo "$out" | grep -q "Invariant $rule is violated"; then
     echo "PASS $name breaks $rule"

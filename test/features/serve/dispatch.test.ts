@@ -130,6 +130,8 @@ async function setup(
     /** Another tars serve on this harness's agent.db and engine, as after a restart. */
     readonly h?: EngineHarness;
     readonly sleep?: (ms: number) => Promise<void>;
+    /** In place of the script gate's count, which status() waits on. */
+    readonly scriptsAwaiting?: () => Promise<number>;
   } = {},
 ): Promise<Setup> {
   const h = o.h ?? (await engineHarness({ selfCommand: [fakeTars('echo "ran $*"')], ...extra }));
@@ -174,14 +176,17 @@ async function setup(
     certExpiresAt: () => CERT_EXPIRES,
     secrets: h.secrets,
     mcp: h.mcp,
-    scripts: new ScriptGate({
-      scriptsDir: h.paths.scripts,
-      gate: () => {
-        throw new Error("no approval in this test");
-      },
-      now: timers.now,
-      log: log,
-    }),
+    scripts: Object.assign(
+      new ScriptGate({
+        scriptsDir: h.paths.scripts,
+        gate: () => {
+          throw new Error("no approval in this test");
+        },
+        now: timers.now,
+        log: log,
+      }),
+      o.scriptsAwaiting === undefined ? {} : { awaiting: o.scriptsAwaiting },
+    ),
     env,
     warn: () => undefined,
     voiceTiming: { flushMs: 20 },
@@ -295,6 +300,34 @@ describe("Dispatch: connections", () => {
       re: "v-0",
       need: "client",
     });
+  });
+
+  test("a turn that starts while status waits on its parts: the status sent says it runs", async () => {
+    // The page ends a turn it shows when a status says none runs (Router ruling #113).
+    let held: ((n: number) => void) | undefined;
+    let hold = false;
+    const s = await setup(
+      {},
+      {
+        sleep: (ms) => Bun.sleep(ms),
+        scriptsAwaiting: () =>
+          hold ? new Promise<number>((done) => (held = done)) : Promise.resolve(0),
+      },
+    );
+    await s.ready(CONN_A);
+    await s.ready(CONN_B);
+    hold = true;
+    const asked = s.msg(CONN_A, "status.get", {});
+    await until(() => held !== undefined);
+    s.h.fake.reply({ kind: "hang" });
+    await s.msg(CONN_B, "turn.submit", { requestId: "r-1", text: "嗨" });
+    expect(s.d.current).toBeDefined();
+    hold = false;
+    held?.(0);
+    const re = await asked;
+    expect((reply(s, CONN_A, re)?.p as WireStatus | undefined)?.turnRunning).toBe(true);
+    await until(() => s.d.current?.frontend.turnId !== undefined);
+    await s.d.stop(5000);
   });
 
   test("SIGINT's stop aborts the turn and waits for its cleanup", async () => {
