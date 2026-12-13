@@ -1,3 +1,39 @@
+.fx-domain {
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+}
+
+.fx-domain + .fx-domain {
+  margin-top: 10px;
+}
+
+.fx-page.phone .fx-domain {
+  gap: 16px;
+}
+
+.fx-divider {
+  margin: 0;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--fg);
+}
+
+.fx-divider::before,
+.fx-divider::after {
+  content: "";
+  flex: 1;
+  border-top: 1px solid var(--line-strong);
+}
+
+.fx-page .mcp-sec h3 {
+  margin: 0;
+  font: inherit;
+}
+
 .fx-choices {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));

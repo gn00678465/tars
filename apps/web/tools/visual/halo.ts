@@ -1,4 +1,4 @@
-// 特效設定 and the shockwave halo in Chromium, under the app's CSP, with the system asking for dark
+// 設定 and the shockwave halo in Chromium, under the app's CSP, with the system asking for dark
 // and for light (the page is dark either way: html.dark is fixed).
 // It fails on any CSP violation or page error (zod's eval probe left out, as csp.ts).
 //   node tools/visual/halo.ts [--out <dir>]
@@ -6,7 +6,7 @@
 import { mkdirSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
-import { chromium, type Page } from "playwright-core";
+import { type BrowserContextOptions, chromium, type Page } from "playwright-core";
 import { drawer, WIDTHS } from "./overlays.ts";
 import { buildTree, COLLECT, serve, type Violation, zodProbe } from "./page.ts";
 import { NOW } from "./scenes.ts";
@@ -33,17 +33,20 @@ const LOOKS = {
   tablet: { viewport: { width: 900, height: 1180 }, isMobile: true, hasTouch: true },
 };
 
-const ENTRY = 'nav[aria-label="主要導覽"] button:has-text("特效設定")';
+const ENTRY = 'nav[aria-label="主要導覽"] button:has(> span:text-is("設定"))';
 const PREVIEW = 'main.fx-page button:has-text("預覽")';
 const choice = (name: string) => `label.fx-choice:has(.fx-name:text-is("${name}"))`;
 
 async function opened(
   scheme: "dark" | "light",
-  look: keyof typeof LOOKS,
+  look: keyof typeof LOOKS | BrowserContextOptions,
   reduced: "reduce" | "no-preference" = "no-preference",
 ) {
+  const options = typeof look === "string" ? LOOKS[look] : look;
+  const width = options.viewport?.width ?? 0;
+  const where = typeof look === "string" ? look : `${width}px`;
   const context = await browser.newContext({
-    ...LOOKS[look],
+    ...options,
     colorScheme: scheme,
     reducedMotion: reduced,
     locale: "zh-TW",
@@ -52,11 +55,11 @@ async function opened(
   await context.addInitScript(COLLECT);
   const page = await context.newPage();
   page.setDefaultTimeout(10_000);
-  page.on("pageerror", (e) => failures.push(`${scheme} ${look}: page error: ${e.message}`));
+  page.on("pageerror", (e) => failures.push(`${scheme} ${where}: page error: ${e.message}`));
   await page.clock.setFixedTime(NOW);
   await page.goto(`${url}/?scene=1`, { waitUntil: "load" });
   await page.waitForTimeout(400);
-  if (look !== "desktop") await page.locator(drawer).click();
+  if (width < 1024) await page.locator(drawer).click();
   await page.locator(ENTRY).click();
   await page.locator("main.fx-page").waitFor();
   return { context, page };
@@ -96,7 +99,7 @@ for (const scheme of ["dark", "light"] as const) {
     const { context, page } = await opened(scheme, "desktop");
     check(
       (await page.locator(ENTRY).getAttribute("aria-current")) === "page",
-      `${at} 特效設定 是目前頁面`,
+      `${at} 設定 是目前頁面`,
     );
     await page.screenshot({ path: join(shots, `settings-${scheme}-desktop.png`) });
     await sweep(page, 160);
@@ -215,6 +218,86 @@ for (const scheme of ["dark", "light"] as const) {
     "減少動態效果：600 ms 內播完",
   );
   await violations(page, "reduced");
+  await context.close();
+}
+
+for (const width of [375, 767, 768, 1023, 1024, 1440]) {
+  const at = `${width}px`;
+  const drawn = width < 1024;
+  const { context, page } = await opened("dark", {
+    viewport: { width, height: 900 },
+    isMobile: drawn,
+    hasTouch: drawn,
+  });
+  await page.screenshot({ path: join(shots, `settings-dark-${width}.png`), fullPage: true });
+  const titles = await page.locator("main.fx-page section > h2").allInnerTexts();
+  check(
+    titles.join() === "光環特效,語音輸入",
+    `${at} 領域依序是光環特效、語音輸入（${titles.join("、")}）`,
+  );
+  const rules = await page.evaluate(() =>
+    [...document.querySelectorAll("main.fx-page h2.fx-divider")].flatMap((h) =>
+      ["::before", "::after"].map((pseudo) => {
+        const s = getComputedStyle(h, pseudo);
+        return s.borderTopStyle === "solid" && Number.parseFloat(s.width) >= 8;
+      }),
+    ),
+  );
+  check(rules.length === 4 && rules.every(Boolean), `${at} 每個領域標題兩側都有分隔線`);
+  const tree = await page.locator("main.fx-page").ariaSnapshot();
+  const levels = [1, 2, 3].map((n) =>
+    tree.match(new RegExp(`heading "[^"]*" \\[level=${n}\\]`, "g")),
+  );
+  check(
+    levels.map((l) => l?.length ?? 0).join() === "1,2,3" &&
+      tree.includes('heading "設定" [level=1]') &&
+      tree.includes('heading "光環特效" [level=2]') &&
+      tree.includes('heading "語音輸入" [level=2]'),
+    `${at} 讀屏看到一個 h1、兩個 h2、三個 h3，分隔線不念`,
+  );
+  const wide = await page.evaluate(() => {
+    const scroll = document.querySelector("main.fx-page .mcp-scroll") as HTMLElement;
+    return Math.max(
+      document.documentElement.scrollWidth - innerWidth,
+      scroll.scrollWidth - scroll.clientWidth,
+    );
+  });
+  check(wide <= 0, `${at} 不橫向溢位（${wide}px）`);
+  if (drawn) {
+    await page.locator('main.fx-page [aria-label="返回"]').click();
+  } else {
+    await page.locator('[aria-label="收合側邊欄"]').click();
+    await page.locator('main.fx-page [aria-label="展開對話列表"]').click();
+    await page.locator('nav[aria-label="主要導覽"] button:has-text("新對話")').click();
+  }
+  check((await page.locator("main.fx-page").count()) === 0, `${at} 返回或展開對話列表能回到對話`);
+  await violations(page, at);
+  await context.close();
+}
+
+{
+  const { context, page } = await opened("dark", "desktop");
+  await page.locator(PREVIEW).focus();
+  const stops: string[] = [];
+  for (let i = 0; i < 3; i++) {
+    await page.keyboard.press("Tab");
+    stops.push(
+      await page.evaluate(() => {
+        const el = document.activeElement;
+        const domain = el?.closest("section")?.querySelector("h2")?.textContent;
+        const group = el?.closest(".mcp-section")?.querySelector("h3")?.textContent;
+        return `${domain}/${group}`;
+      }),
+    );
+  }
+  check(
+    stops.join() === "光環特效/配色,光環特效/光環起點,語音輸入/轉寫模式",
+    `Tab 依序經過 ${stops.join("、")}`,
+  );
+  await page.locator(`${choice("極光")} input`).focus();
+  await page.keyboard.press("ArrowRight");
+  check(await page.locator(`${choice("日暈")} input`).isChecked(), "配色組內方向鍵移到日暈");
+  await violations(page, "keyboard");
   await context.close();
 }
 

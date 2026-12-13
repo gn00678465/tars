@@ -1,6 +1,7 @@
 import { useId } from "react";
 import type { Point } from "../../halo/Halo.tsx";
 import {
+  type EffectSettings,
   type HaloOrigin,
   type HaloPalette,
   ORIGINS,
@@ -29,6 +30,45 @@ const TRANSCRIPTION_TEXT: Record<Transcription, { name: string; sub: string }> =
   SMART: { name: "SMART 順稿", sub: "去掉贅字與重複，整理成通順的句子" },
   VERBATIM: { name: "逐字 VERBATIM", sub: "照說出的內容逐字寫下" },
 };
+
+type Setting = keyof EffectSettings;
+
+interface Group<T extends string> {
+  title: string;
+  options: readonly T[];
+  text: Record<T, { name: string; sub: string }>;
+  patch: (v: T) => Partial<EffectSettings>;
+  swatch?: true;
+  preview?: true;
+}
+
+const GROUPS: { [K in Setting]: Group<EffectSettings[K]> } = {
+  palette: {
+    title: "配色",
+    options: PALETTES,
+    text: PALETTE_TEXT,
+    patch: (palette) => ({ palette }),
+    swatch: true,
+    preview: true,
+  },
+  origin: {
+    title: "光環起點",
+    options: ORIGINS,
+    text: ORIGIN_TEXT,
+    patch: (origin) => ({ origin }),
+  },
+  transcription: {
+    title: "轉寫模式",
+    options: TRANSCRIPTIONS,
+    text: TRANSCRIPTION_TEXT,
+    patch: (transcription) => ({ transcription }),
+  },
+};
+
+const DOMAINS: readonly { key: string; title: string; groups: readonly Setting[] }[] = [
+  { key: "halo", title: "光環特效", groups: ["palette", "origin"] },
+  { key: "voice", title: "語音輸入", groups: ["transcription"] },
+];
 
 /** Native radios, so the arrow keys move between the choices. */
 function Choices<T extends string>(props: {
@@ -75,6 +115,41 @@ const centreOf = (el: Element): Point => {
   return { x: b.left + b.width / 2, y: b.top + b.height / 2 };
 };
 
+function SettingGroup<K extends Setting>(props: {
+  setting: K;
+  onPreview: (point: Point | null) => void;
+}) {
+  const [fx, save] = useEffectSettings();
+  const group: Group<EffectSettings[K]> = GROUPS[props.setting];
+  const id = useId();
+  return (
+    <div className="mcp-section">
+      <div className="mcp-sec">
+        <h3 id={id}>{group.title}</h3>
+        {group.preview === true ? (
+          <button
+            className="mcp-btn pill"
+            type="button"
+            onClick={(e) =>
+              props.onPreview(fx.origin === "mic-radial" ? centreOf(e.currentTarget) : null)
+            }
+          >
+            預覽
+          </button>
+        ) : null}
+      </div>
+      <Choices
+        options={group.options}
+        text={group.text}
+        value={fx[props.setting]}
+        onPick={(v) => save(group.patch(v))}
+        labelledBy={id}
+        swatch={group.swatch === true}
+      />
+    </div>
+  );
+}
+
 export default function EffectsPage(props: {
   phone: boolean;
   onBack?: () => void;
@@ -82,7 +157,6 @@ export default function EffectsPage(props: {
   onPreview: (point: Point | null) => void;
 }) {
   const { phone } = props;
-  const [fx, save] = useEffectSettings();
   const id = useId();
   return (
     <main
@@ -119,58 +193,22 @@ export default function EffectsPage(props: {
           </button>
         )}
         <div className="mcp-title">
-          <h1 id={`${id}-title`}>特效設定</h1>
+          <h1 id={`${id}-title`}>設定</h1>
           {phone ? null : <p>只存在這個瀏覽器，換裝置要重新設定</p>}
         </div>
       </header>
       <div className="mcp-scroll">
         <div className="mcp-col">
-          <section className="mcp-section" aria-labelledby={`${id}-palette`}>
-            <div className="mcp-sec">
-              <h2 id={`${id}-palette`}>配色</h2>
-              <button
-                className="mcp-btn pill"
-                type="button"
-                onClick={(e) =>
-                  props.onPreview(fx.origin === "mic-radial" ? centreOf(e.currentTarget) : null)
-                }
-              >
-                預覽
-              </button>
-            </div>
-            <Choices
-              options={PALETTES}
-              text={PALETTE_TEXT}
-              value={fx.palette}
-              onPick={(palette) => save({ palette })}
-              labelledBy={`${id}-palette`}
-              swatch
-            />
-          </section>
-          <section className="mcp-section" aria-labelledby={`${id}-origin`}>
-            <h2 className="mcp-sec" id={`${id}-origin`}>
-              光環起點
-            </h2>
-            <Choices
-              options={ORIGINS}
-              text={ORIGIN_TEXT}
-              value={fx.origin}
-              onPick={(origin) => save({ origin })}
-              labelledBy={`${id}-origin`}
-            />
-          </section>
-          <section className="mcp-section" aria-labelledby={`${id}-transcription`}>
-            <h2 className="mcp-sec" id={`${id}-transcription`}>
-              轉寫模式
-            </h2>
-            <Choices
-              options={TRANSCRIPTIONS}
-              text={TRANSCRIPTION_TEXT}
-              value={fx.transcription}
-              onPick={(transcription) => save({ transcription })}
-              labelledBy={`${id}-transcription`}
-            />
-          </section>
+          {DOMAINS.map((d) => (
+            <section key={d.key} className="fx-domain" aria-labelledby={`${id}-${d.key}`}>
+              <h2 className="fx-divider" id={`${id}-${d.key}`}>
+                {d.title}
+              </h2>
+              {d.groups.map((g) => (
+                <SettingGroup key={g} setting={g} onPreview={props.onPreview} />
+              ))}
+            </section>
+          ))}
           {phone ? <p className="mcp-footnote">只存在這個瀏覽器，換裝置要重新設定</p> : null}
         </div>
       </div>

@@ -46,7 +46,7 @@ export function Sidebar(props: {
   plugins?: { readonly count: number; readonly onOpen: () => void };
   /** 入庫核可, with how many wait for it; absent while the local end offers none. */
   scripts?: { readonly count: number; readonly onOpen: () => void };
-  /** 特效設定: kept in this browser, so there whether or not the local end is. */
+  /** 設定: kept in this browser, so there whether or not the local end is. */
   onEffects: () => void;
   /** Folds the column, or closes the drawer. */
   onCollapse: () => void;
@@ -195,7 +195,7 @@ export function Sidebar(props: {
           onClick={props.onEffects}
         >
           <Icon name="zap" size={16} />
-          <span>特效設定</span>
+          <span>設定</span>
         </button>
       </nav>
       {props.offline ? (

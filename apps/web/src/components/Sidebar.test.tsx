@@ -61,7 +61,7 @@ const foot = (root: HTMLElement) => root.querySelector(".foot2")?.textContent;
 test("T129: the navigation's items word for word, each asking for its screen", async () => {
   const { root, asked } = await sidebar();
   const items = [...nav(root).querySelectorAll("button")];
-  expect(items.map((b) => b.textContent)).toEqual(["新對話", "Knowledge", "MCP 設定", "特效設定"]);
+  expect(items.map((b) => b.textContent)).toEqual(["新對話", "Knowledge", "MCP 設定", "設定"]);
   expect(items[0]?.querySelector("svg")).not.toBeNull();
   expect(items[3]?.className).toBe(items[2]?.className);
   for (const b of items) await press(b);
@@ -82,14 +82,14 @@ test("T129: the item for the screen shown is on", async () => {
   expect(await on({ current: undefined })).toEqual([["新對話", "page"]]);
   expect(await on({ view: "wiki" })).toEqual([["Knowledge", "page"]]);
   expect(await on({ view: "mcp" })).toEqual([["MCP 設定", "page"]]);
-  expect(await on({ view: "effects" })).toEqual([["特效設定", "page"]]);
+  expect(await on({ view: "effects" })).toEqual([["設定", "page"]]);
 });
 
-test("T129: without a knowledge base or MCP settings, 新對話 and this browser's 特效設定", async () => {
+test("T129: without a knowledge base or MCP settings, 新對話 and this browser's 設定", async () => {
   const { root } = await sidebar({ onWiki: undefined, onMcp: undefined });
   expect([...nav(root).querySelectorAll("button")].map((b) => b.textContent)).toEqual([
     "新對話",
-    "特效設定",
+    "設定",
   ]);
 });
 

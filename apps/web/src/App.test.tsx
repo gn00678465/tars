@@ -2489,7 +2489,7 @@ describe("the sidebar, the top bar and the offline banner, through the page", ()
     const { h, root, asked, unmount } = await ready();
     const items = () =>
       [...root.querySelectorAll('nav[aria-label="主要導覽"] button')].map((b) => b.textContent);
-    expect(items()).toEqual(["新對話", "特效設定"]);
+    expect(items()).toEqual(["新對話", "設定"]);
     await act(async () => {
       h.last().receive(
         server("wiki.status.result", STATUS, { re: asked("wiki.status")?.id ?? "" }),
@@ -2513,7 +2513,7 @@ describe("the sidebar, the top bar and the offline banner, through the page", ()
         ),
       );
     });
-    expect(items()).toEqual(["新對話", "Knowledge", "MCP 設定", "Plugin1", "特效設定"]);
+    expect(items()).toEqual(["新對話", "Knowledge", "MCP 設定", "Plugin1", "設定"]);
     await act(async () => {
       h.last().receive(
         server("approval.request", {

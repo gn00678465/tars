@@ -38,7 +38,6 @@ async function page(phone = false, back = phone) {
 
 test("three settings, each a radio group with this browser's choice checked", async () => {
   const p = await page();
-  expect(p.root.querySelector("h1")?.textContent).toBe("特效設定");
   expect(p.group("配色").map(p.labelOf)).toEqual(["極光", "日暈", "霜影", "星芒"]);
   expect(p.group("光環起點").map(p.labelOf)).toEqual(["底部弧形", "麥克風擴散"]);
   expect(p.group("轉寫模式").map(p.labelOf)).toEqual(["SMART 順稿", "逐字 VERBATIM"]);
@@ -51,6 +50,39 @@ test("three settings, each a radio group with this browser's choice checked", as
     [...p.root.querySelectorAll<HTMLElement>(".fx-swatch")].map((s) => s.dataset.palette),
   ).toEqual(["aurora", "halo", "frost", "spark"]);
   expect(p.root.querySelector("[style]")).toBeNull();
+});
+
+const texts = (els: Iterable<Element>) => [...els].map((e) => e.textContent);
+
+test("設定 splits into 光環特效 then 語音輸入, each a section named by its h2 over its h3 groups", async () => {
+  const p = await page();
+  expect(texts(p.root.querySelectorAll("h1"))).toEqual(["設定"]);
+  expect(texts(p.root.querySelectorAll("h2"))).toEqual(["光環特效", "語音輸入"]);
+  expect(texts(p.root.querySelectorAll("h3"))).toEqual(["配色", "光環起點", "轉寫模式"]);
+  const domains = [...p.root.querySelectorAll("section")].map((s) => ({
+    name: document.getElementById(s.getAttribute("aria-labelledby") ?? "")?.textContent,
+    h2: s.querySelector(":scope > h2")?.textContent,
+    groups: texts(s.querySelectorAll("h3")),
+    radios: s.querySelectorAll('[role="radiogroup"]').length,
+  }));
+  expect(domains).toEqual([
+    { name: "光環特效", h2: "光環特效", groups: ["配色", "光環起點"], radios: 2 },
+    { name: "語音輸入", h2: "語音輸入", groups: ["轉寫模式"], radios: 1 },
+  ]);
+  const preview = button(p.root, "預覽");
+  expect(preview.closest("section")?.querySelector("h2")?.textContent).toBe("光環特效");
+  expect(p.root.querySelector("header")?.contains(preview)).toBe(false);
+});
+
+test("Tab passes 光環特效 before 語音輸入, and each group's radios share one name for the arrow keys", async () => {
+  const p = await page();
+  const stops = [...p.root.querySelectorAll<HTMLElement>("button, input")]
+    .filter((el) => !(el instanceof HTMLInputElement) || el.checked)
+    .map((el) => el.closest("section")?.querySelector("h2")?.textContent ?? "header");
+  expect(stops).toEqual(["光環特效", "光環特效", "光環特效", "語音輸入"]);
+  const names = ["配色", "光環起點", "轉寫模式"].map((g) => new Set(p.group(g).map((i) => i.name)));
+  expect(names.map((n) => n.size)).toEqual([1, 1, 1]);
+  expect(new Set(names.flatMap((n) => [...n])).size).toBe(3);
 });
 
 test("picking an option stores it under the versioned key and shows it checked", async () => {

@@ -545,12 +545,13 @@ node tools/visual/wiki.ts
   - 工具會檢查：手機上從清單開頁面推一筆；`page.goBack()` 後回到清單，仍在 app；`page.goForward()` 後回到那一頁、抽屜收起，depth 對得上；連結換頁後按返回鍵回到前一頁；返回鍵至少 44 px，鍵盤聚焦時焦點框四邊完整；桌面不推、沒有返回鍵。截圖是 `.visual/wiki/phone-back-*.png`。jsdom 的版本與壞版本在 `src/App.wikiback.test.tsx`。
 - 未驗證：iOS 加到主畫面（standalone）時的 history 與邊緣滑動。要在 iPhone 上確認。
 
-### 光環與特效設定
+### 光環與設定
 
 - 光環（`src/halo/`）只疊一層半透明的色環在畫面上，不截圖頁面，也不扭曲或分色。有 WebGL2 時用 shader，沒有時用 2D canvas。WebGL2 的 context 失效後，下一次播放改用 2D canvas。canvas 用 `hidden` 屬性顯示與隱藏，`pointer-events: none`、`aria-hidden`，平常不建 context，也不跑 rAF。繪圖在 `engine.ts`，是另外的 chunk，掛上時就先載入。
 - 減少動態效果時，光環縮短到 600 ms、強度減半、半徑不動，邊框也不閃。
 - 要讓某個邊框在光環經過時亮起，加 `data-halo-border`。邊框平常不是 `--line` 時，另外設 `--halo-base-border`。每一幀的亮度由 `engine.ts` 寫進 `--halo-glint`，這是 CSP 規則唯一的 CSSOM 例外，`ui.test.ts` 鎖住只有這個屬性、只在這個檔案。
-- 特效設定（配色、光環起點、轉寫模式）存在瀏覽器的 localStorage，key 是 `tars.effects.v1`，不經過本機端。欄位壞掉或缺少時，那一欄回到預設（aurora、bottom-arc、SMART）。改了欄位的意思就換 key 的版本號。另一個分頁改了或清空 localStorage，這一頁的 `useEffectSettings()` 也會更新。
+- 設定頁分成兩個領域：「光環特效」（配色、光環起點、預覽）與「語音輸入」（轉寫模式）。領域與各組的對應寫在 `EffectsPage.tsx` 的 `DOMAINS`，版面從它畫出來；之後改成左側選單時只換外層版面。
+- 這些設定存在瀏覽器的 localStorage，key 是 `tars.effects.v1`，不經過本機端。欄位壞掉或缺少時，那一欄回到預設（aurora、bottom-arc、SMART）。改了欄位的意思就換 key 的版本號。另一個分頁改了或清空 localStorage，這一頁的 `useEffectSettings()` 也會更新。
 - 其他程式讀設定用 `src/settings/effects.ts` 的 `readEffects()` 或 `useEffectSettings()`。播放光環用 App 裡 `ShockwaveHalo` 的 ref：`trigger(point?)`，`point` 是視窗座標，mic-radial 從那裡擴散；沒給時從底部掃上來。
 
 改了 `src/halo/`、`src/components/settings/` 或 App 掛光環的位置之後跑：
@@ -560,8 +561,8 @@ cd apps/web
 node tools/visual/halo.ts
 ```
 
-- 系統要求深色與淺色各跑一次（頁面固定是深色，`html.dark`）。從側欄進特效設定、按「預覽」：播放中只有一個 canvas 顯示，對讀屏隱藏、不接指標，點下面的選項照常有效；播完兩個 canvas 都隱藏，沒有殘留的閃光。選的配色與起點重新載入後還在。手機寬度不橫向溢位。平板寬度（900 px）抽屜收起後，設定頁有返回鍵，按下回到對話。桌面收合側欄後，設定頁有「展開對話列表」，展開側欄後選新對話回到對話。減少動態效果時 600 ms 內播完。CSP 違規或 page error 都算失敗。
-- 截圖在 `.visual/halo/`：設定頁，以及四種配色與兩種起點播放中的樣子。
+- 系統要求深色與淺色各跑一次（頁面固定是深色，`html.dark`）。從側欄進設定、按「預覽」：播放中只有一個 canvas 顯示，對讀屏隱藏、不接指標，點下面的選項照常有效；播完兩個 canvas 都隱藏，沒有殘留的閃光。選的配色與起點重新載入後還在。手機寬度不橫向溢位。平板寬度（900 px）抽屜收起後，設定頁有返回鍵，按下回到對話。桌面收合側欄後，設定頁有「展開對話列表」，展開側欄後選新對話回到對話。減少動態效果時 600 ms 內播完。在 375、767、768、1023、1024、1440 px，兩個領域標題依序出現、兩側有分隔線，讀屏只看到一個 h1、兩個 h2、三個 h3（分隔線不念），不橫向溢位，返回或展開對話列表能回到對話。Tab 依「光環特效 → 語音輸入」經過各組，組內方向鍵換選項。CSP 違規或 page error 都算失敗。
+- 截圖在 `.visual/halo/`：設定頁（含上面六種寬度），以及四種配色與兩種起點播放中的樣子。
 
 ## 手動驗收
 

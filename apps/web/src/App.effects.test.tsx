@@ -18,7 +18,9 @@ afterEach(() => {
 
 const byText = (t: string) =>
   [...document.body.querySelectorAll("button")].find((b) => b.textContent?.trim() === t);
-const entry = () => byText("特效設定") as HTMLButtonElement;
+const entry = () => byText("設定") as HTMLButtonElement;
+const domains = () =>
+  [...document.querySelectorAll("main.fx-page section > h2")].map((h) => h.textContent);
 
 const settle = async () => {
   await act(async () => {
@@ -40,7 +42,7 @@ async function page(online = true) {
   return { h, ...r };
 }
 
-test("the sidebar's 特效設定 opens the page in the workspace, and 新對話 leaves it", async () => {
+test("the sidebar's 設定 opens the page in the workspace, and 新對話 leaves it", async () => {
   await page();
   expect(entry().closest('nav[aria-label="主要導覽"]')).not.toBeNull();
   expect(entry().getAttribute("aria-current")).toBeNull();
@@ -48,7 +50,7 @@ test("the sidebar's 特效設定 opens the page in the workspace, and 新對話 
   await settle();
   const main = document.body.querySelector("main.fx-page") as HTMLElement;
   expect(document.getElementById(main.getAttribute("aria-labelledby") ?? "")?.textContent).toBe(
-    "特效設定",
+    "設定",
   );
   expect(entry().getAttribute("aria-current")).toBe("page");
   expect(document.body.querySelector(".top-bar")).toBeNull();
@@ -95,7 +97,7 @@ const widthIs = (width: number) =>
     removeEventListener: () => undefined,
   }));
 
-test.each([767, 768, 1023])(
+test.each([375, 767, 768, 1023])(
   "at %ipx the drawer closes on the page, which offers 返回 back to the chat",
   async (width) => {
     widthIs(width);
@@ -105,6 +107,7 @@ test.each([767, 768, 1023])(
     );
     await act(async () => entry().click());
     await settle();
+    expect(domains()).toEqual(["光環特效", "語音輸入"]);
     await act(async () =>
       (document.querySelector('main.fx-page [aria-label="返回"]') as HTMLButtonElement).click(),
     );
@@ -113,12 +116,12 @@ test.each([767, 768, 1023])(
   },
 );
 
-test("at 1024px the sidebar stays, and the page has no 返回", async () => {
-  widthIs(1024);
+test.each([1024, 1440])("at %ipx the sidebar stays, and the page has no 返回", async (width) => {
+  widthIs(width);
   await page();
   await act(async () => entry().click());
   await settle();
-  expect(document.body.querySelector("main.fx-page")).not.toBeNull();
+  expect(domains()).toEqual(["光環特效", "語音輸入"]);
   expect(document.body.querySelector('[aria-label="返回"]')).toBeNull();
 });
 
