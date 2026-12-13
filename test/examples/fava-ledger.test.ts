@@ -2,9 +2,10 @@ import { afterAll, beforeEach, describe, expect, test } from "bun:test";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { parseScriptMeta } from "../../src/features/script/metadata.ts";
+import { SYSTEM_PYTHON } from "../../src/features/script/supply.ts";
 import { tempHome } from "../helpers.ts";
 
-const PYTHON = "/usr/bin/python3";
+const PYTHON = SYSTEM_PYTHON;
 const noPython = !existsSync(PYTHON);
 const SCRIPT = join(import.meta.dir, "..", "..", "examples", "scripts", "fava-ledger", "script.py");
 const SOURCE = readFileSync(SCRIPT, "utf8");

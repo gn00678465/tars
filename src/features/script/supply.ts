@@ -15,8 +15,12 @@ import { findAdvisories, type OsvEndpoint } from "./osv.ts";
 
 export const LOCK_FILE = "script.py.lock";
 
-/** The venv's base interpreter must sit outside the real home, which the sandbox hides. */
-export const SYSTEM_PYTHON = "/usr/bin/python3";
+/**
+ * The venv's base interpreter must sit outside the real home, which the sandbox hides. macOS's
+ * /usr/bin/python3 is Xcode's 3.9, older than scripts declare, so Homebrew's is used there.
+ */
+export const SYSTEM_PYTHON =
+  process.platform === "darwin" ? "/opt/homebrew/bin/python3" : "/usr/bin/python3";
 
 declare const brand: unique symbol;
 

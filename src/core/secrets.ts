@@ -1,4 +1,5 @@
 import { TarsError } from "./exit.ts";
+import { securityBackend } from "./keychain.ts";
 
 export const PROVIDERS = ["anthropic", "gemini", "openrouter"] as const;
 export type Provider = (typeof PROVIDERS)[number];
@@ -61,4 +62,6 @@ export const secretStoreOn = (backend: KeyringBackend): SecretStore => ({
       .then((existed) => (existed ? "deleted" : "absent"), keyringError),
 });
 
-export const keyringStore: SecretStore = secretStoreOn(Bun.secrets);
+export const keyringStore: SecretStore = secretStoreOn(
+  process.platform === "darwin" ? securityBackend() : Bun.secrets,
+);

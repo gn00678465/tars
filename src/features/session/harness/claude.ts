@@ -1,9 +1,10 @@
 import { mkdir } from "node:fs/promises";
-import { join, relative } from "node:path";
+import { join } from "node:path";
 import { TarsError } from "../../../core/exit.ts";
-import { ensureSymlink, writeFileAtomic } from "../../../core/fs.ts";
+import { writeFileAtomic } from "../../../core/fs.ts";
 import type { TarsPaths } from "../../../core/paths.ts";
 import { composeBootPrompt } from "../boot.ts";
+import { linkSkills } from "./skills.ts";
 import type { HarnessAdapter } from "./types.ts";
 
 // Linux MAX_ARG_STRLEN caps a single argv string at 32 pages.
@@ -48,7 +49,7 @@ export const claude: HarnessAdapter = {
       join(plugin, ".claude-plugin", "plugin.json"),
       `${JSON.stringify({ name: "tars", version: "0.0.1" })}\n`,
     );
-    await ensureSymlink(relative(plugin, paths.skills), join(plugin, "skills"));
+    await linkSkills(paths, join(plugin, "skills"));
   },
 
   plan(ctx) {

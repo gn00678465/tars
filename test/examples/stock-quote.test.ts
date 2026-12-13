@@ -3,11 +3,12 @@ import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { classify, type ClassifyContext } from "../../src/features/agent/tars-tool.ts";
 import { parseScriptMeta } from "../../src/features/script/metadata.ts";
+import { SYSTEM_PYTHON } from "../../src/features/script/supply.ts";
 import { isolatedPaths } from "../features/agent/db-fixture.ts";
 import { approveSample, installSample } from "../features/script/sample.ts";
 import { tempHome } from "../helpers.ts";
 
-const PYTHON = "/usr/bin/python3";
+const PYTHON = SYSTEM_PYTHON;
 const noPython = !existsSync(PYTHON);
 const SCRIPT = join(import.meta.dir, "..", "..", "examples", "scripts", "stock-quote", "script.py");
 const SOURCE = readFileSync(SCRIPT, "utf8");

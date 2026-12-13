@@ -8,6 +8,7 @@ import {
   type SandboxResult,
 } from "../../core/spawn.ts";
 import {
+  CONFIG_DIR_VAR,
   DATA_DIR_VAR,
   IDEMPOTENCY_KEY_VAR,
   IN_SESSION_VAR,
@@ -521,6 +522,7 @@ export function childEnv(env: Env, paths: TarsPaths, key?: string): Record<strin
   return {
     ...passed,
     [DATA_DIR_VAR]: paths.data,
+    [CONFIG_DIR_VAR]: paths.config,
     [LAUNCH_DIR_VAR]: paths.outRoot,
     [IN_SESSION_VAR]: "1",
     // checkOut resolved --out once here; the child resolves it again when it creates the

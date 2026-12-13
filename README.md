@@ -76,7 +76,7 @@ flowchart LR
 
 日常使用與完整驗證目前只在 Linux 上進行。macOS 與 Windows 上已有驗證的只有資料移轉：`.github/workflows/transfer-xplat.yml` 在三個平台跑匯出匯入測試，並把 Linux 的匯出檔拿到 macOS 與 Windows 匯入。
 
-金鑰透過 `Bun.secrets` 存進作業系統 keyring（`src/core/secrets.ts`），程式本身不限定平台。腳本沙盒則依賴 Linux 的 seccomp（`src/features/script/seccomp.ts`），在 macOS 與 Windows 上能否執行腳本尚未驗證。換到其他平台後，先實際跑一支腳本確認。
+金鑰存進作業系統 keyring（`src/core/secrets.ts`）：Linux 經 `Bun.secrets` 存進 Secret Service；macOS 經 `/usr/bin/security` 存進 login keychain（`src/core/keychain.ts`），keychain 信任的是 `security` 而不是每次建置都不同的 tars，所以更新 tars 不必重新允許。macOS 上腳本沙盒改用 sandbox-runtime 的 Seatbelt，並需要 Homebrew 的 `python3`（`/opt/homebrew/bin/python3`）；Windows 上能否執行腳本尚未驗證。
 
 ## 快速開始
 

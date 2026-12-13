@@ -22,6 +22,13 @@ test("an absolute TARS_DATA_DIR wins over HOME and XDG_DATA_HOME; a relative one
   expect(resolvePaths({ HOME: "/h", TARS_DATA_DIR: "rel" }).data).toBe("/h/.local/share/tars");
 });
 
+test("an absolute TARS_CONFIG_DIR wins over HOME and XDG_CONFIG_HOME; a relative one is ignored", () => {
+  expect(
+    resolvePaths({ HOME: "/h", XDG_CONFIG_HOME: "/x", TARS_CONFIG_DIR: "/c" }).configFile,
+  ).toBe("/c/config.toml");
+  expect(resolvePaths({ HOME: "/h", TARS_CONFIG_DIR: "rel" }).config).toBe("/h/.config/tars");
+});
+
 test("a relative XDG_DATA_HOME is ignored", () => {
   expect(resolvePaths({ HOME: "/h", XDG_DATA_HOME: "rel" }).data).toBe("/h/.local/share/tars");
 });

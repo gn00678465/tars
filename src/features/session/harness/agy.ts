@@ -1,7 +1,8 @@
 import { mkdir } from "node:fs/promises";
 import { join } from "node:path";
-import { ensureSymlink, writeFileAtomic } from "../../../core/fs.ts";
+import { writeFileAtomic } from "../../../core/fs.ts";
 import type { TarsPaths } from "../../../core/paths.ts";
+import { linkSkills } from "./skills.ts";
 import type { HarnessAdapter } from "./types.ts";
 
 // agy has no config-dir variable, so tars isolates it with a HOME of its own.
@@ -20,7 +21,7 @@ export const agy: HarnessAdapter = {
       join(gemini, "GEMINI.md"),
       `@[persona](${paths.soul})\n@[memory](${paths.memory})\n`,
     );
-    await ensureSymlink(paths.skills, join(gemini, "config", "skills"));
+    await linkSkills(paths, join(gemini, "config", "skills"));
   },
 
   plan(ctx) {

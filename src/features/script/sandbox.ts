@@ -36,7 +36,8 @@ export interface SandboxHost {
   /** tars's config directory; XDG_CONFIG_HOME can put it outside realHome. */
   readonly config: string;
   readonly bins: readonly string[];
-  readonly seccomp: string;
+  /** Linux only: sandbox-runtime filters Unix sockets with it. */
+  readonly seccomp?: string;
 }
 
 export type { SandboxResult } from "../../core/spawn.ts";
@@ -75,8 +76,19 @@ function isIpLiteral(host: string): boolean {
 // and /tmp is shared with every local process.
 const SHARED_TMP = "/tmp/claude";
 
+// Per-user scratch other programs leave files in: Linux's runtime dir, macOS's $TMPDIR.
+const USER_SCRATCH: Partial<Record<NodeJS.Platform, readonly string[]>> = {
+  linux: ["/run/user"],
+  darwin: ["/private/var/folders"],
+};
+
 /** What the script may read and write; `extra` is allowed to read on top (the proxy's socket). */
-export function sandboxFilesystem(job: SandboxJob, host: SandboxHost, extra: readonly string[]) {
+export function sandboxFilesystem(
+  job: SandboxJob,
+  host: SandboxHost,
+  extra: readonly string[],
+  platform: NodeJS.Platform = process.platform,
+) {
   const denyRead = [
     host.realHome,
     host.data,
@@ -84,9 +96,9 @@ export function sandboxFilesystem(job: SandboxJob, host: SandboxHost, extra: rea
     ...host.bins,
     "/tmp",
     "/var/tmp",
-    "/run/user",
+    ...(USER_SCRATCH[platform] ?? []),
   ];
-  const baseRead = [job.script, job.venv, host.seccomp];
+  const baseRead = [job.script, job.venv, ...(host.seccomp === undefined ? [] : [host.seccomp])];
   const out = job.outDir ? [job.outDir] : [];
   const writable = job.outReadOnly === true ? [] : out;
   return {
@@ -113,7 +125,7 @@ export async function runSandboxed(job: SandboxJob, host: SandboxHost): Promise<
       ...(open ? { deniedResolvedAddresses: OPEN_DENIED_ADDRESSES } : {}),
     },
     filesystem: filesystem([]),
-    seccomp: { applyPath: host.seccomp },
+    ...(host.seccomp === undefined ? {} : { seccomp: { applyPath: host.seccomp } }),
   } as SandboxRuntimeConfig;
 
   const record = join(runDir, `${process.pid}.json`);
@@ -131,18 +143,22 @@ export async function runSandboxed(job: SandboxJob, host: SandboxHost): Promise<
       throw new TarsError(`the sandbox is not usable: ${problems.join("; ")}`);
     if (!(await SandboxManager.waitForNetworkInitialization()))
       throw new TarsError("the sandbox network proxy did not start");
+    // On Linux the proxy reaches the sandbox through socat on a Unix socket, which a tars killed
+    // with SIGKILL leaves behind; on macOS it listens on loopback inside tars and ends with it.
     const socket = SandboxManager.getLinuxHttpSocketPath();
-    if (!socket) throw new TarsError("the sandbox network proxy has no socket");
-    await mkdir(runDir, { recursive: true });
-    await writeFile(
-      record,
-      JSON.stringify({ pid: process.pid, start: processStartTime(process.pid), socket }),
-    );
+    if (process.platform === "linux") {
+      if (!socket) throw new TarsError("the sandbox network proxy has no socket");
+      await mkdir(runDir, { recursive: true });
+      await writeFile(
+        record,
+        JSON.stringify({ pid: process.pid, start: processStartTime(process.pid), socket }),
+      );
+    }
     // sandbox-runtime puts NO_PROXY with loopback and private ranges into the command it builds,
     // so clearing it in the spawn env has no effect; it must be cleared in the command itself.
     const command = `NO_PROXY= no_proxy= exec ${[job.python, job.script, ...job.args].map(quote).join(" ")}`;
     const wrapped = await SandboxManager.wrapWithSandboxArgv(command, undefined, {
-      filesystem: filesystem([socket]),
+      filesystem: filesystem(socket ? [socket] : []),
     });
     if (existsSync(SHARED_TMP))
       throw new TarsError(

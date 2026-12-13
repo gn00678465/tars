@@ -452,6 +452,7 @@ describe("childEnv", () => {
       XDG_RUNTIME_DIR: "/run/user/1",
       DBUS_SESSION_BUS_ADDRESS: "unix:path=/run/user/1/bus",
       TARS_DATA_DIR: paths.data,
+      TARS_CONFIG_DIR: paths.config,
       TARS_LAUNCH_DIR: paths.outRoot,
       TARS_IN_SESSION: "1",
       TARS_OUT_ROOT_ONLY: "1",
