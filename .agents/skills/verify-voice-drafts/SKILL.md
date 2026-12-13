@@ -21,7 +21,7 @@ description: 重跑 tars 網頁語音輸入、各對話草稿與回合等待的�
 | 狀態 × 事件表 | `verification/voice-drafts/TRANSITIONS.md` | 每一格對到程式行號、TLA+ 動作、oracle 模型分支與測試 |
 | 校準 | `verification/voice-drafts/mutants/*.patch`、`mutants.sh`、`against.sh` | 每個 mutant、archive 版、aa3e8c1、2b98f6a 與 c937fa5 都要被拒絕 |
 
-驗證與程式同步於 commit `d7ae938`。之後改到上表的程式，就重跑一次。
+驗證與程式同步於 commit `52109f9`。之後改到上表的程式，就重跑一次。
 
 ## 重跑
 
@@ -53,6 +53,6 @@ TLA_JAVA=<java> TLA2TOOLS_JAR=<tla2tools.jar> verification/voice-drafts/check.sh
 - 回覆只帶本機端給的對話 id，要不要改名由 App 決定。本機端不會說有回合在跑，重新打開的對話也拿不到 snapshot，所以畫面上開始的回合，要等 completed、status 說沒有回合，或換對話，才不再擋送出。
 - status 的 `turnRunning` 在本機端是非同步組出來的，可能比 turn started 早讀到；收到 false 時，頁面會結束畫面上的回合與已 ack 的等待。這個時間差沒有建模。
 - 清單的 CONV_LIST 截斷以「一次擠出一個對話」表示；封存的對話不會再被打開。重新載入回到原本的對話，在不在清單裡都一樣，清單照本機端的。
-- 一個 batch 是同一次 React 更新：本機端的訊息、連線變化，加上最多一次點擊（開對話、腳本頁、返回、按麥克風、停止）。每個事件在到達時生效，所以同一次更新裡的斷線再上線，session 在斷線那一刻就結束；先離開再斷線送 voice.stop，先斷線再離開不送。
+- 一個 batch 是同一次 React 更新：本機端的訊息、連線變化，加上最多一次點擊（開對話、腳本頁、返回、按麥克風、停止）。點擊落在更新之前畫出的畫面：session 在同一次更新裡結束時，麥克風的位置還是停止鈕，按麥克風不會開新的 session；返回點的是更新前側欄標示的對話。每個事件在到達時生效，所以同一次更新裡的斷線再上線，session 在斷線那一刻就結束；先離開再斷線送 voice.stop，先斷線再離開不送。
 - 麥克風與 worklet 是假的（`voice/fake-audio.ts`）；伺服器訊息只送給最新或前一個 session，而且只走同一次載入的連線。session 被放掉之後（離線、離開）還是會收到晚到的訊息，由 App 決定怎麼處理。
 - TLA+ 的界線寫在 `VoiceDrafts.cfg` 與 `Turns.cfg` 開頭的註解。
