@@ -1,5 +1,4 @@
 // @vitest-environment jsdom
-// 特效設定 through the whole page: the sidebar's entry, the page in the workspace, its preview.
 import { act } from "react";
 import { afterEach, expect, test, vi } from "vite-plus/test";
 import { App } from "./App.tsx";
@@ -19,7 +18,6 @@ const byText = (t: string) =>
   [...document.body.querySelectorAll("button")].find((b) => b.textContent?.trim() === t);
 const entry = () => byText("特效設定") as HTMLButtonElement;
 
-/** Lets the lazy chunks arrive and React draw them. */
 const settle = async () => {
   await act(async () => {
     await import("./components/settings/EffectsPage.tsx");

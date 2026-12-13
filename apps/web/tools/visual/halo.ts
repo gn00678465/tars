@@ -1,9 +1,5 @@
 // 特效設定 and the shockwave halo in Chromium, under the app's CSP, with the system asking for dark
-// and for light (the page is dark either way: html.dark is fixed): the sidebar's 特效設定 opens
-// the page; 預覽 shows one canvas over the app, out of the accessibility tree and taking no
-// pointer, a press on the page still lands under it, and after the sweep both canvases are
-// hidden and no border keeps a glint; the choice picked survives a reload. Under reduced motion
-// the sweep is shorter. Each palette and both origins are shot mid-sweep.
+// and for light (the page is dark either way: html.dark is fixed).
 // It fails on any CSP violation or page error (zod's eval probe left out, as csp.ts).
 //   node tools/visual/halo.ts [--out <dir>]
 // Needs Chromium (CHROMIUM, default /usr/bin/chromium). Writes to .visual/halo/ or --out.
@@ -68,7 +64,6 @@ const violations = async (page: Page, where: string) => {
     failures.push(`${where}: CSP ${JSON.stringify(v)}`);
 };
 
-/** The canvases: which shows, whether a reader or a pointer could reach it. */
 const canvases = (page: Page) =>
   page.evaluate(() =>
     [...document.querySelectorAll<HTMLCanvasElement>(".app-shell > canvas.halo-canvas")].map(
@@ -81,7 +76,6 @@ const canvases = (page: Page) =>
     ),
   );
 
-/** Presses 預覽 and waits until the sweep is about `ms` in. */
 async function sweep(page: Page, ms: number) {
   await page.locator(PREVIEW).click();
   await page.waitForFunction(() =>
@@ -91,7 +85,6 @@ async function sweep(page: Page, ms: number) {
 }
 
 for (const scheme of ["dark", "light"] as const) {
-  // The page, and the sweep at its brightest.
   {
     const at = `${scheme} desktop`;
     const { context, page } = await opened(scheme, "desktop");
@@ -113,7 +106,6 @@ for (const scheme of ["dark", "light"] as const) {
       `${at} 播放中邊框閃光開著`,
     );
     await page.screenshot({ path: join(shots, `halo-${scheme}-aurora-bottom-arc.png`) });
-    // A press goes through the ring to the page under it.
     await page.locator(choice("霜影")).click();
     check(
       await page.locator(`${choice("霜影")} input`).isChecked(),
@@ -138,7 +130,6 @@ for (const scheme of ["dark", "light"] as const) {
     await violations(page, at);
     await context.close();
   }
-  // Every palette, from the bottom and from the button.
   {
     const { context, page } = await opened(scheme, "desktop");
     for (const [name, id] of [
@@ -169,7 +160,6 @@ for (const scheme of ["dark", "light"] as const) {
   }
 }
 
-// A phone: the page, then a sweep.
 {
   const { context, page } = await opened("dark", "phone");
   await page.screenshot({ path: join(shots, "settings-dark-phone.png"), fullPage: true });
@@ -181,7 +171,6 @@ for (const scheme of ["dark", "light"] as const) {
   await context.close();
 }
 
-// Reduced motion: the sweep ends sooner.
 {
   const { context, page } = await opened("dark", "desktop", "reduce");
   await sweep(page, 150);

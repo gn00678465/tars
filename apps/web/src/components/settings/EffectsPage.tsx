@@ -29,7 +29,7 @@ const TRANSCRIPTION_TEXT: Record<Transcription, { name: string; sub: string }> =
   VERBATIM: { name: "逐字 VERBATIM", sub: "照說出的內容逐字寫下" },
 };
 
-/** One choice of a setting: native radios, so the arrow keys move between them. */
+/** Native radios, so the arrow keys move between the choices. */
 function Choices<T extends string>(props: {
   options: readonly T[];
   text: Record<T, { name: string; sub: string }>;
@@ -69,16 +69,11 @@ function Choices<T extends string>(props: {
   );
 }
 
-/** The centre of an element, where mic-radial's preview starts. */
 const centreOf = (el: Element): Point => {
   const b = el.getBoundingClientRect();
   return { x: b.left + b.width / 2, y: b.top + b.height / 2 };
 };
 
-/**
- * 特效設定: the halo's colours and where it starts, and how speech is written down. Stored in this
- * browser only (settings/effects.ts). Out of the first load.
- */
 export default function EffectsPage(props: {
   phone: boolean;
   onBack: () => void;

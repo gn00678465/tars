@@ -4,7 +4,6 @@ export type Rgb = readonly [number, number, number];
 /** The four rings, inside to outside, in 0–255 sRGB. */
 export type Rings = readonly [Rgb, Rgb, Rgb, Rgb];
 
-/** The owner's tested prototype (AuraChat haloPalettes.ts), value for value. */
 export const HALO_RINGS: Record<HaloPalette, { readonly dark: Rings; readonly light: Rings }> = {
   aurora: {
     dark: [

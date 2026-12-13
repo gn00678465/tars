@@ -647,7 +647,6 @@ export function App({
     : scriptsOn
       ? "scripts"
       : (pluginPage ?? (wikiOn ? "wiki" : "chat"));
-  /** Back to the conversations: the knowledge base and the other pages give way. */
   const toChat = () => {
     setEffectsOn(false);
     if (wikiOn) toWiki({ type: "view", view: "chat" });

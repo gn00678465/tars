@@ -41,7 +41,6 @@ const convRow = (title: string) =>
   [...document.querySelectorAll<HTMLButtonElement>(".side-bar .conv")].find(
     (b) => b.querySelector("b")?.textContent === title,
   ) as HTMLButtonElement;
-/** An item of the sidebar's navigation: 新對話, Knowledge, MCP 設定, 特效設定. */
 const navItem = (name: string) =>
   [...document.querySelectorAll<HTMLButtonElement>('nav[aria-label="主要導覽"] button')].find(
     (b) => b.textContent === name,
@@ -2490,7 +2489,6 @@ describe("the sidebar, the top bar and the offline banner, through the page", ()
     const { h, root, asked, unmount } = await ready();
     const items = () =>
       [...root.querySelectorAll('nav[aria-label="主要導覽"] button')].map((b) => b.textContent);
-    // 新對話 and this browser's 特效設定 always; Knowledge, MCP 設定 and Plugin once answered.
     expect(items()).toEqual(["新對話", "特效設定"]);
     await act(async () => {
       h.last().receive(

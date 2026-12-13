@@ -1,4 +1,3 @@
-/* 特效設定 (EffectsPage.tsx), on the MCP page's frame (plugin.css). */
 .fx-choices {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
@@ -112,7 +111,6 @@
   color: var(--fg-3);
 }
 
-/* The radio's own mark, top right: a ring, filled when chosen. */
 .fx-mark {
   position: absolute;
   top: 12px;

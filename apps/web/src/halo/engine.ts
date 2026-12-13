@@ -25,9 +25,8 @@ export interface Wave {
   readonly reduced: boolean;
 }
 
-/** The ring's width in CSS px: every falloff below is in units of it. */
-const RING = 110;
-/** A gap between frames longer than this is a stall (a permission sheet), not elapsed time. */
+const RING_WIDTH_PX = 110;
+/** A longer gap is a pause, such as iOS showing the microphone permission sheet, not elapsed time. */
 const STALL_MS = 220;
 
 export function waveOf(
@@ -57,7 +56,6 @@ export function waveOf(
   };
 }
 
-/** Under reduced motion the ring holds still and only fades in and out. */
 export function frameAt(wave: Wave, t: number): { radius: number; strength: number } {
   if (wave.reduced)
     return { radius: wave.startRadius + wave.growth * 0.35, strength: Math.sin(Math.PI * t) };
@@ -77,10 +75,7 @@ void main() {
 }
 `;
 
-/*
- * The prototype's overlay branch (uHasSnapshot == 0): no page texture, so nothing bends or splits.
- * pow(x, 2.0) is undefined in GLSL for x < 0, so squares are written out.
- */
+/* pow(x, 2.0) is undefined in GLSL for x < 0, so squares are written out. */
 const FRAGMENT = `#version 300 es
 precision highp float;
 in vec2 vUv;
@@ -106,14 +101,13 @@ vec3 ringColor(float x) {
 
 void main() {
   vec2 pos = vec2(vUv.x * uResolution.x, (1.0 - vUv.y) * uResolution.y);
-  float x = (length(pos - uCenter) - uRadius) / ${RING.toFixed(1)};
+  float x = (length(pos - uCenter) - uRadius) / ${RING_WIDTH_PX.toFixed(1)};
   vec3 ring = ringColor(x);
   float alpha = uStrength * exp(-1.1 * sq(x * 0.5));
   bool reduced = uReduced > 0.5;
   float crest = reduced ? 0.0 : uStrength * exp(-sq((x - 0.15) * 1.35)) * 0.14;
   float a = (reduced ? alpha * 0.5 : alpha) * mix(0.42, 0.58, uDark) + crest;
   vec3 col = mix(ring, mix(ring, vec3(1.0), 0.35), crest * 2.0);
-  // A thin line of light along the left, right and bottom edges, not under the top bar.
   float side = min(min(pos.x, uResolution.x - pos.x), uResolution.y - pos.y);
   if (!reduced && side < 36.0) {
     float edge = exp(-side / 7.0) * alpha * mix(0.55, 0.72, uDark);
@@ -191,7 +185,6 @@ function glRenderer(canvas: HTMLCanvasElement): Renderer | undefined {
     gl.deleteProgram(program);
     return undefined;
   }
-  // An explicit VAO: Safari's WebGL2 on Metal draws nothing without one.
   const vao = gl.createVertexArray();
   const buffer = gl.createBuffer();
   gl.bindVertexArray(vao);
@@ -223,8 +216,8 @@ function draw2d(ctx: CanvasRenderingContext2D, f: Frame) {
   const strength = f.wave.reduced ? f.strength * 0.5 : f.strength;
   const max = strength * (f.dark ? 0.55 : 0.42);
   if (max <= 0.002) return;
-  const inner = Math.max(0, f.radius - RING * 2.4);
-  const outer = Math.max(inner + 1, f.radius + RING * 2.4);
+  const inner = Math.max(0, f.radius - RING_WIDTH_PX * 2.4);
+  const outer = Math.max(inner + 1, f.radius + RING_WIDTH_PX * 2.4);
   const { centerX: x, centerY: y } = f.wave;
   const grad = ctx.createRadialGradient(x, y, inner, x, y, outer);
   const [r0, r1, r2, r3] = f.rings;
@@ -330,7 +323,6 @@ export function createHaloEngine(
     }
     const wave = waveOf(p.origin, p.point, box, p.reduced);
     const rings = HALO_RINGS[p.palette][p.dark ? "dark" : "light"];
-    // Latched on the first frame, so a sweep that waits for the screen still plays in full.
     let start: number | undefined;
     let last = 0;
     const frame = (now: number) => {
@@ -344,7 +336,7 @@ export function createHaloEngine(
       }
       const { radius, strength } = frameAt(wave, Math.max(0, t));
       for (const g of glints) {
-        const x = (Math.hypot(g.x - wave.centerX, g.y - wave.centerY) - radius) / RING;
+        const x = (Math.hypot(g.x - wave.centerX, g.y - wave.centerY) - radius) / RING_WIDTH_PX;
         const glint = strength * Math.exp(-1.4 * (x * 0.5) ** 2);
         g.el.style.setProperty("--halo-glint", glint.toFixed(3));
       }

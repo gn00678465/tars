@@ -43,7 +43,6 @@ test("three settings, each a radio group with this browser's choice checked", as
     "底部弧形",
     "SMART 順稿",
   ]);
-  // A swatch for each colour, named by data-palette for the stylesheet: no inline colour.
   expect(
     [...p.root.querySelectorAll<HTMLElement>(".fx-swatch")].map((s) => s.dataset.palette),
   ).toEqual(["aurora", "halo", "frost", "spark"]);
@@ -66,7 +65,6 @@ test("picking an option stores it under the versioned key and shows it checked",
     "麥克風擴散",
     "逐字 VERBATIM",
   ]);
-  // A page opened later reads the same.
   const again = await page();
   expect(again.checked("配色")).toBe("霜影");
 });

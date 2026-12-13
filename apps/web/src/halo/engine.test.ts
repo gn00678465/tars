@@ -46,9 +46,7 @@ test("bottom-arc rises from below the middle; mic-radial grows from the point", 
   expect(arc.duration).toBe(1000);
   const radial = waveOf("mic-radial", { x: 700, y: 560 }, { ...BOX, left: 100, top: 20 }, false);
   expect([radial.centerX, radial.centerY, radial.startRadius]).toEqual([600, 540, 24]);
-  // Its last frame reaches past the farthest corner.
   expect(radial.startRadius + radial.growth).toBeGreaterThan(Math.hypot(600, 540));
-  // mic-radial with no point has nowhere to start: it sweeps from the bottom.
   expect(waveOf("mic-radial", null, BOX, false)).toEqual(arc);
 });
 
@@ -75,12 +73,10 @@ test("without WebGL2 the 2D canvas plays, then hides with no frame left", () => 
   engine.play(PLAY);
   expect(flatCanvas.hidden).toBe(false);
   expect(glCanvas.hidden).toBe(true);
-  // Twice the CSS pixels at most, whatever the screen's ratio.
   expect([flatCanvas.width, flatCanvas.height]).toEqual([1600, 1200]);
   expect(container.dataset.haloPalette).toBe("aurora");
   frames.run(1000, 1300);
   expect(drawn.gradients.length).toBeGreaterThan(10);
-  // Dark rings: the aurora's second ring is 160 110 255.
   expect(drawn.gradients.at(-1)?.[2]).toMatch(/^rgba\(160, 110, 255, /);
   frames.run(1316, 2008);
   expect(flatCanvas.hidden).toBe(true);
@@ -126,7 +122,6 @@ test("under reduced motion the strength is halved and no border glints", () => {
     const stops = drawn.gradients.at(-1) ?? [];
     return Number(/, ([\d.]+)\)$/.exec(stops[2] ?? "")?.[1]);
   };
-  // Each at its strongest: 1 at 3% of 1000 ms, and sin(π/2) = 1 at half of 600 ms.
   const full = peak(false, 30);
   engine.play({ ...PLAY, reduced: true });
   frames.run(0, 300);
@@ -145,7 +140,6 @@ test("playing again cuts the last sweep short: one frame waits, not two", () => 
   engine.play({ ...PLAY, palette: "frost" });
   expect(frames.pending()).toBe(1);
   expect(container.dataset.haloPalette).toBe("frost");
-  // The new sweep starts on its own first frame and runs its full second.
   frames.run(5000, 5990);
   expect(flatCanvas.hidden).toBe(false);
   frames.step(6000);
@@ -160,7 +154,6 @@ test("a stalled frame (a permission sheet) does not eat the sweep", () => {
   frames.step(3000);
   expect(flatCanvas.hidden).toBe(false);
   expect(frames.pending()).toBe(1);
-  // The 400 ms played before the stall still count: 600 more end it.
   frames.run(3016, 3560);
   expect(flatCanvas.hidden).toBe(false);
   frames.run(3576, 3640);

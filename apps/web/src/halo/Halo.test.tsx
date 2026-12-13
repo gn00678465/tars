@@ -14,8 +14,12 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-/** Lets the lazy drawing chunk load and the trigger that waits on it run. */
-const settle = () => act(async () => new Promise((r) => setTimeout(r, 0)));
+const settleLazyEngine = async () => {
+  await act(async () => {
+    await import("./engine.ts");
+  });
+  await act(async () => new Promise((r) => setTimeout(r, 0)));
+};
 
 async function mounted() {
   const ref = createRef<HaloHandle>();
@@ -49,7 +53,7 @@ test("idle, the halo asks for no frame and makes no canvas context", async () =>
   const getContext = vi.spyOn(HTMLCanvasElement.prototype, "getContext");
   const frames = fakeFrames();
   await mounted();
-  await settle();
+  await settleLazyEngine();
   expect(frames.pending()).toBe(0);
   expect(getContext).not.toHaveBeenCalled();
 });
@@ -60,7 +64,7 @@ test("a trigger plays with this browser's palette, then nothing is left", async 
   const frames = fakeFrames();
   const { ref, host, card, canvases } = await mounted();
   await act(async () => ref.current?.trigger());
-  await settle();
+  await settleLazyEngine();
   expect(host.dataset.haloPalette).toBe("spark");
   expect(canvases.filter((c) => !c.hidden)).toHaveLength(1);
   expect(host.classList.contains("halo-active")).toBe(true);
@@ -76,11 +80,11 @@ test("unmounting mid-sweep cancels its frame and clears the glints", async () =>
   const frames = fakeFrames();
   const { ref, host, card, unmount } = await mounted();
   await act(async () => ref.current?.trigger());
-  await settle();
+  await settleLazyEngine();
   frames.run(0, 64);
   expect(card.style.getPropertyValue("--halo-glint")).not.toBe("");
   unmount();
-  await settle();
+  await settleLazyEngine();
   expect(frames.pending()).toBe(0);
   expect(host.classList.contains("halo-active")).toBe(false);
   expect(card.style.getPropertyValue("--halo-glint")).toBe("");
@@ -92,6 +96,6 @@ test("two triggers before the drawing loads play once", async () => {
   const { ref } = await mounted();
   ref.current?.trigger();
   ref.current?.trigger({ x: 195, y: 800 });
-  await settle();
+  await settleLazyEngine();
   expect(frames.pending()).toBe(1);
 });

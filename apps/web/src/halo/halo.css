@@ -1,7 +1,3 @@
-/*
- * The shockwave halo (halo/Halo.tsx). The canvases cover their container and take no input; they
- * are shown, by the hidden attribute, only while a sweep plays.
- */
 .halo-canvas {
   position: absolute;
   inset: 0;
@@ -11,10 +7,6 @@
   pointer-events: none;
 }
 
-/*
- * The ring's main colour (its second ring) for the border glints. The container carries the
- * palette as data-halo-palette; the page is dark under html.dark.
- */
 [data-halo-palette="aurora"] {
   --halo-ring-rgb: 180 130 255;
 }
@@ -41,8 +33,8 @@
 }
 
 /*
- * While a sweep plays, a border marked data-halo-border lights as the ring passes it; the halo
- * sets --halo-glint (0–1) on each. An element whose border is not --line sets --halo-base-border.
+ * The engine sets --halo-glint (0–1) on each [data-halo-border] element. One whose border is not
+ * --line sets --halo-base-border.
  */
 .halo-active {
   --halo-glint-factor: 0.3;

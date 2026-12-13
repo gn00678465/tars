@@ -1,11 +1,7 @@
 import { vi } from "vite-plus/test";
 
-/**
- * jsdom draws nothing: it has no WebGL and no 2D canvas. Tests give the 2D path a context that
- * records what was drawn, and drive the animation frames by hand.
- */
+/** jsdom has no WebGL and no 2D canvas context. */
 export interface Drawn {
-  /** Each frame's gradient: its colour stops in order. */
   readonly gradients: string[][];
   clears: number;
 }
@@ -30,7 +26,6 @@ export function fake2d(): Drawn {
   return drawn;
 }
 
-/** requestAnimationFrame by hand: `step(now)` runs the frames asked for so far. */
 export function fakeFrames() {
   let next = 0;
   const waiting = new Map<number, FrameRequestCallback>();
@@ -49,7 +44,6 @@ export function fakeFrames() {
   return {
     pending: () => waiting.size,
     step,
-    /** Frames every 16 ms from `from` through `to`, as a screen at 60 Hz gives them. */
     run(from: number, to: number) {
       for (let now = from; now <= to; now += 16) step(now);
     },
