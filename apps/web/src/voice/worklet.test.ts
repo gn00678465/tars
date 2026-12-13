@@ -12,7 +12,6 @@ interface Posted {
   readonly flushed?: true;
 }
 
-/** public/voice-pcm.js run at `rate` with the worklet scope's globals faked. */
 function worklet(rate: number) {
   const code = readFileSync(join(import.meta.dirname, "../../public", WORKLET_URL), "utf8");
   const posted: Posted[] = [];

@@ -51,7 +51,6 @@ export type LogEvent =
   | "pi_abort_slow"
   | "pi_abort_slow_orphan"
   | "quarantine_poll_failed"
-  /** tars serve: a voice session for the page's microphone. */
   | "voice"
   /** tars serve: a review the page was shown for 入庫核可, and the owner's decision on it. */
   | "script_gate3";

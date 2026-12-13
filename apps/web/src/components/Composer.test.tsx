@@ -539,7 +539,6 @@ async function voiced(
     await hear("voice.ready", {});
     await until(() => r.root.querySelector(".voice-halo") !== null);
   };
-  /** view: another conversation opened (state.visits goes up); rename: the same one gets its id. */
   const update = async (next: { view?: string; rename?: string; live?: boolean }) => {
     if (next.view !== undefined) place = { visit: place.visit + 1, slot: next.view };
     if (next.rename !== undefined) place = { visit: place.visit, slot: next.rename };

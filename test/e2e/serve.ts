@@ -98,7 +98,6 @@ async function inner(): Promise<number> {
     },
   ];
   const relay = startFakeRelay();
-  // T137(4): Gemini Live for the page's microphone.
   const gemini = startFakeLive();
   // T92: a search server the page signs in to; one read-only tool, one that asks.
   const mcp = await startFakeMcp({
@@ -233,7 +232,6 @@ async function inner(): Promise<number> {
       turns: [{ expect: "API 金鑰：", send: `${KEY}\n` }],
     });
     if (key.exitCode !== 0) throw new Error(`llm key set failed: ${brief(key)}`);
-    // T137(4): voice needs Gemini on and its key; no chat request goes there.
     const geminiKey = await runDialog(host, {
       name: "llm-key-set-gemini",
       command: "tars llm key set gemini",

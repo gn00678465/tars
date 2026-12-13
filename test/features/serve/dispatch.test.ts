@@ -15,6 +15,7 @@ import {
   type WireApproval,
   type WireItem,
   type WireStatus,
+  VOICE_SAMPLE_RATE,
 } from "@tars/protocol";
 import { readDrawnView } from "@tars/protocol/ui-view";
 import { utcDay } from "../../../src/features/agent/catalog.ts";
@@ -104,7 +105,6 @@ interface Setup {
   log: RecordedLog;
   db: Database;
   reconciled: string[];
-  /** The local end's environment: a test points Gemini Live at its fake here. */
   env: Record<string, string>;
   /** Sends a client message from `conn`. */
   msg(conn: string, kind: string, p: unknown, extra?: Record<string, unknown>): Promise<string>;
@@ -3079,8 +3079,7 @@ describe("T114 serve 的時間", () => {
 
 describe("voice", () => {
   const KEY = "AIzaFakeKey0123456789abcdefghij";
-  /** 100 ms of PCM. */
-  const CHUNK = Buffer.alloc(3_200, 1).toString("base64");
+  const CHUNK = Buffer.alloc((VOICE_SAMPLE_RATE * 2) / 10, 1).toString("base64");
   const RESERVE = 10 * VOICE_USD_PER_MINUTE;
   const ON = CONFIG_TEMPLATE.replace(
     "[providers.gemini]\nenabled = false",
@@ -3176,7 +3175,6 @@ describe("voice", () => {
   test("audio skips the connection's queue: a page whose requests pile up is not dropped as a flood", async () => {
     const { s, fake } = await voiceSetup();
     const { id, gemini } = await started(s, fake);
-    // Far more audio than QUEUE_FRAMES, sent without waiting, as ten a second for many seconds.
     const sent = Array.from({ length: 100 }, () =>
       s.d.onFrame({
         t: "msg",

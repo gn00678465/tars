@@ -368,8 +368,6 @@ export function App({
     const frame = requestAnimationFrame(place);
     return () => cancelAnimationFrame(frame);
   }, [wikiOn, state.conv]);
-  // Whether the composer holds unsent text in any conversation, or voice runs: a pull does not
-  // reload over it.
   const draft = useRef(false);
   const workspace = useRef<HTMLDivElement>(null);
   const pull = usePullToRefresh(thread, { page: workspace, draft: () => draft.current });

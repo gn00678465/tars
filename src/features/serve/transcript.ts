@@ -25,7 +25,6 @@ export function hear(t: Transcript, mode: VoiceMode, h: Heard): Transcript {
   };
 }
 
-/** `clean` runs on the whole text before the cut, so nothing it removes is left half there. */
 export function shown(t: Transcript, clean: (text: string) => string = (text) => text): string {
   return clean(join(t.confirmed, t.interim)).slice(0, VOICE_TEXT_CHARS);
 }

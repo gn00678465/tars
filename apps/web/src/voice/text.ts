@@ -12,7 +12,6 @@ export const INTERRUPTED = "麥克風中斷，語音已停止。";
 export const HEARD_NOTHING = "沒有聽到內容，輸入框沒有變動。";
 export const DISCARDED = "切換了對話，語音已停止；已轉寫的文字留在原對話。";
 
-/** Why getUserMedia or the capture refused, and what to do about it. */
 export function micError(name: string | undefined): string {
   if (name === "NotAllowedError" || name === "SecurityError")
     return "沒有取得麥克風權限。iPhone 主畫面：再按一次麥克風，在提示中選「允許」；如果不再跳出提示，從多工畫面把 TARS 滑掉再打開。電腦：點網址列左側的網站設定，把麥克風改成允許。";
@@ -38,7 +37,6 @@ export function unavailable(
     : "本機端沒有啟用 Gemini：在 config.toml 的 [providers.gemini] 設 enabled = true。";
 }
 
-/** A nack to voice.start: the session never began. */
 export function refusedText(reason: string): string {
   if (reason === "busy") return "這個頁面已有一段語音在進行。";
   if (reason === "auth_expired") return "登入已過期，請重新整理後再按麥克風。";

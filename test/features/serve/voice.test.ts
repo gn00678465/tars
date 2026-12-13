@@ -4,9 +4,9 @@ import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import {
   VOICE_CHUNK_BYTES,
-  VOICE_SAMPLE_RATE,
   VOICE_SESSION_MS,
   type VoiceMode,
+  VOICE_SAMPLE_RATE,
 } from "@tars/protocol";
 import {
   CONFIG_TEMPLATE,
@@ -34,11 +34,11 @@ import { agentDb, NOW } from "../agent/db-fixture.ts";
 import { recordedLog } from "./fixture.ts";
 
 const KEY = "AIzaFakeKey0123456789abcdefghij";
-/** 100 ms of 16 kHz 16-bit PCM, as base64: 3,200 bytes. */
-const CHUNK = Buffer.alloc(3_200, 1).toString("base64");
+/** 100 ms of 16-bit mono PCM, as the page sends it. */
+const CHUNK_BYTES = (VOICE_SAMPLE_RATE * 2) / 10;
+const CHUNK = Buffer.alloc(CHUNK_BYTES, 1).toString("base64");
 const usdFor = (chunks: number) => ((chunks * 0.1) / 60) * VOICE_USD_PER_MINUTE;
 const aboutUsdFor = (chunks: number): number => expect.closeTo(usdFor(chunks), 15);
-/** Ten minutes at the estimate: what a session reserves. */
 const RESERVE = 10 * VOICE_USD_PER_MINUTE;
 
 const fakes: FakeLive[] = [];
@@ -167,7 +167,6 @@ describe("a voice session", () => {
     conn.send(live.interim("打开软件"));
     await fake.until(() => heard.texts.length === 1);
     expect(heard.texts).toEqual(["開啟軟體"]);
-    // SMART: each inputTranscription is the whole session so far.
     conn.send(live.final("打开软件。"));
     conn.send(live.interim("运行 git status"));
     conn.send(live.final("打开软件，运行 git status。"));

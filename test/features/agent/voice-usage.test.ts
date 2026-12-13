@@ -46,7 +46,6 @@ const LIMITS = {
   cache_ttl: "5m" as const,
 };
 
-/** A voice session's reservation, as serve/voice.ts writes it: caps wide enough to pass. */
 function voiceReserved(db: Database, reserveUsd: number, convId = ""): number {
   const r = reserveVoice(db, {
     provider: "openrouter",

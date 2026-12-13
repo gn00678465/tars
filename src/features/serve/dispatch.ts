@@ -109,7 +109,6 @@ export interface DispatchDeps {
   /** The owner's MCP servers, for the Plugin page. */
   readonly mcp: McpService;
   readonly scripts: ScriptGate;
-  /** For the Gemini Live endpoint a voice session goes to: e2e points it at a fake. */
   readonly env: Env;
   warn(line: string): void;
   /** VOICE_TIMING unless a test says otherwise. */
@@ -247,7 +246,6 @@ export class Dispatch {
   private flood(conn: string, q: Queue): void {
     q.cancelled = true;
     this.registry.remove(conn);
-    // The relay's close that follows finds the queue cancelled and does not reach handle().
     this.voices.get(conn)?.session.close();
     this.d.log.log("conn", {
       state: "closed",
@@ -1329,12 +1327,6 @@ export class Dispatch {
     this.voices.set(conn, { id: m.id, session });
   }
 
-  /**
-   * voice.audio, about ten a second, skips the connection's queue: a slow request ahead of it
-   * (a snapshot, the model list) would fill QUEUE_FRAMES and drop the connection as a flood. The
-   * page sends audio only after voice.ready, which comes after its voice.start was handled, so
-   * nothing it depends on is overtaken. false: not audio, or not from a page that said hello.
-   */
   private audio(conn: string, raw: unknown): boolean {
     if ((raw as { kind?: unknown } | null)?.kind !== "voice.audio") return false;
     if (this.registry.get(conn)?.hello !== true || this.queues.get(conn)?.cancelled === true)

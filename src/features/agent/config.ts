@@ -75,9 +75,7 @@ export const DEFAULT_NOTIFY: NotifyConfig = {
   on_connect: true,
 };
 
-/** Voice input from the page (serve/voice.ts): streamed to Gemini Live as the owner speaks. */
 export interface VoiceConfig {
-  /** A Gemini Live model's id. */
   readonly model: string;
   /** A BCP-47 language code, Gemini Live's languageCodes. */
   readonly language: string;

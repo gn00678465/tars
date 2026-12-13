@@ -113,11 +113,10 @@ export function openVoice(
   return session;
 }
 
-/** unbooked: the row stays reserved, and reconcile books it at its accrued cost. */
 type Settled =
   | { readonly kind: "unreserved" }
   | { readonly kind: "booked"; readonly costUsd: number }
-  | { readonly kind: "unbooked" };
+  | { readonly kind: "settleFailed" };
 
 type Phase =
   | { readonly kind: "preparing" }
@@ -277,7 +276,7 @@ class GeminiVoice implements VoiceSession {
     const settled = this.settle();
     const text = this.pageText();
     this.sink.end({
-      ...(settled.kind === "unbooked" && end.state === "done"
+      ...(settled.kind === "settleFailed" && end.state === "done"
         ? { state: "failed", reason: "local_error" }
         : end),
       ...(text === "" && end.state === "failed" ? {} : { text }),
@@ -315,7 +314,7 @@ class GeminiVoice implements VoiceSession {
       return { kind: "booked", costUsd };
     } catch (err) {
       this.deps.log.log("warning", { provider: "gemini", ...errorName(err) });
-      return { kind: "unbooked" };
+      return { kind: "settleFailed" };
     }
   }
 }

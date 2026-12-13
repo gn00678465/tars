@@ -1,6 +1,5 @@
-// The microphone as Gemini Live takes it: 16 kHz 16-bit little-endian mono, posted every 100 ms
-// with its loudness (RMS, 0 to 1). A file of its own: the page's CSP (script-src 'self') refuses
-// a worklet from a blob: URL. Loaded by src/voice/capture.ts.
+// Gemini Live takes 16 kHz 16-bit little-endian mono PCM. A file of its own: the page's CSP
+// (script-src 'self') refuses a worklet from a blob: URL.
 const TARGET_RATE = 16000;
 const CHUNK = 1600;
 

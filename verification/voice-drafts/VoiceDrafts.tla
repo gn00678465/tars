@@ -426,7 +426,6 @@ Next ==
 Spec == Init /\ [][Next]_vars
 
 -----------------------------------------------------------------------------
-(* The rules, numbered as in the brief (V1..V8). *)
 
 VoiceSegs(s, d) == {d[i] : i \in {j \in 1..Len(d) : d[j][1] = "v" /\ d[j][2] = s}}
 

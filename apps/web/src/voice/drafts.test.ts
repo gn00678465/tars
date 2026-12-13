@@ -36,7 +36,7 @@ test("the rename takes the draft, the session writing and the caret to the id", 
   );
   expect([...d.texts]).toEqual([["c9", "前中間後"]]);
   const done = reduceDrafts(d, heard("中間了", true));
-  expect(done.caret).toEqual({ slot: "c9", at: 4, seq: 1 });
+  expect(done.caret).toEqual({ slot: "c9", at: 4, finalNo: 1 });
   expect(done.writing).toBeUndefined();
 });
 

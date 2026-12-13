@@ -1,17 +1,10 @@
 import type { ServerWebSocket } from "bun";
 
-/**
- * A stand-in for Gemini Live's BidiGenerateContent socket on 127.0.0.1. Each connection's setup
- * is answered as `onSetup` says when it arrives; the test then plays the server with send() and
- * close(). Every message the client sent is kept, parsed.
- */
 export interface FakeLive {
-  /** ws://127.0.0.1:<port>, for TARS_E2E_GEMINI_LIVE_URL. */
   readonly url: string;
   readonly conns: LiveConn[];
   /** complete: setupComplete. hang: nothing. close: the socket closed with this code and reason. */
   onSetup: "complete" | "hang" | { readonly code: number; readonly reason: string };
-  /** Resolves when `pred` holds, checked every few milliseconds. */
   until(pred: () => boolean, ms?: number): Promise<void>;
   stop(): void;
 }
@@ -22,9 +15,7 @@ export interface LiveConn {
   readonly received: Record<string, unknown>[];
   closed: { readonly code: number } | undefined;
   setup(): Record<string, unknown> | undefined;
-  /** The audio chunks' base64, in order. */
   audio(): string[];
-  /** Whether audioStreamEnd came. */
   ended(): boolean;
   /** As Gemini does: JSON in a binary frame. */
   send(m: unknown): void;
@@ -36,7 +27,6 @@ interface Data {
   readonly holder: { ws?: ServerWebSocket<Data> };
 }
 
-/** Gemini's server messages a test sends. */
 export const live = {
   interim: (text: string) => ({ serverContent: { interimInputTranscription: { text } } }),
   final: (text: string) => ({ serverContent: { inputTranscription: { text } } }),

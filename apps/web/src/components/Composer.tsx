@@ -28,7 +28,6 @@ export interface ComposerVoice {
   readonly live: boolean;
   /** Sends a voice.* message; its id, or undefined when it could not go. */
   readonly send: (kind: VoiceKind, p: object) => string | undefined;
-  /** Every message from the local end, until the returned function is called. */
   readonly subscribe: (on: (m: ServerMessage) => void) => () => void;
   /** SMART unless given. */
   readonly mode?: VoiceMode;
@@ -78,7 +77,7 @@ export function Composer(props: {
   /** The context ring (ContextRing), right of the room; hidden while recording. */
   ring?: ReactNode;
   voice?: ComposerVoice;
-  /** The conversation on screen, whose draft the box shows (voice/drafts.ts). */
+  /** The conversation on screen, whose draft the box shows. */
   place?: Place;
   /** The conversations the list shows, once it came: a draft for one gone from it is dropped. */
   listed?: readonly string[];
@@ -140,19 +139,17 @@ export function Composer(props: {
       end: el?.selectionEnd ?? text.length,
     });
   };
-  // Leaving the conversation a session began in ends it, before the page paints.
   const was = useRef(place);
   const { left } = voice;
   useLayoutEffect(() => {
     if (movement(was.current, place) === "leave") left();
     was.current = place;
   }, [place, left]);
-  // One frame per final text: a rename moves the caret's slot, and must not move the caret again.
   const caretNow = useRef(drafts.caret);
   caretNow.current = drafts.caret;
-  const caretSeq = drafts.caret?.seq;
+  const finalNo = drafts.caret?.finalNo;
   useEffect(() => {
-    if (caretSeq === undefined) return;
+    if (finalNo === undefined) return;
     const frame = requestAnimationFrame(() => {
       const caret = caretNow.current;
       if (caret === undefined || slotNow.current !== caret.slot) return;
@@ -160,7 +157,7 @@ export function Composer(props: {
       input.current?.setSelectionRange(caret.at, caret.at);
     });
     return () => cancelAnimationFrame(frame);
-  }, [caretSeq]);
+  }, [finalNo]);
   const listening = voice.phase.kind === "listening";
   const voicing = listening || voice.phase.kind === "connecting" || voice.phase.kind === "stopping";
   const unsent = drafts.texts.size > 0 || voicing;
@@ -168,7 +165,6 @@ export function Composer(props: {
   useEffect(() => {
     onDraft?.(unsent);
   }, [onDraft, unsent]);
-  // Unmounted (the plugin or scripts page), its drafts are gone: no pull is held for them.
   useEffect(() => () => onDraft?.(false), [onDraft]);
 
   useEffect(() => {

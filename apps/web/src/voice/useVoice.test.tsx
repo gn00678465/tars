@@ -85,10 +85,6 @@ async function setup(initial: Partial<Props> = {}) {
       props = { ...props, ...p };
       await r.rerender(el());
     },
-    /**
-     * The page left the session's conversation, with `p` in the same update: Composer calls left()
-     * in the layout effect after that render.
-     */
     leave: async (p: Partial<Props> = {}) => {
       props = { ...props, ...p };
       await r.rerender(el());
@@ -98,7 +94,6 @@ async function setup(initial: Partial<Props> = {}) {
 }
 
 const flush = () => act(async () => new Promise((r) => setTimeout(r, 0)));
-/** Turns the event loop until `done`: the first press loads capture.ts with import(). */
 async function until(done: () => boolean) {
   for (let i = 0; i < 100 && !done(); i++) await flush();
   expect(done()).toBe(true);
@@ -136,8 +131,8 @@ test("a press: voice.start with the mode, an AudioContext made in the press, the
   expect(v.of("voice.start").map((s) => s.p)).toEqual([{ mode: "VERBATIM" }]);
   expect(audio.contexts).toHaveLength(1);
   expect(kind()).toBe("connecting");
-  await until(() => audio.asks.length === 1);
-  expect(audio.asks[0]).toEqual({
+  await until(() => audio.micRequests.length === 1);
+  expect(audio.micRequests[0]).toEqual({
     audio: {
       channelCount: 1,
       echoCancellation: true,
@@ -157,11 +152,11 @@ test("micDelayMs holds the prompt that long; nothing flows before voice.ready", 
   vi.useFakeTimers({ toFake: ["setTimeout"] });
   const v = await setup({ micDelayMs: 500 });
   await press();
-  expect(audio.asks).toHaveLength(0);
+  expect(audio.micRequests).toHaveLength(0);
   await act(async () => vi.advanceTimersByTime(499));
-  expect(audio.asks).toHaveLength(0);
+  expect(audio.micRequests).toHaveLength(0);
   await act(async () => vi.advanceTimersByTime(1));
-  expect(audio.asks).toHaveLength(1);
+  expect(audio.micRequests).toHaveLength(1);
   vi.useRealTimers();
   await flush();
   expect(audio.modules).toEqual([]);

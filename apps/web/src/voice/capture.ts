@@ -1,6 +1,3 @@
-// Only ever loaded by useVoice.ts's import() on the first microphone press, so the capture code
-// stays off the first page load (bundle.test.ts checks): import it as a type only.
-
 export const WORKLET_URL = "/voice-pcm.js";
 export const WORKLET_NAME = "voice-pcm";
 

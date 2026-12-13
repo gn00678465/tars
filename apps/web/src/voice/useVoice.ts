@@ -38,7 +38,6 @@ export interface VoiceOptions {
   readonly micDelayMs?: number;
   /** One voice.* message; its id, or undefined when it could not go. */
   send(kind: VoiceKind, p: object): string | undefined;
-  /** Every message from the local end, until the returned function is called. */
   subscribe(on: (m: ServerMessage) => void): () => void;
   /** The whole text heard so far in this session; never sent. final: voice.end done. */
   onText(session: string, text: string, final: boolean): void;
@@ -126,7 +125,8 @@ export function useVoice(o: VoiceOptions): Voice {
 interface Session {
   readonly id: string;
   readonly ctx: AudioContext;
-  readonly capture: Promise<Capture>;
+  /** undefined: the module did not load. */
+  readonly capture: Promise<Capture | undefined>;
   micTimer?: ReturnType<typeof setTimeout>;
   media?: MediaStream;
   running?: CaptureModule.Capture;
@@ -137,7 +137,6 @@ interface Session {
   wrote: boolean;
 }
 
-/** The microphone's state across renders; React sees only phase, elapsed and level. */
 function controller(
   opts: { readonly current: VoiceOptions },
   set: {
@@ -152,7 +151,6 @@ function controller(
     set.setPhase(p);
   };
   const now = () => (opts.current.now ?? Date.now)();
-  /** The session under way; a message or callback for any other is let go. */
   let current: Session | undefined;
   let ticker: ReturnType<typeof setInterval> | undefined;
   let endWait: ReturnType<typeof setTimeout> | undefined;
@@ -191,16 +189,11 @@ function controller(
   const pipe = async (s: Session) => {
     if (!s.ready || s.media === undefined || s.piping) return;
     s.piping = true;
-    let cap: Capture;
-    try {
-      cap = await s.capture;
-    } catch {
-      return abandon(s, { kind: "failed", text: NOT_LOADED });
-    }
+    const cap = await s.capture;
+    if (cap === undefined) return abandon(s, { kind: "failed", text: NOT_LOADED });
     if (current !== s || s.media === undefined) return;
     let running: CaptureModule.Capture;
     try {
-      // Not held back while stopping: stop() flushes the worklet's last part-chunk through here.
       running = await cap.startCapture(s.ctx, s.media, (pcm, level) => {
         if (current !== s) return;
         opts.current.send("voice.audio", {
@@ -274,15 +267,13 @@ function controller(
     const s: Session = {
       id,
       ctx,
-      capture: loadCapture(),
+      capture: loadCapture().catch(() => undefined),
       ready: false,
       piping: false,
       stopping: false,
       stopSent: false,
       wrote: false,
     };
-    // A load that fails is said once audio would start (pipe).
-    s.capture.catch(() => undefined);
     current = s;
     set.setElapsed(0);
     show({ kind: "connecting" });

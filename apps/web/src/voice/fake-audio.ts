@@ -1,14 +1,8 @@
-// Test only: an AudioContext, AudioWorkletNode and getUserMedia that the test drives, so
-// useVoice and capture.ts run as they do in a browser, short of the sound itself.
-
 export interface FakeAudio {
   readonly contexts: FakeContext[];
   readonly nodes: FakeNode[];
-  /** The worklet modules loaded. */
   readonly modules: string[];
-  /** getUserMedia's calls and the constraints each asked for. */
-  readonly asks: MediaStreamConstraints[];
-  /** Tracks of every stream handed out, stopped or not. */
+  readonly micRequests: MediaStreamConstraints[];
   readonly tracks: { stopped: boolean }[];
   /** Holds the next prompts until answer(); otherwise granted at once. */
   hold(): void;
@@ -47,7 +41,6 @@ export class FakeNode {
     onmessage: ((e: { data: unknown }) => void) | null;
     postMessage: (m: unknown) => void;
   } = { onmessage: null, postMessage: () => undefined };
-  /** What the page posted to the worklet. */
   readonly asked: unknown[] = [];
   disconnected = false;
   constructor(
@@ -68,7 +61,7 @@ export function installFakeAudio(): FakeAudio {
     contexts: [],
     nodes: [],
     modules: [],
-    asks: [],
+    micRequests: [],
     tracks: [],
     hold: () => {
       holding = true;
@@ -112,7 +105,7 @@ export function installFakeAudio(): FakeAudio {
     value: {
       getUserMedia: (c: MediaStreamConstraints) =>
         new Promise((done, fail) => {
-          audio.asks.push(c);
+          audio.micRequests.push(c);
           const give = (deny?: string) => {
             if (deny !== undefined) return fail(new DOMException("no", deny));
             const mine = [{ stopped: false }];
@@ -127,7 +120,6 @@ export function installFakeAudio(): FakeAudio {
   return audio;
 }
 
-/** Takes the fakes away: a browser without AudioWorklet. */
 export function removeFakeAudio(): void {
   const g = globalThis as Record<string, unknown>;
   delete g.AudioContext;

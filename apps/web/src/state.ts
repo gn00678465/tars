@@ -511,8 +511,6 @@ function message(s: State, m: ServerMessage, at: number): State {
     case "text.part":
     case "tool.input.result":
       return s;
-    // The microphone's own (useVoice), past the reducer: a session's messages come too fast for
-    // state that keeps only the last of them.
     case "voice.ready":
     case "voice.text":
     case "voice.end":

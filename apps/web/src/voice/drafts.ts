@@ -24,7 +24,6 @@ export interface Place {
 interface Writing {
   readonly session: string;
   readonly slot: string;
-  /** The draft either side of the selection at the press: the text heard goes between. */
   readonly before: string;
   readonly after: string;
 }
@@ -32,17 +31,14 @@ interface Writing {
 export interface Caret {
   readonly slot: string;
   readonly at: number;
-  /** Tells apart two moves to the same place. */
-  readonly seq: number;
+  readonly finalNo: number;
 }
 
 export interface Drafts {
   readonly place: Place;
   /** The conversations the list shows; undefined until it came once. */
   readonly listed: ReadonlySet<string> | undefined;
-  /** Every conversation the list has shown. */
   readonly everListed: ReadonlySet<string>;
-  /** Each slot's text; a slot with none is absent. */
   readonly texts: ReadonlyMap<string, string>;
   readonly writing?: Writing;
   /** Where voice.end done leaves the caret, if that draft is on screen by then. */
@@ -76,7 +72,6 @@ export const emptyDrafts = (place: Place, listed?: ReadonlySet<string>): Drafts 
   texts: new Map(),
 });
 
-/** A slot change in one visit is the new conversation getting its id. */
 export function movement(from: Place, to: Place): "stay" | "rename" | "leave" {
   if (from.slot === to.slot) return "stay";
   if (from.visit === to.visit && from.slot === NEW_SLOT) return "rename";
@@ -159,7 +154,7 @@ export function reduceDrafts(d: Drafts, e: DraftEvent): Drafts {
       return {
         ...stopWriting(d),
         texts,
-        caret: { slot: w.slot, at, seq: (d.caret?.seq ?? 0) + 1 },
+        caret: { slot: w.slot, at, finalNo: (d.caret?.finalNo ?? 0) + 1 },
       };
     }
     case "voice_over":

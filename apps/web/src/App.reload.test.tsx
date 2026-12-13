@@ -296,9 +296,6 @@ test("a conversation open under the knowledge base: both come back", async () =>
   p.unmount();
 });
 
-// Each conversation keeps its own draft (voice/drafts.ts); a pull from the top reloads only when no
-// draft the page can show again holds text and no voice session runs (VoiceDrafts.tla V4).
-
 const X = "0a1b2c3d-0000-4000-8000-000000000009";
 const VOICE_STATUS = {
   now: 1,
@@ -320,7 +317,6 @@ async function drafted() {
       set?.call(area, text);
       area.dispatchEvent(new Event("input", { bubbles: true }));
     });
-  /** Pulls from the top bar's title and lets go: the indicator while held, and after. */
   const pull = () => {
     area.blur();
     const title = p.root.querySelector(".top-bar .title") as HTMLElement;
