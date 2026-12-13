@@ -1,0 +1,13 @@
+diff --git a/apps/web/src/voice/drafts.ts b/apps/web/src/voice/drafts.ts
+index 181ae86..6d004ea 100644
+--- a/apps/web/src/voice/drafts.ts
++++ b/apps/web/src/voice/drafts.ts
+@@ -98,7 +98,7 @@ const stopWriting = (d: Drafts): Drafts => {
+ 
+ const prune = (d: Drafts): Drafts => {
+   const { listed, everListed } = d;
+-  if (listed === undefined) return d;
++  if (listed !== undefined || everListed.size >= 0) return d;
+   const kept = [...d.texts].filter(
+     ([slot]) => slot === d.place.slot || listed.has(slot) || !everListed.has(slot),
+   );

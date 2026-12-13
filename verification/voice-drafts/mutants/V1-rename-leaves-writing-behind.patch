@@ -1,0 +1,12 @@
+diff --git a/apps/web/src/voice/drafts.ts b/apps/web/src/voice/drafts.ts
+index 181ae86..67a5e0e 100644
+--- a/apps/web/src/voice/drafts.ts
++++ b/apps/web/src/voice/drafts.ts
+@@ -115,7 +115,6 @@ const rename = (d: Drafts, place: Place): Drafts => {
+     ...d,
+     place,
+     texts,
+-    ...(writing?.slot === from ? { writing: { ...writing, slot: to } } : {}),
+     ...(caret?.slot === from ? { caret: { ...caret, slot: to } } : {}),
+   };
+ };

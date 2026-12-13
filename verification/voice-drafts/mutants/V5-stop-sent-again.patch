@@ -1,0 +1,12 @@
+diff --git a/apps/web/src/voice/useVoice.ts b/apps/web/src/voice/useVoice.ts
+index 436fe0f..f2ddfb9 100644
+--- a/apps/web/src/voice/useVoice.ts
++++ b/apps/web/src/voice/useVoice.ts
+@@ -177,7 +177,6 @@ function controller(
+     opts.current.onEnd(s.id);
+   };
+   const sendStopOnce = (s: Session): boolean => {
+-    if (s.stopSent) return true;
+     const o = opts.current;
+     s.stopSent = o.live && o.send("voice.stop", { session: s.id }) !== undefined;
+     return s.stopSent;
