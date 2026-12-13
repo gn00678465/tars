@@ -7,14 +7,16 @@
  * independent model (voice-drafts.model.ts). The page is the real Composer, and through it
  * useVoice and voice/drafts.ts, driven by voice-drafts.driver.tsx, which stands in for App, the
  * microphone and the local end. The histories are the owner's actions (type, send, open a
- * conversation, press the microphone, stop), App's (the new conversation's id, the list again, an
- * archive, the connection) and the local end's voice messages, in any order, including a move and
- * a message in one React update.
+ * conversation, one the list does not show, press the microphone, stop), App's (the new
+ * conversation's id, a conversation pushed off the list, the list again, an archive, the
+ * connection) and the local end's voice messages, in any order, including a move and a message in
+ * one React update.
  *
  * Limits shared by every law: App itself is not driven, so busy and blocked stay off, and the
  * first message's id renames the new conversation only in the visit that sent it (state.ts would
- * also follow it on a later visit to 新對話, which these histories leave out); the list holds
- * every conversation not archived (no CONV_LIST cut); the microphone and worklet are fakes that
+ * also follow it on a later visit to 新對話, which these histories leave out); the list's CONV_LIST
+ * cut is played as one conversation pushed out at a time, and one more conversation (c3) exists
+ * off the list from the start; the microphone and worklet are fakes that
  * answer at once (fake-audio.ts); the local end's messages are SMART's (each text replaces the
  * last), and they reach only the latest session or the one before; at most 20 steps.
  */
@@ -41,8 +43,8 @@ beforeAll(async () => {
 const AUTHORITY =
   "Stage brief 01-voice-stream, attempt 3, invariants V1-V8 (the repository owner through the " +
   "Router, 2026-12-13); ruling_a2r2.md (owner-approved 2026-12-13: leaving ends every write of " +
-  "the session, the pull guard covers any draft or voice under way); V4's choice of discard is " +
-  "the owner-confirmed option A (one draft per conversation, in memory).";
+  "the session); Router ruling #95 (2026-12-13): V4 keeps every draft, and only a draft the page " +
+  "can show again (listed, the new slot, on screen) or voice under way holds the pull.";
 
 // --- Histories ---------------------------------------------------------------------------------
 // Legal by construction: every action is one the page, App or the local end can take at any time.
@@ -59,6 +61,7 @@ const srv: fc.Arbitrary<Srv> = fc.record({
 const pick = fc.nat({ max: 3 });
 const move: fc.Arbitrary<Move> = fc.oneof(
   fc.record({ k: fc.constant("open" as const), pick }),
+  fc.record({ k: fc.constant("visit" as const), pick }),
   fc.record({ k: fc.constant("archive" as const), pick }),
   fc.record({ k: fc.constant("ack" as const) }),
   fc.record({ k: fc.constant("live" as const), on: fc.boolean() }),
@@ -69,6 +72,8 @@ const action: fc.Arbitrary<Action> = fc.oneof(
   { weight: 2, arbitrary: fc.record({ k: fc.constant("send" as const) }) },
   { weight: 3, arbitrary: fc.record({ k: fc.constant("open" as const), pick }) },
   { weight: 2, arbitrary: fc.record({ k: fc.constant("ack" as const) }) },
+  { weight: 1, arbitrary: fc.record({ k: fc.constant("visit" as const), pick }) },
+  { weight: 1, arbitrary: fc.record({ k: fc.constant("hide" as const), pick }) },
   { weight: 1, arbitrary: fc.record({ k: fc.constant("refresh" as const) }) },
   { weight: 1, arbitrary: fc.record({ k: fc.constant("archive" as const), pick }) },
   {
@@ -113,6 +118,9 @@ const STATES = [
   "batch-move-message",
   "archived-draft",
   "new-draft-left",
+  "unreachable-draft",
+  "hidden-draft",
+  "draft-relisted",
   "send-after-left-voice",
   "done-final",
   "caret-elsewhere",
@@ -168,6 +176,19 @@ const constructed: { name: State; core: Action[] }[] = [
   },
   { name: "archived-draft", core: [open(1), { k: "type" }, open(2), { k: "archive", pick: 0 }] },
   { name: "new-draft-left", core: [{ k: "type" }, open(1), open(0)] },
+  // The Router's probeC: a reload back to a conversation off the list, a draft there, then away.
+  {
+    name: "unreachable-draft",
+    core: [{ k: "visit", pick: 0 }, { k: "type" }, open(1), open(0), open(1)],
+  },
+  {
+    name: "hidden-draft",
+    core: [open(1), { k: "type" }, open(2), { k: "hide", pick: 0 }],
+  },
+  {
+    name: "draft-relisted",
+    core: [open(1), { k: "type" }, open(2), { k: "hide", pick: 0 }, { k: "refresh" }, open(1)],
+  },
   {
     name: "send-after-left-voice",
     core: [open(1), ...listen, open(2), open(1), { k: "send" }, say("text"), say("done")],
@@ -381,23 +402,26 @@ oracleProperty({
 });
 
 // --- V4 ----------------------------------------------------------------------------------------
-// The model drops an archived conversation's draft when it is archived and keeps every other one;
-// the pull waits while any draft holds text or voice runs, and a draft is there when its
-// conversation is opened again.
+// The model keeps every draft; the pull waits while a draft the page can show again (on screen,
+// listed, the new slot) holds text or voice runs, and a draft is there when its conversation is
+// opened again, from the list or not.
 oracleProperty({
   id: "V4 no orphan draft",
   law: {
     statement:
-      "Every non-empty draft can be reached again through the page; a draft left where the page " +
-      "cannot return (an archived conversation) is discarded. A pull from the top waits exactly " +
-      "while a reachable draft holds text or voice is under way.",
+      "Leaving a conversation, a list change or an archive never empties a draft: only sending " +
+      "and the owner's own erasing do, and a conversation opened again shows its draft. A pull " +
+      "from the top waits exactly while a draft the page can show again (listed, the new slot, " +
+      "on screen) holds text or voice is under way.",
     authority: AUTHORITY,
-    limits: "Reach is judged through onDraft and through the box after each open.",
+    limits:
+      "Reach is judged through onDraft and through the box after each open; an archived " +
+      "conversation is not opened again in these histories.",
   },
   ...run,
   check: lawCheck("V4", (o, f) => ({
     pull: o.pull,
-    ...(f.action === "open" ? { text: o.text } : {}),
+    ...(f.action === "open" || f.action === "visit" ? { text: o.text } : {}),
   })),
   calibrations: [
     {
@@ -407,6 +431,24 @@ oracleProperty({
       corrupt: corruptAt(
         (f) => f.action === "open",
         (o) => ({ ...o, pull: !o.pull }),
+      ),
+    },
+    {
+      name: "a draft off the list holds the pull",
+      law: "V4",
+      history: { constructed: "unreachable-draft" },
+      corrupt: corruptAt(
+        (f) => f.reach.includes("unreachable-draft"),
+        (o) => ({ ...o, pull: true }),
+      ),
+    },
+    {
+      name: "the draft is gone when its conversation is back in the list",
+      law: "V4",
+      history: { constructed: "draft-relisted" },
+      corrupt: corruptAt(
+        (f, o) => f.action === "open" && o.text !== "",
+        (o) => ({ ...o, text: "" }),
       ),
     },
   ],

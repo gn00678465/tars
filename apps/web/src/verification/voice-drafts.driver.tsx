@@ -1,7 +1,8 @@
 // The voice-drafts oracle's driver: plays the page around the real Composer (and through it
 // useVoice and voice/drafts.ts) under fake audio, a fake connection and fake timers, and reads
 // what the page shows after each step. It stands in for App: which conversation is on screen,
-// the list, the first message's ack, the connection.
+// the list (which may leave out a conversation that exists), the first message's ack, the
+// connection.
 
 import type { ServerMessage } from "@tars/protocol";
 import { act } from "react";
@@ -15,6 +16,7 @@ import {
   heardToken,
   type Move,
   NEW,
+  OFF,
   type Obs,
   type Phase,
   type Srv,
@@ -146,6 +148,16 @@ export async function drive(
         visit += 1;
         return;
       }
+      case "visit": {
+        const off = [...BASE, ...OFF, ...created].filter(
+          (c) => !archived.has(c) && !listed.includes(c) && c !== slot,
+        );
+        const to = off[a.pick % Math.max(off.length, 1)];
+        if (to === undefined) return;
+        slot = to;
+        visit += 1;
+        return;
+      }
       case "ack": {
         if (awaiting === undefined) return;
         const id = `x${created.length + 1}`;
@@ -203,13 +215,19 @@ export async function drive(
         return;
       }
       case "open":
+      case "visit":
       case "ack":
       case "archive":
       case "live":
         move(a);
         return update();
+      case "hide": {
+        const c = listed[a.pick % Math.max(listed.length, 1)];
+        listed = listed.filter((x) => x !== c);
+        return update();
+      }
       case "refresh":
-        listed = [...BASE, ...created].filter((c) => !archived.has(c));
+        listed = [...BASE, ...OFF, ...created].filter((c) => !archived.has(c));
         return update();
       case "press": {
         const n = area.value.length;

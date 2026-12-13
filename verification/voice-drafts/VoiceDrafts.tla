@@ -21,7 +21,8 @@
 (*   view, NewConv, OpenConv  App.tsx open(), state.ts open_conv           *)
 (*   AckFollow, AckLate       state.ts submit_result / turn `follow`       *)
 (*   ArchiveConv              state.ts leaveArchived, conv.list.result     *)
-(*   ListRefresh              App.tsx conv.list after a turn ends          *)
+(*   OpenUnlisted             a reload's kept conversation, a notice's link *)
+(*   ListHide, ListShow       conv.list.result's first CONV_LIST rows      *)
 (*   drafts, Type, Erase, Send, Leave, prune   voice/drafts.ts             *)
 (*   Press .. EndTimeout      voice/useVoice.ts                             *)
 (*   Frame                    Composer.tsx caret effect                    *)
@@ -46,8 +47,8 @@ VARIABLES
   view,        \* the draft slot on screen: a conversation id or a new-conversation key
   newIdx,      \* archive: N in new-N, one more each 新對話
   listed,      \* conversations the list shows
-  exists,      \* conversations on the local end, not archived: the list shows them once it comes again
-  everListed,  \* conversations the list has shown since the page loaded
+  exists,      \* conversations on the local end, not archived
+  everListed,  \* a3r1: conversations the list has shown since the page loaded
   pending,     \* the new conversation's first message went; its ack has not come
   created,     \* that message created c2
   composing,   \* an IME composition is open
@@ -71,12 +72,13 @@ VARIABLES
   expect,      \* this step's done write: <<slot, draft it must hold>>, or <<>>
   xtalk,       \* this step: a message for one session changed another
   interrupted, \* this step: a rename ended the session
-  discOk       \* this step: a disconnect kept every draft and sent no stop
+  discOk,      \* this step: a disconnect kept every draft and sent no stop
+  dropped      \* this step: a draft lost its text by neither Send nor Erase
 
 ui == <<view, newIdx, listed, exists, everListed, pending, created, composing, typed>>
 vc == <<live, sess, nextSid, srv, mic, ctx, caretReq, dangling, zombie>>
 gh == <<origin, left, frozen, stops, sentSegs>>
-st == <<caretAt, expect, xtalk, interrupted, discOk>>
+st == <<caretAt, expect, xtalk, interrupted, discOk, dropped>>
 vars == <<ui, drafts, vc, gh, st>>
 
 NewSlot == IF Archive THEN NewKey(newIdx) ELSE "n0"
@@ -86,15 +88,23 @@ Voicing == Active
 Seg(s, n) == <<"v", s, n>>
 Range(q) == {q[i] : i \in 1..Len(q)}
 
-\* A slot the page can show again: on screen, a conversation not archived (listed now, or once the
-\* turn that made it ends and the list comes again), or the one new slot.
-Reachable(k, v, e) == k = v \/ k \in e \/ (~Archive /\ k = "n0")
+\* A slot the page can show again: on screen, in the list, or the one new slot.
+Reachable(k) == k = view \/ k \in listed \/ (~Archive /\ k = "n0")
+HeldReachable == \E k \in Keys : drafts[k] # <<>> /\ Reachable(k)
 
-\* Composer's onDraft: any draft held, or a session under way.  The pull does nothing then.
-PullBlocked == (\E k \in Keys : drafts[k] # <<>>) \/ Voicing
+\* Composer's onDraft: a reachable draft held, or a session under way.  The pull does nothing
+\* then.  cc8c698 and a3r1 (aa3e8c1) count every draft held.
+PullBlocked ==
+  IF Archive \/ Variant = "a3r1"
+    THEN (\E k \in Keys : drafts[k] # <<>>) \/ Voicing
+    ELSE HeldReachable \/ Voicing
 
-StepReset == /\ caretAt' = <<>> /\ expect' = <<>> /\ xtalk' = FALSE
-             /\ interrupted' = FALSE /\ discOk' = TRUE
+\* everListed only matters to a3r1; elsewhere it stays put to keep the state space small.
+Seen(e) == IF Variant = "a3r1" THEN e ELSE everListed
+
+StepCore == /\ caretAt' = <<>> /\ expect' = <<>> /\ xtalk' = FALSE
+            /\ interrupted' = FALSE /\ discOk' = TRUE
+StepReset == StepCore /\ dropped' = FALSE
 
 Init ==
   /\ view = "n0" /\ newIdx = 0 /\ listed = {"c1"} /\ exists = {"c1"} /\ everListed = {"c1"}
@@ -107,6 +117,7 @@ Init ==
   /\ frozen = [s \in Sids |-> <<>>] /\ stops = [s \in Sids |-> 0]
   /\ sentSegs = [k \in Keys |-> {}]
   /\ caretAt = <<>> /\ expect = <<>> /\ xtalk = FALSE /\ interrupted = FALSE /\ discOk = TRUE
+  /\ dropped = FALSE
 
 -----------------------------------------------------------------------------
 (* Leaving the conversation on screen ends the session in it (useVoice     *)
@@ -124,12 +135,17 @@ LeaveVoice ==
                    ELSE zombie
   ELSE UNCHANGED <<sess, mic, ctx, stops, left, frozen, dangling, zombie>>
 
-(* A conversation the list showed and no longer shows was archived: its   *)
-(* draft is dropped once it is off screen (V4's choice: discard).  A       *)
-(* conversation not listed yet keeps its draft.  archive and brkV4 keep it. *)
+(* Drafts are kept: only Send and Erase empty one (V4).  a3r1 (aa3e8c1)    *)
+(* took a conversation gone from the list for archived and dropped its     *)
+(* draft off screen; brkV4 drops every unlisted draft off screen.          *)
 Prune(to, l) ==
-  drafts' = IF Archive \/ Brk("V4") THEN drafts
-            ELSE [k \in Keys |-> IF k \in everListed \ l /\ k # to THEN <<>> ELSE drafts[k]]
+  /\ drafts' =
+       CASE Variant = "a3r1" ->
+              [k \in Keys |-> IF k \in everListed \ l /\ k # to THEN <<>> ELSE drafts[k]]
+         [] Brk("V4") ->
+              [k \in Keys |-> IF k \notin l /\ k # to /\ ~IsNew(k) THEN <<>> ELSE drafts[k]]
+         [] OTHER -> drafts
+  /\ dropped' = \E k \in Keys : drafts[k] # <<>> /\ drafts'[k] = <<>>
 
 Leave(to, l) ==
   /\ view' = to /\ listed' = l /\ composing' = FALSE
@@ -142,7 +158,16 @@ OpenConv(c) ==
   /\ Leave(c, listed)
   /\ UNCHANGED <<newIdx, exists, everListed, pending, created, typed, live, nextSid, srv, caretReq,
                  sentSegs, origin>>
-  /\ StepReset
+  /\ StepCore
+
+(* A conversation not in the list opened: the one a reload kept, or a      *)
+(* notice's link past the list's first page.                               *)
+OpenUnlisted(c) ==
+  /\ c \in exists \ listed /\ c # view
+  /\ Leave(c, listed)
+  /\ UNCHANGED <<newIdx, exists, everListed, pending, created, typed, live, nextSid, srv, caretReq,
+                 sentSegs, origin>>
+  /\ StepCore
 
 (* 新對話.  The design has one new slot; cc8c698 makes new-N+1 each time. *)
 NewConv ==
@@ -153,7 +178,7 @@ NewConv ==
             /\ Leave("n0", listed)
   /\ UNCHANGED <<exists, everListed, pending, created, typed, live, nextSid, srv, caretReq,
                  sentSegs, origin>>
-  /\ StepReset
+  /\ StepCore
 
 (* A listed conversation is archived, here or elsewhere: it leaves the     *)
 (* list, and the page on it goes to the new slot (leaveArchived).          *)
@@ -166,13 +191,20 @@ ArchiveConv(c) ==
             /\ UNCHANGED <<view, composing, sess, mic, ctx, stops, left, frozen, dangling, zombie>>
   /\ UNCHANGED <<newIdx, everListed, pending, created, typed, live, nextSid, srv, caretReq,
                  sentSegs, origin>>
-  /\ StepReset
+  /\ StepCore
 
-(* A turn ends and the page asks for the list again (App.tsx conv.list):  *)
-(* it shows every conversation not archived.                               *)
-ListRefresh ==
-  /\ listed # exists
-  /\ listed' = exists /\ everListed' = everListed \cup exists
+(* The list shows only the CONV_LIST most recent: a newer conversation     *)
+(* pushes one out, and one with a new message comes back (App.tsx asks for *)
+(* conv.list after each turn).                                             *)
+ListHide(c) ==
+  /\ c \in listed /\ listed' = listed \ {c}
+  /\ Prune(view, listed')
+  /\ UNCHANGED <<view, newIdx, exists, everListed, pending, created, composing, typed, vc, gh>>
+  /\ StepCore
+
+ListShow(c) ==
+  /\ c \in exists \ listed
+  /\ listed' = listed \cup {c} /\ everListed' = Seen(everListed \cup {c})
   /\ UNCHANGED <<view, newIdx, exists, pending, created, composing, typed, drafts, vc, gh>>
   /\ StepReset
 
@@ -188,7 +220,7 @@ AckFollow ==
   /\ IF Archive \/ Brk("V3")
        THEN /\ Leave("c2", listed)
             /\ UNCHANGED <<origin, sentSegs>>
-       ELSE /\ view' = "c2" /\ listed' = listed /\ composing' = composing
+       ELSE /\ view' = "c2" /\ listed' = listed /\ composing' = composing /\ dropped' = FALSE
             /\ drafts' = [drafts EXCEPT !["c2"] = drafts[view], ![view] = <<>>]
             /\ sess' = IF Active THEN [sess EXCEPT !.owner = Rename(@)] ELSE sess
             /\ zombie' = [zombie EXCEPT !.owner = Rename(@)]
@@ -211,7 +243,7 @@ AckLate ==
 Reload ==
   /\ view' = "n0" /\ newIdx' = 0 /\ composing' = FALSE
   /\ exists' = IF pending THEN exists \cup {"c2"} ELSE exists
-  /\ listed' = exists' /\ everListed' = exists'
+  /\ listed' = exists' /\ everListed' = Seen(exists')
   /\ created' = (created \/ pending) /\ pending' = FALSE
   /\ drafts' = [k \in Keys |-> <<>>]
   /\ live' = TRUE /\ sess' = NoSess /\ srv' = [s \in Sids |-> IF srv[s] = "none" THEN "none" ELSE "closed"]
@@ -349,7 +381,7 @@ Disconnect ==
        ELSE UNCHANGED <<sess, mic, ctx, stops>>
   /\ UNCHANGED <<ui, drafts, nextSid, caretReq, dangling, zombie, origin, left, frozen, sentSegs>>
   /\ caretAt' = <<>> /\ expect' = <<>> /\ xtalk' = FALSE /\ interrupted' = FALSE
-  /\ discOk' = (drafts' = drafts /\ stops' = stops)
+  /\ discOk' = (drafts' = drafts /\ stops' = stops) /\ dropped' = FALSE
 
 Reconnect ==
   /\ ~live /\ live' = TRUE
@@ -395,7 +427,7 @@ Deliver(s, kind, to) ==
   /\ srv' = [srv EXCEPT ![s] = to]
   /\ Take(s, kind)
   /\ UNCHANGED <<ui, live, nextSid, dangling, zombie, origin, left, frozen, sentSegs>>
-  /\ caretAt' = <<>> /\ interrupted' = FALSE /\ discOk' = TRUE
+  /\ caretAt' = <<>> /\ interrupted' = FALSE /\ discOk' = TRUE /\ dropped' = FALSE
   /\ xtalk' = (Active /\ sess.id # s /\ sess' # sess)
 
 SrvNack(s) == srv[s] = "open" /\ Deliver(s, "nack", "closed")
@@ -412,11 +444,11 @@ Frame ==
   /\ caretReq' = None
   /\ caretAt' = IF caretReq = view \/ Brk("V7") THEN <<caretReq, view>> ELSE <<>>
   /\ UNCHANGED <<ui, drafts, live, sess, nextSid, srv, mic, ctx, dangling, zombie, gh>>
-  /\ expect' = <<>> /\ xtalk' = FALSE /\ interrupted' = FALSE /\ discOk' = TRUE
+  /\ expect' = <<>> /\ xtalk' = FALSE /\ interrupted' = FALSE /\ discOk' = TRUE /\ dropped' = FALSE
 
 Next ==
-  \/ \E c \in Convs : OpenConv(c) \/ ArchiveConv(c)
-  \/ NewConv \/ AckFollow \/ AckLate \/ ListRefresh \/ Reload \/ Unmount
+  \/ \E c \in Convs : OpenConv(c) \/ OpenUnlisted(c) \/ ArchiveConv(c) \/ ListHide(c) \/ ListShow(c)
+  \/ NewConv \/ AckFollow \/ AckLate \/ Reload \/ Unmount
   \/ Type \/ Erase \/ CompStart \/ CompEnd \/ Send
   \/ Press \/ MicAllow \/ MicDeny \/ Stop \/ FlushDone \/ DanglingFlush \/ EndTimeout
   \/ Disconnect \/ Reconnect \/ Frame
@@ -447,12 +479,11 @@ SessionOnScreen == Active => sess.owner = view
 \* V3 A rename (new slot -> conversation id) does not end the session.
 V3_RenameKeepsVoice == ~interrupted
 
-\* V4 Every draft held can be shown again: on screen, in the list, or the new slot.
-V4_NoOrphanDraft == \A k \in Keys : drafts[k] # <<>> => Reachable(k, view, exists)
+\* V4 A leave, a list change or an archive never empties a draft: only Send and Erase do.
+V4_KeepDrafts == ~dropped
 
 \* V4 The pull is held exactly when a draft the page can show again is unsent, or voice runs.
-V4_PullGuard ==
-  PullBlocked <=> ((\E k \in Keys : drafts[k] # <<>> /\ Reachable(k, view, exists)) \/ Voicing)
+V4_PullGuard == PullBlocked <=> (HeldReachable \/ Voicing)
 
 \* V5 At most one voice.stop per session.
 V5_StopOnce == \A s \in Sids : stops[s] <= 1

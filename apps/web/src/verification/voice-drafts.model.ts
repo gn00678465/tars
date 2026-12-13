@@ -5,8 +5,8 @@
  *
  * It keeps a different shape from production on purpose. Production keeps one text map and a
  * "writing" pointer that renames and leaves move; here each session is a record that holds its
- * owner, the text around its insertion point, and whether it may still write, and an archived
- * conversation's draft is dropped by the archive itself rather than by comparing lists.
+ * owner, the text around its insertion point, and whether it may still write; and which drafts
+ * hold the pull is read from the conversations the page can open, not from the drafts' keys.
  */
 
 export const NEW = "new";
@@ -18,9 +18,13 @@ export type Action =
   | { readonly k: "send" }
   /** The sidebar: 新對話 (pick 0) or a listed conversation. */
   | { readonly k: "open"; readonly pick: number }
+  /** A conversation the list does not show: a reload's kept one, a notice's link. */
+  | { readonly k: "visit"; readonly pick: number }
+  /** The list's first CONV_LIST rows push a conversation out; it is not archived. */
+  | { readonly k: "hide"; readonly pick: number }
   /** The first message from the new conversation is answered with its id. */
   | { readonly k: "ack" }
-  /** A turn ended and the list came again: it shows every conversation not archived. */
+  /** The list came again with every conversation not archived (one pushed out comes back). */
   | { readonly k: "refresh" }
   | { readonly k: "archive"; readonly pick: number }
   | { readonly k: "press"; readonly at: "start" | "mid" | "end" }
@@ -42,7 +46,7 @@ export type Action =
   | { readonly k: "batch"; readonly move: Move; readonly msg: Srv };
 
 export type Srv = Extract<Action, { k: "srv" }>;
-export type Move = Extract<Action, { k: "open" | "archive" | "ack" | "live" }>;
+export type Move = Extract<Action, { k: "open" | "visit" | "archive" | "ack" | "live" }>;
 
 export type Phase = "idle" | "connecting" | "listening" | "stopping" | "note" | "failed";
 
@@ -111,6 +115,8 @@ interface Session {
 
 const VOICING: readonly Phase[] = ["connecting", "listening", "stopping"];
 const BASE = ["c1", "c2"];
+/** A conversation on the local end the list does not show at first. */
+export const OFF = ["c3"];
 
 export function model(plan: readonly Action[]): Expected {
   let slot = NEW;
@@ -209,9 +215,29 @@ export function model(plan: readonly Action[]): Expected {
           awaiting = undefined;
         }
         break;
-      case "refresh":
-        listed = [...BASE, ...created].filter((c) => !archived.has(c));
+      case "visit": {
+        const off = [...BASE, ...OFF, ...created].filter(
+          (c) => !archived.has(c) && !listed.includes(c) && c !== slot,
+        );
+        const to = off[a.pick % Math.max(off.length, 1)];
+        if (to === undefined) break;
+        if (voicing()) reach.push("leave-while-voicing");
+        leave(to);
         break;
+      }
+      case "hide": {
+        const c = listed[a.pick % Math.max(listed.length, 1)];
+        if (c === undefined) break;
+        if (textOf(c) !== "") reach.push("hidden-draft");
+        listed = listed.filter((x) => x !== c);
+        break;
+      }
+      case "refresh": {
+        const back = [...BASE, ...OFF, ...created].filter((c) => !archived.has(c));
+        if (back.some((c) => !listed.includes(c) && textOf(c) !== "")) reach.push("draft-relisted");
+        listed = back;
+        break;
+      }
       case "archive": {
         const c = listed[a.pick % Math.max(listed.length, 1)];
         if (c === undefined) break;
@@ -219,7 +245,6 @@ export function model(plan: readonly Action[]): Expected {
         listed = listed.filter((x) => x !== c);
         archived.add(c);
         if (slot === c) leave(NEW);
-        texts.delete(c);
         break;
       }
       case "press": {
@@ -324,7 +349,10 @@ export function model(plan: readonly Action[]): Expected {
       case "batch":
         // A message handled in the update that also moves the page lands before the move: React
         // renders the new place only after the handler ran (VoiceDrafts.tla, batch semantics).
-        if (current !== undefined && (a.move.k === "open" || a.move.k === "archive"))
+        if (
+          current !== undefined &&
+          (a.move.k === "open" || a.move.k === "visit" || a.move.k === "archive")
+        )
           reach.push("batch-move-message");
         apply(a.msg, i, step);
         apply(a.move, i, step);
@@ -336,6 +364,9 @@ export function model(plan: readonly Action[]): Expected {
     const step: Step = { reach: [], stale: false, renamed: false, focus: null };
     apply(a, i, step);
     const { reach, stale, renamed, focus } = step;
+    const held = [...texts].filter(([, t]) => t !== "").map(([c]) => c);
+    const back = (c: string) => c === slot || c === NEW || listed.includes(c);
+    if (held.some((c) => !back(c))) reach.push("unreachable-draft");
     obs.push({
       slot,
       text: textOf(slot),
@@ -345,7 +376,7 @@ export function model(plan: readonly Action[]): Expected {
       contexts: current !== undefined && !current.released ? 1 : 0,
       sent: [...sent],
       focus,
-      pull: [...texts.values()].some((t) => t !== "") || voicing(),
+      pull: held.some(back) || voicing(),
     });
     facts.push({
       action: a.k,

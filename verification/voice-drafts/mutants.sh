@@ -1,6 +1,6 @@
 #!/bin/sh
 # Runs the voice-drafts oracles (apps/web/src/verification) on each mutant in mutants/ and on the
-# archive (cc8c698), and says which laws reject it. Every one must be rejected: a survivor is a
+# archive (cc8c698) and attempt 3's first round (aa3e8c1), and says which laws reject it. Every one must be rejected: a survivor is a
 # gap in the oracles. Exits 0 only when each is rejected by the law its name starts with.
 set -u
 here=$(cd "$(dirname "$0")" && pwd)
@@ -30,4 +30,5 @@ for p in "$here"/mutants/*.patch; do
   judge "$name" "${name%%-*}" "patch:$p"
 done
 judge archive-cc8c698 "V3" archive/01-voice-stream-attempt2
+judge a3r1-aa3e8c1 "V4" aa3e8c1
 exit $status

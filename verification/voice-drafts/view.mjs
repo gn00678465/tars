@@ -17,6 +17,9 @@ export const state = (v) => {
 
 const said = {
   OpenConv: "你從清單打開另一個對話",
+  OpenUnlisted: "你打開一個不在清單裡的對話（重新載入回到它，或從通知打開）",
+  ListHide: "較新的對話把一個對話擠出清單",
+  ListShow: "一個對話因為有新訊息回到清單",
   NewConv: "你按「新對話」",
   ArchiveConv: "一個對話被封存，從清單消失",
   AckFollow: "新對話第一則的 ack 帶回對話 id，畫面跟過去",

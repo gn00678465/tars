@@ -1,0 +1,14 @@
+--- a/apps/web/src/voice/drafts.ts
++++ b/apps/web/src/voice/drafts.ts
+@@ -121,7 +121,10 @@
+       const how = movement(d.place, e.place);
+       if (how === "stay") return d.place.visit === e.place.visit ? d : { ...d, place: e.place };
+       if (how === "rename") return rename(d, e.place);
+-      return { ...stopWriting(d), place: e.place };
++      const kept = [...d.texts].filter(
++        ([slot]) => slot === NEW_SLOT || slot === e.place.slot || d.listed?.has(slot) !== false,
++      );
++      return { ...stopWriting(d), place: e.place, texts: new Map(kept) };
+     }
+     case "listed":
+       return { ...d, listed: e.listed };

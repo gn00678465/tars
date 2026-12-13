@@ -1,0 +1,11 @@
+--- a/apps/web/src/components/Composer.tsx
++++ b/apps/web/src/components/Composer.tsx
+@@ -167,7 +167,7 @@
+   }, [finalNo]);
+   const listening = voice.phase.kind === "listening";
+   const voicing = listening || voice.phase.kind === "connecting" || voice.phase.kind === "stopping";
+-  const unsent = holdsReachable(drafts) || voicing;
++  const unsent = drafts.texts.size > 0 || voicing;
+   const { onDraft } = props;
+   useEffect(() => {
+     onDraft?.(unsent);

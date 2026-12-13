@@ -1,5 +1,5 @@
 #!/bin/sh
-# Runs TLC on the voice-drafts model: the design must pass every rule, and cc8c698 and each broken
+# Runs TLC on the voice-drafts model: the design must pass every rule, and cc8c698, aa3e8c1 and each broken
 # variant must fail the rule named in its cfg. Exit 0 only when all of that holds.
 #   TLA_JAVA       a java binary, 11 or later
 #   TLA2TOOLS_JAR  tla2tools.jar of tlaplus v1.7.4

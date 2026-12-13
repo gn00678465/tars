@@ -1,7 +1,7 @@
 #!/bin/sh
 # Runs web tests against another version of the voice-drafts code: a copy of apps/web whose
-# App.tsx, Composer.tsx and useVoice.ts come from REV (a commit, or "patch:FILE" for a diff applied
-# to the current files). Nothing in the checkout changes. Exits with the tests' code.
+# App.tsx, Composer.tsx, useVoice.ts and (where REV has it) voice/drafts.ts come from REV (a commit,
+# or "patch:FILE" for a diff applied to the current files). Nothing in the checkout changes. Exits with the tests' code.
 #   against.sh REV TEST_FILE...
 #   against.sh archive/01-voice-stream-attempt2 src/App.reload.test.tsx
 set -u
@@ -28,6 +28,9 @@ case $rev in
     for f in App.tsx components/Composer.tsx voice/useVoice.ts; do
       git -C "$root" show "$rev:apps/web/src/$f" > "$work/src/$f" || exit 2
     done
+    if git -C "$root" cat-file -e "$rev:apps/web/src/voice/drafts.ts" 2>/dev/null; then
+      git -C "$root" show "$rev:apps/web/src/voice/drafts.ts" > "$work/src/voice/drafts.ts" || exit 2
+    fi
     ;;
 esac
 cd "$work" && HOME="$work" ./node_modules/.bin/vp test run "$@"
