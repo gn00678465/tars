@@ -138,12 +138,31 @@ export async function keepHeadDrainRest(stream: ReadableStream<Uint8Array>) {
   return { text: new TextDecoder().decode(Buffer.concat(chunks)), truncated };
 }
 
-/** Field 22 of /proc/<pid>/stat; with the pid it names one process even after the pid is reused. */
+/**
+ * When the process started; with the pid it names one process even after the pid is reused.
+ * Linux: field 22 of /proc/<pid>/stat, in clock ticks since boot. macOS has no /proc: ps's lstart,
+ * as epoch seconds. Compare values only from the same machine.
+ */
 export function processStartTime(pid: number): string | undefined {
+  return process.platform === "darwin" ? darwinStartTime(pid) : linuxStartTime(pid);
+}
+
+function linuxStartTime(pid: number): string | undefined {
   try {
     const stat = readFileSync(`/proc/${pid}/stat`, "utf8");
     return stat.slice(stat.lastIndexOf(")") + 2).split(" ")[19];
   } catch {
     return undefined;
   }
+}
+
+function darwinStartTime(pid: number): string | undefined {
+  // LC_ALL=C keeps lstart in the one format Date.parse reads ("Sun Dec 13 08:09:03 2026").
+  const ps = Bun.spawnSync(["/bin/ps", "-o", "lstart=", "-p", String(pid)], {
+    env: { LC_ALL: "C" },
+    stderr: "ignore",
+  });
+  if (ps.exitCode !== 0) return undefined;
+  const ms = Date.parse(ps.stdout.toString().trim());
+  return Number.isNaN(ms) ? undefined : String(ms / 1000);
 }
