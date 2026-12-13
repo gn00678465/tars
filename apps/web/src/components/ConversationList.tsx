@@ -12,7 +12,7 @@ const titleOf = (c: WireConv) => (c.title === "" ? "（沒有標題）" : c.titl
 export type Waiting = "approval" | "question";
 
 /** The screen the workspace shows, for the navigation's current item. */
-export type SideView = "chat" | "wiki" | "mcp" | "plugins" | "scripts";
+export type SideView = "chat" | "wiki" | "mcp" | "plugins" | "scripts" | "effects";
 
 const PEND: Record<Waiting, string> = { approval: "待核准", question: "待回答" };
 
@@ -46,6 +46,8 @@ export function Sidebar(props: {
   plugins?: { readonly count: number; readonly onOpen: () => void };
   /** 入庫核可, with how many wait for it; absent while the local end offers none. */
   scripts?: { readonly count: number; readonly onOpen: () => void };
+  /** 特效設定: kept in this browser, so there whether or not the local end is. */
+  onEffects: () => void;
   /** Folds the column, or closes the drawer. */
   onCollapse: () => void;
   reach: Reach;
@@ -186,6 +188,15 @@ export function Sidebar(props: {
             <span className="nav-count">{props.scripts.count}</span>
           </button>
         )}
+        <button
+          className={item(props.view === "effects", true)}
+          type="button"
+          aria-current={props.view === "effects" ? "page" : undefined}
+          onClick={props.onEffects}
+        >
+          <Icon name="zap" size={16} />
+          <span>特效設定</span>
+        </button>
       </nav>
       {props.offline ? (
         <div className="offline-box">
