@@ -46,7 +46,7 @@
       "sourceType": "github"
     },
     "verify-voice-drafts": {
-      "computedHash": "e3a7424c9e252c85cb5f3be2163b2f6f4a24a4e926d01da67341e749f3cd2c1d",
+      "computedHash": "c47844f2fbd30892e5385d284deb2ee7231d2ed7a62cf7eec4006e39a329f751",
       "installMode": "copy",
       "source": "./.agents/skills/verify-voice-drafts",
       "sourceType": "local"

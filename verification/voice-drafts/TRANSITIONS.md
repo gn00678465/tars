@@ -157,7 +157,7 @@ App 一次只有一個請求在等（`submitting`），請求記得從哪個畫�
 | 可送出 | 換對話 | `open_conv` 清掉畫面的 `turn` 與 `error`（`state.ts:1075`}） | `Open(c)` | `move`（`busy = false`） | oracle 隨機 |
 | 可送出 | turn started／completed（別的對話，例如另一個分頁送的） | 不是我們的請求，也不是這個畫面：不動（`state.ts:695`） | 不建模（`Turns.tla` 只有這個頁面送的請求） | 不建模 | App 測試「甲's turn started and completed…」 |
 | 可送出 | status turnRunning true | `status` 存下，`runBusy` 因此停用送出（另一個分頁的回合） | 不建模 | 不建模 | state.test「…runBusy(s)…回合進行中」（approval 與 status 一列） |
-| 可送出 | status turnRunning false | `idle` 不動（`state.ts:1004`}） | `Idle` | `case "idle"`（`voice-drafts.model.ts:486`） | oracle 隨機 |
+| 可送出 | status turnRunning false | `idle` 不動（`state.ts:1004`}） | `Idle`（只在 `running = None` 時，見文末） | `case "idle"`（`voice-drafts.model.ts:486`） | oracle 隨機 |
 | 等回覆（來源在畫面上） | ack 不帶 turn | `sentFrom.acked = true`，繼續等（`state.ts:1135`） | `Plain` | `answer`：`plain`（`voice-drafts.model.ts:343`}） | oracle 隨機（reply plain） |
 | 等回覆（來源在畫面上） | ack 帶 turn | 結束等待；新對話的這次造訪改名，載入那個對話 | `Started` 前的回覆（`Turns.tla` 合併進 `Started`） | `answer`：`ack` | state.test「the reply to a message sent from this visit of the new conversation renames it…」 |
 | 等回覆（來源在畫面上） | turn started | 結束等待，畫面顯示回合進行中（`state.ts:747`） | `Started`（`OnScreen`） | `answer`：`started`，`busy = true` | oracle 隨機 |
@@ -183,6 +183,6 @@ App 一次只有一個請求在等（`submitting`），請求記得從哪個畫�
 | 任何狀態 | 斷線 | 等待留著；重新連上後的 status 會說回合狀態 | 不建模（`Turns.tla` 的訊息照順序到） | `answer`：`!live` 時不收回覆 | oracle 隨機 |
 | 任何狀態 | 重新載入 | 狀態從頭開始；回到原本的對話，在不在清單都一樣 | 不在 `Turns.tla`；`VoiceDrafts.tla` 的 `Reload` | `case "reload"`（`voice-drafts.model.ts:512`}） | oracle「review r8: back on a conversation off the list after a reload…」 |
 
-## 已知的時間差
+## status 的順序
 
-本機端的 status 是非同步組的：它在 `await` 之後才讀目前的回合（`src/features/serve/dispatch.ts` 的 `status()`）。所以一個在回合開始前組好的 status（turnRunning false）可能在 turn started 之後才到，頁面會把畫面上的回合當成結束。`Turns.tla` 假設訊息照本機端狀態的順序到，沒有建模這個時間差。
+`Turns.tla` 假設回覆與 status 照本機端狀態的順序到：說沒有回合的 status，只會在沒有回合時送出（不變量 `StatusTrue`，`Turns.tla:125`）。本機端的 `status()` 先做完所有 await，再在送出的同一步讀目前的回合、待核准卡片與帳本（`dispatch.ts:1273`），所以這個假設成立。伺服器測試「a turn that starts while status waits on its parts」讓 status 等待時開始一個回合，送出的 status 必須是 turnRunning true。變體 `turns-stale-StatusTrue` 是 f04b4b0 的 status（await 之前就讀回合），違反 `StatusTrue`。

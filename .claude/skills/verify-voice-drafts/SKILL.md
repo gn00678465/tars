@@ -16,12 +16,12 @@ description: 重跑 tars 網頁語音輸入、各對話草稿與回合等待的�
 | 驗證 | 檔案 | 檢查的程式 |
 |---|---|---|
 | TLA+ 模型 | `verification/voice-drafts/VoiceDrafts.tla`、`VoiceDrafts.cfg`、`variants/*.cfg` | 設計：App 的 reducer 持有草稿、畫面、寫入權與請求來源；換對話、換頁、/new、回覆改名、斷線、drafts.ts、useVoice.ts、Composer 的游標 |
-| TLA+ 模型 | `verification/voice-drafts/Turns.tla`、`Turns.cfg`、`variants/turns-*.cfg` | 每個對話的回合等待：送出、ack、turn started／completed、nack、status |
+| TLA+ 模型 | `verification/voice-drafts/Turns.tla`、`Turns.cfg`、`variants/turns-*.cfg` | 每個對話的回合等待：送出、ack、turn started／completed、nack、status；本機端 `src/features/serve/dispatch.ts` 的 `status()` 送出時讀回合 |
 | Oracles | `apps/web/src/verification/voice-drafts.{oracle.test.tsx,histories.ts,model.ts,driver.tsx}` | 真的 `App`，經它跑 `arrivals.ts`、`state.ts`、`drafts.ts`、`Composer` 與 `useVoice` |
 | 狀態 × 事件表 | `verification/voice-drafts/TRANSITIONS.md` | 每一格對到程式行號、TLA+ 動作、oracle 模型分支與測試 |
 | 校準 | `verification/voice-drafts/mutants/*.patch`、`mutants.sh`、`against.sh` | 每個 mutant、archive 版、aa3e8c1、2b98f6a 與 c937fa5 都要被拒絕 |
 
-驗證與程式同步於 commit `52109f9`。之後改到上表的程式，就重跑一次。
+驗證與程式同步於 commit `bad0fd0`。之後改到上表的程式，就重跑一次。
 
 ## 重跑
 
@@ -31,7 +31,7 @@ description: 重跑 tars 網頁語音輸入、各對話草稿與回合等待的�
 TLA_JAVA=<java> TLA2TOOLS_JAR=<tla2tools.jar> verification/voice-drafts/check.sh && (cd apps/web && ./node_modules/.bin/vp test run src/verification) && verification/voice-drafts/mutants.sh
 ```
 
-- `check.sh`：兩個模組的設計版都必須通過，每個 `variants/*.cfg` 必須違反它 `INVARIANTS` 列的第一條（`turns-*` 跑 Turns.tla）。TLC 用 4 個 worker、8 GB heap，同一時間只跑一個重負載。VoiceDrafts 設計版約 1.2 億個狀態，四個 worker 約半小時。
+- `check.sh`（`check.sh turns` 只跑 Turns.tla）：兩個模組的設計版都必須通過，每個 `variants/*.cfg` 必須違反它 `INVARIANTS` 列的第一條（`turns-*` 跑 Turns.tla）。TLC 用 4 個 worker、8 GB heap，同一時間只跑一個重負載。VoiceDrafts 設計版約 1.2 億個狀態，四個 worker 約半小時。
 - Oracles：八條 law，每條各跑固定種子、隨機種子與每個建構歷程。vitest 加 `--maxWorkers=4`。覆蓋只算 driver 回報送進 App 的事件：模型的標記列出它需要的事件，driver 每一步回報送達了哪些，全部送達才算數。
 - `mutants.sh`：每個 mutant 都要被名稱開頭的那條 law 拒絕；archive（cc8c698）要被 V3 拒絕，aa3e8c1、2b98f6a 與 c937fa5 要被 V4 拒絕。`V2-driver-drops-offline-messages` 改的是 driver，由覆蓋檢查拒絕。有 `SURVIVED` 就是 oracle 有缺口。
 - `against.sh REV 測試檔`：拿另一版的 App.tsx、state.ts、Composer.tsx、useVoice.ts、drafts.ts 跑測試，用來確認一個回歸測試在修之前會失敗。
@@ -51,7 +51,7 @@ TLA_JAVA=<java> TLA2TOOLS_JAR=<tla2tools.jar> verification/voice-drafts/check.sh
 
 - Oracle 用桌面版的版面：腳本頁沒有返回鍵，回來的路是側欄（目前的對話，沒有就按新對話）。外掛頁同樣卸載輸入框，只跑腳本頁。
 - 回覆只帶本機端給的對話 id，要不要改名由 App 決定。本機端不會說有回合在跑，重新打開的對話也拿不到 snapshot，所以畫面上開始的回合，要等 completed、status 說沒有回合，或換對話，才不再擋送出。
-- status 的 `turnRunning` 在本機端是非同步組出來的，可能比 turn started 早讀到；收到 false 時，頁面會結束畫面上的回合與已 ack 的等待。這個時間差沒有建模。
+- 收到 turnRunning false 的 status 時，頁面會結束畫面上的回合與已 ack 的等待，所以本機端的 `status()` 必須在送出的同一步讀回合，不能跨 await（`Turns.tla` 的 `StatusTrue`，伺服器測試「a turn that starts while status waits on its parts」）。改 `dispatch.ts` 的 status 時重跑 `check.sh turns`。
 - 清單的 CONV_LIST 截斷以「一次擠出一個對話」表示；封存的對話不會再被打開。重新載入回到原本的對話，在不在清單裡都一樣，清單照本機端的。
 - 一個 batch 是同一次 React 更新：本機端的訊息、連線變化，加上最多一次點擊（開對話、腳本頁、返回、按麥克風、停止）。點擊落在更新之前畫出的畫面：session 在同一次更新裡結束時，麥克風的位置還是停止鈕，按麥克風不會開新的 session；返回點的是更新前側欄標示的對話。每個事件在到達時生效，所以同一次更新裡的斷線再上線，session 在斷線那一刻就結束；先離開再斷線送 voice.stop，先斷線再離開不送。
 - 麥克風與 worklet 是假的（`voice/fake-audio.ts`）；伺服器訊息只送給最新或前一個 session，而且只走同一次載入的連線。session 被放掉之後（離線、離開）還是會收到晚到的訊息，由 App 決定怎麼處理。
