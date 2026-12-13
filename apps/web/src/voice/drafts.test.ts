@@ -3,6 +3,7 @@ import {
   type DraftEvent,
   type Drafts,
   emptyDrafts,
+  holdsReachable,
   movement,
   NEW_SLOT,
   reduceDrafts,
@@ -53,7 +54,7 @@ test("leaving stops the writing: the draft keeps what was heard, later text of t
   expect(d.caret).toBeUndefined();
 });
 
-test("a conversation gone from the list loses its draft once off screen; one never listed keeps it", () => {
+test("leaving and list changes keep every draft; only drafts the page can show again hold the pull", () => {
   const d = run(
     emptyDrafts(at(1, "c1"), new Set(["c1", "c2"])),
     typed("甲"),
@@ -64,7 +65,24 @@ test("a conversation gone from the list loses its draft once off screen; one nev
     { kind: "moved", place: at(3, "c2") },
     { kind: "listed", listed: new Set(["c2"]) },
   );
-  expect([...d.texts]).toEqual([["c9", "新的"]]);
+  expect([...d.texts]).toEqual([
+    ["c1", "甲"],
+    ["c9", "新的"],
+  ]);
+  expect(holdsReachable(d)).toBe(false);
+  expect(holdsReachable(reduceDrafts(d, { kind: "listed", listed: new Set(["c1", "c2"]) }))).toBe(
+    true,
+  );
+  expect(holdsReachable(reduceDrafts(d, { kind: "moved", place: at(4, "c9") }))).toBe(true);
+  expect(holdsReachable(reduceDrafts(d, { kind: "listed", listed: undefined }))).toBe(true);
+});
+
+test("the new slot's draft holds the pull from anywhere", () => {
+  const d = run(emptyDrafts(at(1, NEW_SLOT), new Set(["c1"])), typed("新"), {
+    kind: "moved",
+    place: at(2, "c1"),
+  });
+  expect(holdsReachable(d)).toBe(true);
 });
 
 test("sending empties the draft on screen only", () => {

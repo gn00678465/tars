@@ -1,7 +1,14 @@
 import { type ReactNode, useEffect, useLayoutEffect, useReducer, useRef, useState } from "react";
 import { type ServerMessage, TEXT_BYTES, type VoiceMode, type WireStatus } from "@tars/protocol";
 import { ASKING, LISTENING, STOPPING, unavailable } from "../voice/text.ts";
-import { emptyDrafts, movement, NEW_SLOT, type Place, reduceDrafts } from "../voice/drafts.ts";
+import {
+  emptyDrafts,
+  holdsReachable,
+  movement,
+  NEW_SLOT,
+  type Place,
+  reduceDrafts,
+} from "../voice/drafts.ts";
 import { useVoice, type Voice, type VoiceKind } from "../voice/useVoice.ts";
 import { Icon } from "./Icon.tsx";
 import { InputGroup, InputGroupAddon, InputGroupTextarea } from "./ui/input-group.tsx";
@@ -160,7 +167,7 @@ export function Composer(props: {
   }, [finalNo]);
   const listening = voice.phase.kind === "listening";
   const voicing = listening || voice.phase.kind === "connecting" || voice.phase.kind === "stopping";
-  const unsent = drafts.texts.size > 0 || voicing;
+  const unsent = holdsReachable(drafts) || voicing;
   const { onDraft } = props;
   useEffect(() => {
     onDraft?.(unsent);

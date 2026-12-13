@@ -8,9 +8,8 @@
  *   until then, and nothing of that session touches any draft again.
  * - The new conversation has one slot, NEW_SLOT, which 新對話 always comes back to. When its first
  *   message's ack names the conversation, the slot's draft and the session follow the id.
- * - A conversation the list showed and no longer shows was archived: its draft is dropped once it
- *   is off screen. One not listed yet (a new conversation before its first turn ends) keeps its
- *   draft.
+ * - Only send and the user's own erasing empty a draft. A conversation off the list keeps its draft,
+ *   and shows it when opened again; only drafts the page can show again hold the pull.
  */
 
 export const NEW_SLOT = "new";
@@ -38,7 +37,6 @@ export interface Drafts {
   readonly place: Place;
   /** The conversations the list shows; undefined until it came once. */
   readonly listed: ReadonlySet<string> | undefined;
-  readonly everListed: ReadonlySet<string>;
   readonly texts: ReadonlyMap<string, string>;
   readonly writing?: Writing;
   /** Where voice.end done leaves the caret, if that draft is on screen by then. */
@@ -68,7 +66,6 @@ export type DraftEvent =
 export const emptyDrafts = (place: Place, listed?: ReadonlySet<string>): Drafts => ({
   place,
   listed,
-  everListed: new Set(listed),
   texts: new Map(),
 });
 
@@ -91,14 +88,17 @@ const stopWriting = (d: Drafts): Drafts => {
   return next;
 };
 
-const prune = (d: Drafts): Drafts => {
-  const { listed, everListed } = d;
-  if (listed === undefined) return d;
-  const kept = [...d.texts].filter(
-    ([slot]) => slot === d.place.slot || listed.has(slot) || !everListed.has(slot),
+/**
+ * A draft the page can show again: on screen, in the list, or the new slot. A page reload drops the
+ * rest anyway, so they do not hold the pull. Before the list first comes every draft counts.
+ */
+export function holdsReachable(d: Drafts): boolean {
+  const { listed } = d;
+  return [...d.texts.keys()].some(
+    (slot) =>
+      listed === undefined || slot === d.place.slot || slot === NEW_SLOT || listed.has(slot),
   );
-  return kept.length === d.texts.size ? d : { ...d, texts: new Map(kept) };
-};
+}
 
 const rename = (d: Drafts, place: Place): Drafts => {
   const from = d.place.slot;
@@ -121,14 +121,10 @@ export function reduceDrafts(d: Drafts, e: DraftEvent): Drafts {
       const how = movement(d.place, e.place);
       if (how === "stay") return d.place.visit === e.place.visit ? d : { ...d, place: e.place };
       if (how === "rename") return rename(d, e.place);
-      return prune({ ...stopWriting(d), place: e.place });
+      return { ...stopWriting(d), place: e.place };
     }
     case "listed":
-      return prune({
-        ...d,
-        listed: e.listed,
-        everListed: e.listed === undefined ? d.everListed : new Set([...d.everListed, ...e.listed]),
-      });
+      return { ...d, listed: e.listed };
     case "typed":
       return { ...d, texts: put(d.texts, d.place.slot, e.text) };
     case "sent":

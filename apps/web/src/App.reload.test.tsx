@@ -326,9 +326,18 @@ async function drafted() {
     touch(title, "touchend", [], [{ y: 250 }]);
     return [held, shown()];
   };
+  /** The pull's state while held, let go without a reload. */
+  const holding = () => {
+    area.blur();
+    const title = p.root.querySelector(".top-bar .title") as HTMLElement;
+    drag(title, 150, true);
+    const held = p.root.querySelector(".pull-indicator")?.getAttribute("data-pull");
+    touch(title, "touchcancel", [], [{ y: 250 }]);
+    return held;
+  };
   const line = () => p.root.querySelector(".voice-line")?.textContent ?? "";
   const stops = () => p.sent().filter((m) => m.kind === "voice.stop").length;
-  return { ...p, area, type, pull, line, stops };
+  return { ...p, area, type, pull, holding, line, stops };
 }
 
 const HELD = ["blocked", "back"];
@@ -398,6 +407,48 @@ test("the microphone pressed in a new conversation before its first message's ac
   p.unmount();
 });
 
+test("a reload back to a conversation off the list: its draft stays and shows when it is listed, and holds the pull only then", async () => {
+  sessionStorage.setItem(KEY, JSON.stringify({ v: 1, conv: X }));
+  const p = await drafted();
+  expect(p.asked("conv.open")?.conv).toBe(X);
+  await p.snapshot(X, "另一個對話的問題");
+  await p.type("試打");
+  await p.click("甲");
+  await p.snapshot(A, "甲");
+  expect(p.holding()).toBe("ready");
+  await act(async () => p.nav("新對話")?.click());
+  expect(p.area.value).toBe("");
+  expect(p.holding()).toBe("ready");
+  await p.click("甲");
+  expect(p.holding()).toBe("ready");
+  await p.receive(
+    server("conv.list.result", { convs: [conv(X, "另一個對話"), conv(A, "甲"), conv(B, "乙")] }),
+  );
+  expect(p.holding()).toBe("blocked");
+  await p.click("另一個對話");
+  expect(p.area.value).toBe("試打");
+  p.unmount();
+});
+
+test("a conversation pushed off the list and back: its draft is still there", async () => {
+  const p = await drafted();
+  await p.click("甲");
+  await p.snapshot(A, "甲");
+  await p.type("草稿");
+  await p.click("乙");
+  await p.snapshot(B, "乙");
+  expect(p.holding()).toBe("blocked");
+  await p.receive(server("conv.list.result", { convs: [conv(X, "新的"), conv(B, "乙")] }));
+  expect(p.holding()).toBe("ready");
+  await p.receive(
+    server("conv.list.result", { convs: [conv(A, "甲"), conv(X, "新的"), conv(B, "乙")] }),
+  );
+  expect(p.holding()).toBe("blocked");
+  await p.click("甲");
+  expect(p.area.value).toBe("草稿");
+  p.unmount();
+});
+
 test("a new conversation's draft before the list shows it: kept after leaving, there once it is listed", async () => {
   const p = await drafted();
   await p.type("第一則");
@@ -408,28 +459,13 @@ test("a new conversation's draft before the list shows it: kept after leaving, t
   await p.type("草稿");
   await p.click("甲");
   await p.snapshot(A, "甲");
-  expect(p.pull()).toEqual(HELD);
+  expect(p.holding()).toBe("ready");
   await p.receive(
     server("conv.list.result", { convs: [conv(X, "新的"), conv(A, "甲"), conv(B, "乙")] }),
   );
+  expect(p.holding()).toBe("blocked");
   await p.click("新的");
   expect(p.area.value).toBe("草稿");
-  p.unmount();
-});
-
-test("a conversation with a draft is archived: its draft goes, and the pull no longer waits for it", async () => {
-  const p = await drafted();
-  await p.click("甲");
-  await p.snapshot(A, "甲");
-  await p.type("草稿");
-  await p.click("乙");
-  await p.snapshot(B, "乙");
-  expect(p.pull()).toEqual(HELD);
-  await p.receive(server("conv.list.result", { convs: [conv(B, "乙")] }));
-  expect(p.pull()).toEqual(RELOADS);
-  await p.receive(server("conv.list.result", { convs: [conv(A, "甲"), conv(B, "乙")] }));
-  await p.click("甲");
-  expect(p.area.value).toBe("");
   p.unmount();
 });
 
