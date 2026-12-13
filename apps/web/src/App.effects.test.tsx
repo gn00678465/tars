@@ -169,3 +169,25 @@ test("a colour picked in another tab is the one checked here and the one 預覽 
   expect(checked).toBe("spark");
   expect((document.querySelector(".app-shell") as HTMLElement).dataset.haloPalette).toBe("spark");
 });
+
+test("at 1024px with the sidebar folded, the page offers the chat's 展開對話列表, and the sidebar then leads back", async () => {
+  widthIs(1024);
+  await page();
+  await act(async () => entry().click());
+  await settle();
+  await act(async () =>
+    (document.querySelector('[aria-label="收合側邊欄"]') as HTMLButtonElement).click(),
+  );
+  expect(document.body.querySelector('[aria-label="收合側邊欄"]')).toBeNull();
+  expect(document.body.querySelector('[aria-label="返回"]')).toBeNull();
+  await act(async () =>
+    (
+      document.querySelector('main.fx-page [aria-label="展開對話列表"]') as HTMLButtonElement
+    ).click(),
+  );
+  expect(document.body.querySelector('[aria-label="收合側邊欄"]')).not.toBeNull();
+  expect(document.body.querySelector('main.fx-page [aria-label="展開對話列表"]')).toBeNull();
+  await act(async () => (byText("新對話") as HTMLButtonElement).click());
+  expect(document.body.querySelector("main.fx-page")).toBeNull();
+  expect(document.body.querySelector(".top-bar")).not.toBeNull();
+});

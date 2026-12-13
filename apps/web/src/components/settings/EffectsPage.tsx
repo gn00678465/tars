@@ -9,6 +9,7 @@ import {
   TRANSCRIPTIONS,
   useEffectSettings,
 } from "../../settings/effects.ts";
+import { Icon } from "../Icon.tsx";
 import "../plugin/plugin.css";
 import "./effects.css";
 
@@ -77,6 +78,7 @@ const centreOf = (el: Element): Point => {
 export default function EffectsPage(props: {
   phone: boolean;
   onBack?: () => void;
+  onMenu?: () => void;
   onPreview: (point: Point | null) => void;
 }) {
   const { phone } = props;
@@ -104,6 +106,16 @@ export default function EffectsPage(props: {
             >
               <path d="m15 18-6-6 6-6" />
             </svg>
+          </button>
+        )}
+        {props.onMenu === undefined ? null : (
+          <button
+            className="icon-btn"
+            type="button"
+            aria-label="展開對話列表"
+            onClick={props.onMenu}
+          >
+            <Icon name="menu" size={20} />
           </button>
         )}
         <div className="mcp-title">

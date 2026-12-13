@@ -768,7 +768,11 @@ export function App({
             <Suspense fallback={null}>
               <EffectsPage
                 phone={phone}
-                {...(compact ? { onBack: () => setEffectsOn(false) } : {})}
+                {...(compact
+                  ? { onBack: () => setEffectsOn(false) }
+                  : collapsed
+                    ? { onMenu: () => setCollapsed(false) }
+                    : {})}
                 onPreview={(point) => halo.current?.trigger(point)}
               />
             </Suspense>

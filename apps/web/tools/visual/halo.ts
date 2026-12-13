@@ -190,6 +190,22 @@ for (const scheme of ["dark", "light"] as const) {
 }
 
 {
+  const { context, page } = await opened("dark", "desktop");
+  await page.locator('[aria-label="收合側邊欄"]').click();
+  const unfold = page.locator('main.fx-page [aria-label="展開對話列表"]');
+  await unfold.waitFor();
+  await page.screenshot({ path: join(shots, "settings-dark-folded.png") });
+  await unfold.click();
+  await page.locator('nav[aria-label="主要導覽"] button:has-text("新對話")').click();
+  check(
+    (await page.locator("main.fx-page").count()) === 0,
+    "desktop 側欄收合後，設定頁的展開對話列表打開側欄，選新對話回到對話",
+  );
+  await violations(page, "desktop folded");
+  await context.close();
+}
+
+{
   const { context, page } = await opened("dark", "desktop", "reduce");
   await sweep(page, 150);
   await page.screenshot({ path: join(shots, "halo-dark-reduced.png") });
