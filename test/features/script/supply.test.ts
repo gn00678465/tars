@@ -230,11 +230,12 @@ wheels = [{ url = "https://example.com/alpha.whl" }]
   test("uv gets only the whitelisted environment", async () => {
     const bin = tempHome();
     const dump = join(tempHome(), "env");
-    writeFileSync(
-      join(bin, "uv"),
-      `#!/bin/sh\ntr '\\0' '\\n' < /proc/$$/environ > '${dump}'\nexit 1\n`,
-      { mode: 0o755 },
-    );
+    // The environment exactly as uv got it: a shell would add PWD and SHLVL, and macOS has no /proc.
+    const stub =
+      process.platform === "linux"
+        ? `#!/bin/sh\ntr '\\0' '\\n' < /proc/$$/environ > '${dump}'\nexit 1\n`
+        : `#!/usr/bin/perl\nopen my $f, '>', '${dump}';\nprint $f "$_=$ENV{$_}\\n" for keys %ENV;\nexit 1;\n`;
+    writeFileSync(join(bin, "uv"), stub, { mode: 0o755 });
     process.env.UV_INDEX_URL = "https://mirror.example/simple";
     try {
       const t = toolchain({ path: `${bin}:/usr/bin:/bin` });

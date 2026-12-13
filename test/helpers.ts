@@ -1,5 +1,5 @@
 import { EventEmitter } from "node:events";
-import { mkdtempSync, writeFileSync } from "node:fs";
+import { mkdtempSync, realpathSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { TarsError } from "../src/core/exit.ts";
@@ -28,7 +28,9 @@ export function captureIo(): CapturedIo {
 }
 
 export function tempHome(): string {
-  return mkdtempSync(join(tmpdir(), "tars-test-"));
+  // macOS's tmpdir is under /var, a symlink to /private/var; tars resolves paths it checks, so a
+  // home named through the symlink would never equal what tars reports.
+  return realpathSync(mkdtempSync(join(tmpdir(), "tars-test-")));
 }
 
 /** A shell script standing in for the compiled tars binary that install copies. */

@@ -7,8 +7,11 @@ import { tempHome } from "../helpers.ts";
 const PYTHON = "/usr/bin/python3";
 const EXAMPLES = join(import.meta.dir, "..", "..", "examples", "scripts");
 const FILE = new Uint8Array(300_000).fill(7);
+// unshare is Linux's; on macOS spawnSync throws for the missing executable.
 const userNamespaces =
-  existsSync(PYTHON) && Bun.spawnSync(["unshare", "-rm", "true"]).exitCode === 0;
+  process.platform === "linux" &&
+  existsSync(PYTHON) &&
+  Bun.spawnSync(["unshare", "-rm", "true"]).exitCode === 0;
 
 async function python(args: string[], env: Record<string, string>) {
   const proc = Bun.spawn(args, {
