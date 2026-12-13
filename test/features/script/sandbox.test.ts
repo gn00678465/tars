@@ -56,11 +56,20 @@ describe("the script's filesystem", () => {
     ]);
   });
 
+  // Measured with sandbox-runtime on macOS: with --out only in allowWrite, sqlite in a writable
+  // --out under the data directory failed with "disk I/O error" and listing it was not permitted.
+  test("a writable --out can be read back, and adds no other place to read", () => {
+    const none = sandboxFilesystem(job, host, []);
+    const rw = sandboxFilesystem({ ...job, outDir: "/home/u/o" }, host, []);
+    expect(rw.allowRead).toEqual([...none.allowRead, "/home/u/o"]);
+    expect(rw.denyRead).toEqual(none.denyRead);
+  });
+
   test("a read-only --out is read, not written, and adds no other place to read", () => {
     const ro = sandboxFilesystem({ ...job, outDir: "/home/u/o", outReadOnly: true }, host, []);
     const rw = sandboxFilesystem({ ...job, outDir: "/home/u/o" }, host, []);
     expect(ro.allowWrite).toEqual([]);
-    expect(ro.allowRead).toEqual([...rw.allowRead, "/home/u/o"]);
+    expect(ro.allowRead).toEqual(rw.allowRead);
     expect(ro.denyRead).toEqual(rw.denyRead);
   });
 });
