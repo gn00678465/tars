@@ -1,5 +1,6 @@
 // Plain words for the statechart skill's charts and bug paths of VoiceDrafts.tla.
 const slot = (k) => (k === "c1" ? "對話甲" : k === "c2" ? "新建的對話" : `新對話（${k}）`);
+const where = (v) => (v.page === "away" ? `${slot(v.view)}（在腳本頁）` : slot(v.view));
 
 export const title = "語音與各對話草稿";
 
@@ -12,7 +13,7 @@ export const state = (v) => {
         : v.sess.phase === "flushing"
           ? "停止中（送出最後一段）"
           : "停止中（等定稿）";
-  return { 畫面: slot(v.view), 語音: voice };
+  return { 畫面: where(v), 語音: voice };
 };
 
 const said = {
@@ -22,10 +23,11 @@ const said = {
   ListShow: "一個對話因為有新訊息回到清單",
   NewConv: "你按「新對話」",
   ArchiveConv: "一個對話被封存，從清單消失",
-  AckFollow: "新對話第一則的 ack 帶回對話 id，畫面跟過去",
-  AckLate: "新對話第一則的 ack 在你離開後才到",
+  Ack: "送出的訊息的 ack 或 turn.started 帶回對話 id",
   Reload: "頁面重新載入",
-  Unmount: "輸入框卸載再掛回",
+  PageAway: "你打開待核可腳本或外掛頁（輸入框卸載）",
+  PageBack: "你從那一頁回到對話（輸入框掛回）",
+  Render: "輸入框在下一次 render 才知道畫面換了",
   Type: "你打字",
   Erase: "你清空輸入框",
   CompStart: "輸入法開始組字",

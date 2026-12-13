@@ -1,22 +1,29 @@
-// The voice-drafts oracle's driver: plays the page around the real Composer (and through it
-// useVoice and voice/drafts.ts) under fake audio, a fake connection and fake timers, and reads
-// what the page shows after each step. It stands in for App: which conversation is on screen,
-// the list (which may leave out a conversation that exists), the first message's ack, the
-// connection.
+// The voice-drafts oracle's driver: plays a history on the real App (and through it state.ts,
+// voice/drafts.ts, Composer and useVoice) with a fake connection, fake audio and fake timers, and
+// reads what the page shows after each step. It plays the owner (clicks, keys, the IME), the
+// browser (the microphone, frames, time) and the local end (its conversations and list, the
+// replies to what the page sent, voice messages). A reply only names the conversation the local
+// end has for the message: what the page does with it is App's.
 
 import type { ServerMessage } from "@tars/protocol";
 import { act } from "react";
-import { createRoot } from "react-dom/client";
 import { vi } from "vite-plus/test";
-import { Composer, type ComposerVoice } from "../components/Composer.tsx";
+import { App } from "../App.tsx";
+import { render } from "../render.ts";
+import { drag, type Harness, server, socketHarness, touch } from "../testing.ts";
 import { installFakeAudio, removeFakeAudio } from "../voice/fake-audio.ts";
+import { FLUSH_WAIT_MS } from "../voice/capture.ts";
 import { ASKING, LISTENING, STOPPING } from "../voice/text.ts";
 import {
   type Action,
+  BASE,
+  type Batched,
+  createdId,
+  createdTitle,
   heardToken,
-  type Move,
-  NEW,
-  OFF,
+  NACK_REASONS,
+  NEW_TITLE,
+  REPLY_NACKS,
   type Obs,
   type Phase,
   type Srv,
@@ -25,7 +32,6 @@ import {
 
 const END_WAIT_MS = 10_000;
 const FRAME_MS = 16;
-const BASE = ["c1", "c2"];
 
 /** Enough turns of the microtask queue for a grant or a flush to reach the page. */
 async function settle() {
@@ -44,6 +50,12 @@ function phaseOf(root: HTMLElement): Phase {
   return "idle";
 }
 
+const setValue = (area: HTMLTextAreaElement, value: string) => {
+  // oxlint-disable-next-line typescript/unbound-method
+  Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")?.set?.call(area, value);
+  area.dispatchEvent(new Event("input", { bubbles: true }));
+};
+
 export async function drive(
   plan: readonly Action[],
   observe: (checkpoint: string, value: unknown) => void,
@@ -59,135 +71,103 @@ export async function drive(
       "Date",
     ],
   });
+  sessionStorage.clear();
   const audio = installFakeAudio();
   audio.hold();
-  const sent: string[] = [];
-  const voiceSent: { kind: string; p: unknown; id: string }[] = [];
-  const subscribers = new Set<(m: ServerMessage) => void>();
-  let pull = false;
-  let slot = NEW;
-  let visit = 0;
-  let listed = [...BASE];
-  const archived = new Set<string>();
+
   const created: string[] = [];
-  let awaiting: number | undefined;
-  let live = true;
-  // The archive (cc8c698) keyed drafts by view: the conversation, or new-N for the Nth 新對話.
-  let news = 0;
-
-  const voice = (): ComposerVoice => {
-    const v = {
-      status: { ready: true },
-      live,
-      view: slot === NEW ? `new-${news}` : slot,
-      send: (kind: string, p: unknown) => {
-        const id = `v-${voiceSent.length + 1}`;
-        voiceSent.push({ kind, p, id });
-        return id;
-      },
-      subscribe: (on: (m: ServerMessage) => void) => {
-        subscribers.add(on);
-        return () => void subscribers.delete(on);
-      },
-    };
-    return v;
-  };
-  const el = () => (
-    <Composer
-      blocked={undefined}
-      busy={undefined}
-      canAbort={false}
-      error={undefined}
-      skills={[]}
-      onSend={(t) => sent.push(t)}
-      onAbort={() => undefined}
-      onCommand={() => undefined}
-      onDraft={(d) => {
-        pull = d;
-      }}
-      place={{ visit, slot }}
-      listed={listed}
-      voice={voice()}
-    />
-  );
-  const host = document.createElement("div");
-  document.body.append(host);
-  const root = createRoot(host);
-  await act(async () => root.render(el()));
-  const r = { root: host };
-  const area = host.querySelector("textarea") as HTMLTextAreaElement;
-  const update = () => act(async () => root.render(el()));
-  const setValue = (value: string) =>
-    act(async () => {
-      // oxlint-disable-next-line typescript/unbound-method
-      const set = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")?.set;
-      set?.call(area, value);
-      area.dispatchEvent(new Event("input", { bubbles: true }));
-    });
-  const click = (selector: string) =>
-    act(async () => {
-      const b = r.root.querySelector<HTMLButtonElement>(selector);
-      if (b !== null && !b.disabled) b.click();
-    });
-  const started = () => voiceSent.filter((m) => m.kind === "voice.start").map((m) => m.id);
-  const deliver = (m: object | undefined) => {
-    if (m !== undefined) for (const on of subscribers) on(m as ServerMessage);
-  };
-  const advance = (ms: number) =>
-    act(async () => {
-      vi.advanceTimersByTime(ms);
+  const archived = new Set<string>();
+  let listed: string[] = BASE.map((c) => c.id);
+  let online = true;
+  const titleOf = (id: string) =>
+    BASE.find((c) => c.id === id)?.title ?? createdTitle(created.indexOf(id) + 1);
+  const list = () =>
+    server("conv.list.result", {
+      convs: listed.map((id, n) => ({
+        id,
+        title: titleOf(id),
+        provider: "anthropic",
+        model: "m",
+        updatedAt: 100 - n,
+      })),
     });
 
-  /** App's part of a move: which conversation is on screen, the list, the connection. */
-  const move = (a: Move) => {
-    switch (a.k) {
-      case "open": {
-        const to = [NEW, ...listed][a.pick % (listed.length + 1)] ?? NEW;
-        if (to === NEW) news += 1;
-        slot = to;
-        visit += 1;
-        return;
-      }
-      case "visit": {
-        const off = [...BASE, ...OFF, ...created].filter(
-          (c) => !archived.has(c) && !listed.includes(c) && c !== slot,
-        );
-        const to = off[a.pick % Math.max(off.length, 1)];
-        if (to === undefined) return;
-        slot = to;
-        visit += 1;
-        return;
-      }
-      case "ack": {
-        if (awaiting === undefined) return;
-        const id = `x${created.length + 1}`;
-        created.push(id);
-        if (slot === NEW && awaiting === visit) slot = id;
-        awaiting = undefined;
-        return;
-      }
-      case "archive": {
-        const c = listed[a.pick % Math.max(listed.length, 1)];
-        if (c === undefined) return;
-        listed = listed.filter((x) => x !== c);
-        archived.add(c);
-        if (slot === c) {
-          slot = NEW;
-          visit += 1;
-        }
-        return;
-      }
-      case "live":
-        live = a.on;
-        return;
-    }
+  const pages: Harness[] = [];
+  const replied = new Set<string>();
+  const sessions: { page: Harness; id: string }[] = [];
+  const h = () => pages.at(-1) as Harness;
+  const receive = (m: ServerMessage) => h().last().receive(m);
+  let root: HTMLElement = document.body;
+  let unmount = () => undefined as void;
+
+  const load = async () => {
+    const page = socketHarness();
+    pages.push(page);
+    const r = await render(<App socket={page.socket} now={page.now} />);
+    root = r.root;
+    unmount = r.unmount;
+    await act(async () => page.last().ready());
+    await act(async () => {
+      receive(server("relay.status", { online: true, localSince: 1 }));
+      receive(
+        server("status", {
+          now: 1,
+          providers: [],
+          pricesWarn: false,
+          pendingApprovals: 0,
+          turnRunning: false,
+          notify: "ok",
+          voice: { ready: true },
+          scriptsAwaiting: 1,
+        }),
+      );
+      receive(list());
+    });
   };
-  /** The local end's message for the session `back` from the latest; none before it started. */
-  const message = (a: Srv, i: number) => {
-    const ids = started();
-    const re = ids[ids.length - 1 - a.back];
-    if (re === undefined) return undefined;
-    const heard = heardToken(ids.indexOf(re) + 1, i);
+
+  const area = () => root.querySelector<HTMLTextAreaElement>("textarea");
+  /** The browser's IME composition in the box; it ends with the box. */
+  let composing = false;
+  const usable = () => {
+    const a = area();
+    return a !== null && !a.disabled && !a.readOnly ? a : undefined;
+  };
+  const click = (b: HTMLButtonElement | null | undefined) => {
+    if (b !== null && b !== undefined && !b.disabled) b.click();
+  };
+  const sidebar = (title: string) =>
+    [...root.querySelectorAll<HTMLButtonElement>(".side-bar .conv")].find(
+      (b) => b.querySelector("b")?.textContent === title,
+    );
+  const nav = (name: string) =>
+    [...root.querySelectorAll<HTMLButtonElement>('nav[aria-label="主要導覽"] button')].find(
+      (b) => b.textContent === name,
+    );
+  const submits = () =>
+    pages.flatMap((p) =>
+      p
+        .last()
+        .messages()
+        .filter((m) => m.kind === "turn.submit"),
+    );
+  const noteSessions = () => {
+    for (const p of pages)
+      for (const m of p.last().messages())
+        if (m.kind === "voice.start" && !sessions.some((s) => s.page === p && s.id === m.id))
+          sessions.push({ page: p, id: m.id });
+  };
+  const waiting = () =>
+    h()
+      .last()
+      .messages()
+      .filter((m) => m.kind === "turn.submit")
+      .find((m) => !replied.has(String(m.p["requestId"])));
+
+  const voiceMessage = (a: Srv, i: number) => {
+    const s = sessions[sessions.length - 1 - a.back];
+    // A session on an earlier page load: the local end closed it with that connection.
+    if (s === undefined || s.page !== h() || !online) return;
+    const heard = heardToken(sessions.indexOf(s) + 1, i);
     const end = (p: object) => ({ kind: "voice.end", p: { costUsd: 0, ...p } });
     const body = {
       ready: { kind: "voice.ready", p: {} },
@@ -195,105 +175,208 @@ export async function drive(
       done: end({ state: "done", text: heard }),
       empty: end({ state: "done", text: "" }),
       failed: end({ state: "failed", text: heard, reason: "upstream" }),
-      nack: { kind: "nack", p: { reason: "bad_message" } },
+      nack: { kind: "nack", p: { reason: NACK_REASONS[a.reason % NACK_REASONS.length] } },
     }[a.m];
-    return { v: 2, id: `s-${i}`, re, ...body };
+    receive({ v: 2, id: `s-${i}`, re: s.id, ...body } as ServerMessage);
+  };
+
+  /** What one action does at once, inside the update it shares with the others of a batch. */
+  const perform = (a: Batched | Action, i: number) => {
+    switch (a.k) {
+      case "open":
+        if (a.pick % (listed.length + 1) === 0) return click(nav("新對話"));
+        return click(sidebar(titleOf(listed[(a.pick % (listed.length + 1)) - 1] as string)));
+      case "hide": {
+        const c = listed[a.pick % Math.max(listed.length, 1)];
+        listed = listed.filter((x) => x !== c);
+        return receive(list());
+      }
+      case "refresh":
+        listed = [...BASE.map((c) => c.id), ...created].filter((c) => !archived.has(c));
+        return receive(list());
+      case "archive": {
+        const c = listed[a.pick % Math.max(listed.length, 1)];
+        if (c === undefined) return;
+        listed = listed.filter((x) => x !== c);
+        archived.add(c);
+        receive(list());
+        return receive(server("notice", { code: "conv_archived" }, { conv: c }));
+      }
+      case "reply": {
+        const m = waiting();
+        if (m === undefined || !online) return;
+        const requestId = String(m.p["requestId"]);
+        replied.add(requestId);
+        if (a.how === "nack") {
+          const reason = REPLY_NACKS[a.reason % REPLY_NACKS.length];
+          return receive(server("nack", { reason }, { re: m.id }));
+        }
+        let conv = m.conv;
+        if (conv === undefined) {
+          conv = createdId(created.length + 1);
+          created.push(conv);
+        }
+        const turn = `turn-${i}`;
+        return receive(
+          a.how === "ack"
+            ? server("ack", { turn }, { re: m.id, conv })
+            : server("turn", { requestId, state: "started", turn }, { conv }),
+        );
+      }
+      case "away":
+        return click(
+          [...root.querySelectorAll<HTMLButtonElement>("button")].find((b) =>
+            b.textContent.trim().startsWith("待核可腳本"),
+          ),
+        );
+      case "back":
+        if (root.querySelector("main.mcp-page") === null) return;
+        return click(
+          root.querySelector<HTMLButtonElement>('.side-bar .conv[aria-current="true"]') ??
+            nav("新對話"),
+        );
+      case "srv":
+        return voiceMessage(a, i);
+      case "live":
+        online = a.on;
+        return receive(server("relay.status", { online: a.on, localSince: 1 }));
+      case "type": {
+        const t = usable();
+        if (t !== undefined) setValue(t, t.value + typedToken(i));
+        return;
+      }
+      case "erase": {
+        const t = usable();
+        if (t !== undefined) setValue(t, "");
+        return;
+      }
+      case "ime": {
+        const t = area();
+        if (t === null) return;
+        composing = a.on;
+        t.dispatchEvent(
+          new CompositionEvent(a.on ? "compositionstart" : "compositionend", { bubbles: true }),
+        );
+        return;
+      }
+      case "enter":
+        area()?.dispatchEvent(
+          new KeyboardEvent("keydown", {
+            key: "Enter",
+            bubbles: true,
+            cancelable: true,
+            isComposing: composing,
+          }),
+        );
+        return;
+      case "send":
+        return click(root.querySelector<HTMLButtonElement>('button.send[type="submit"]'));
+      case "press": {
+        const t = area();
+        if (t !== null) {
+          const n = t.value.length;
+          const at = a.at === "start" ? 0 : a.at === "end" ? n : Math.floor(n / 2);
+          t.setSelectionRange(at, at);
+        }
+        return click(root.querySelector<HTMLButtonElement>('button[aria-label="語音輸入"]'));
+      }
+      case "stop":
+        audio.tail = a.held ? "never" : 0;
+        click(root.querySelector<HTMLButtonElement>('button[aria-label="停止錄音"]'));
+        audio.tail = 0;
+        return;
+      case "mic":
+        audio.answer(a.deny ? "NotAllowedError" : undefined);
+        audio.hold();
+        return;
+      default:
+        return;
+    }
   };
 
   const step = async (a: Action, i: number) => {
     switch (a.k) {
-      case "type":
-        if (!area.readOnly) await setValue(area.value + typedToken(i));
-        return;
-      case "erase":
-        if (!area.readOnly) await setValue("");
-        return;
-      case "send": {
-        const before = sent.length;
-        await click('button.send[type="submit"]');
-        if (sent.length > before && slot === NEW) awaiting = visit;
-        return;
-      }
-      case "open":
-      case "visit":
-      case "ack":
-      case "archive":
-      case "live":
-        move(a);
-        return update();
-      case "hide": {
-        const c = listed[a.pick % Math.max(listed.length, 1)];
-        listed = listed.filter((x) => x !== c);
-        return update();
-      }
-      case "refresh":
-        listed = [...BASE, ...OFF, ...created].filter((c) => !archived.has(c));
-        return update();
-      case "press": {
-        const n = area.value.length;
-        const at = a.at === "start" ? 0 : a.at === "end" ? n : Math.floor(n / 2);
-        area.setSelectionRange(at, at);
-        return click('button[aria-label="語音輸入"]');
-      }
-      case "stop":
-        return click('button[aria-label="停止錄音"]');
-      case "mic":
-        return act(async () => {
-          audio.answer(a.deny ? "NotAllowedError" : undefined);
-          audio.hold();
-        });
-      case "srv": {
-        const m = message(a, i);
-        return act(async () => deliver(m));
+      case "reload": {
+        // The local end made the conversation a message from the new one was on its way to.
+        const m = waiting();
+        if (m !== undefined && m.conv === undefined) {
+          replied.add(String(m.p["requestId"]));
+          created.push(createdId(created.length + 1));
+        }
+        listed = [...BASE.map((c) => c.id), ...created].filter((c) => !archived.has(c));
+        online = true;
+        composing = false;
+        unmount();
+        return load();
       }
       case "frame":
-        return advance(FRAME_MS);
-      case "wait":
-        return advance(END_WAIT_MS);
-      case "batch": {
-        const m = message(a.msg, i);
         return act(async () => {
-          move(a.move);
-          root.render(el());
-          deliver(m);
+          vi.advanceTimersByTime(FRAME_MS);
         });
-      }
+      case "tick":
+        return act(async () => {
+          await vi.advanceTimersByTimeAsync(FLUSH_WAIT_MS);
+        });
+      case "wait":
+        return act(async () => {
+          await vi.advanceTimersByTimeAsync(END_WAIT_MS);
+        });
+      case "batch":
+        return act(async () => {
+          for (const x of a.acts) perform(x, i);
+        });
+      default:
+        return act(async () => perform(a, i));
     }
   };
 
   const read = (): Obs => {
-    const ids = started();
-    const focused = document.activeElement === area;
-    const o: Obs = {
-      slot,
-      text: area.value,
-      phase: phaseOf(r.root),
-      stops: ids.map(
-        (id) =>
-          voiceSent.filter(
-            (m) => m.kind === "voice.stop" && (m.p as { session?: string }).session === id,
-          ).length,
+    noteSessions();
+    const t = area();
+    if (t === null) composing = false;
+    const scripts = root.querySelector("main.mcp-page") !== null;
+    const focused = t !== null && document.activeElement === t;
+    const focus = focused ? t.selectionStart : null;
+    let pull: boolean | null = null;
+    if (t !== null) {
+      t.blur();
+      const title = root.querySelector(".top-bar .title") as HTMLElement;
+      drag(title, 150, true);
+      pull = root.querySelector(".pull-indicator")?.getAttribute("data-pull") === "blocked";
+      touch(title, "touchcancel", [], [{ y: 250 }]);
+    }
+    return {
+      where: scripts
+        ? "scripts"
+        : (root.querySelector(".top-bar .title b")?.textContent ?? NEW_TITLE),
+      text: t?.value ?? null,
+      phase: t === null ? null : phaseOf(root),
+      stops: sessions.map(
+        (s) =>
+          s.page
+            .last()
+            .messages()
+            .filter((m) => m.kind === "voice.stop" && m.p["session"] === s.id).length,
       ),
       tracks: audio.live(),
       contexts: audio.contexts.filter((c) => c.state !== "closed").length,
-      sent: [...sent],
-      focus: focused ? area.selectionStart : null,
+      sent: submits().map((m) => String(m.p["text"])),
+      focus,
       pull,
     };
-    if (focused) area.blur();
-    return o;
   };
 
   try {
+    await load();
     for (const [i, a] of plan.entries()) {
       await step(a, i);
       await settle();
       observe("page", read());
     }
   } finally {
-    act(() => root.unmount());
-    host.remove();
+    unmount();
     removeFakeAudio();
+    sessionStorage.clear();
     vi.useRealTimers();
   }
 }

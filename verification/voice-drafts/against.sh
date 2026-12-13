@@ -1,6 +1,6 @@
 #!/bin/sh
 # Runs web tests against another version of the voice-drafts code: a copy of apps/web whose
-# App.tsx, Composer.tsx, useVoice.ts and (where REV has it) voice/drafts.ts come from REV (a commit,
+# App.tsx, state.ts, Composer.tsx, useVoice.ts and (where REV has it) voice/drafts.ts come from REV (a commit,
 # or "patch:FILE" for a diff applied to the current files). Nothing in the checkout changes. Exits with the tests' code.
 #   against.sh REV TEST_FILE...
 #   against.sh archive/01-voice-stream-attempt2 src/App.reload.test.tsx
@@ -25,7 +25,7 @@ case $rev in
     (cd "$work" && patch -p3 --quiet < "${rev#patch:}") || { echo "the patch does not apply" >&2; exit 2; }
     ;;
   *)
-    for f in App.tsx components/Composer.tsx voice/useVoice.ts; do
+    for f in App.tsx state.ts components/Composer.tsx voice/useVoice.ts; do
       git -C "$root" show "$rev:apps/web/src/$f" > "$work/src/$f" || exit 2
     done
     if git -C "$root" cat-file -e "$rev:apps/web/src/voice/drafts.ts" 2>/dev/null; then
