@@ -1,26 +1,23 @@
---- a/apps/web/src/state.ts
-+++ b/apps/web/src/state.ts
-@@ -977,10 +977,7 @@
-  * draft, so no message after it reaches any draft.
-  */
- export function reduce(s: State, e: Event): State {
--  const next = step(s, e);
--  if (next.drafts.writing === undefined) return next;
--  const drafts = onScreen(next.drafts, screenOf(next));
--  return drafts === next.drafts ? next : { ...next, drafts };
-+  return step(s, e);
- }
- 
- function step(s: State, e: Event): State {
---- a/apps/web/src/components/Composer.tsx
-+++ b/apps/web/src/components/Composer.tsx
-@@ -140,7 +140,8 @@
-   useLayoutEffect(() => {
-     const moved = seenVisit.current !== visit;
-     seenVisit.current = visit;
--    keep(writer, moved);
-+    if (moved && writer !== undefined) edit({ kind: "voice_over", session: writer });
-+    keep(moved ? undefined : writer, moved);
-   }, [writer, visit, keep]);
-   const caretNow = useRef(caret);
-   caretNow.current = caret;
+--- a/apps/web/src/voice/useVoice.ts
++++ b/apps/web/src/voice/useVoice.ts
+@@ -106,10 +106,10 @@
+     () =>
+       latest.current.subscribe((m) => {
+         if (m !== undefined) c.message(m);
+-        c.sync();
+       }),
+     [c],
+   );
++  useLayoutEffect(() => c.sync());
+   useEffect(() => {
+     // To the background while listening (iOS stops the microphone there): what was said stays.
+     const hidden = () => {
+--- a/apps/web/src/voice/useVoice.ts
++++ b/apps/web/src/voice/useVoice.ts
+@@ -1,5 +1,5 @@
+ import { type ServerMessage, VOICE_SESSION_MS, type VoiceMode } from "@tars/protocol";
+-import { useEffect, useRef, useState } from "react";
++import { useEffect, useLayoutEffect, useRef, useState } from "react";
+ import type * as CaptureModule from "./capture.ts";
+ import {
+   CONNECTION_LOST,

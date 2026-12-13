@@ -1,8 +1,10 @@
 #!/bin/sh
-# Runs the voice-drafts oracles (apps/web/src/verification) on each mutant in mutants/ and on three
-# earlier versions: the archive (cc8c698), attempt 3's first round (aa3e8c1) and its review r7
-# (2b98f6a). It says which laws reject each. Every one must be rejected: a survivor is a gap in the
-# oracles. Exits 0 only when each is rejected by the law its name starts with.
+# Runs the voice-drafts oracles (apps/web/src/verification) on each mutant in mutants/ and on four
+# earlier versions: the archive (cc8c698), attempt 3's first round (aa3e8c1), its review r7
+# (2b98f6a) and its review r8 (c937fa5). It says which laws reject each. Every one must be
+# rejected: a survivor is a gap in the oracles. Exits 0 only when each is rejected by the law its
+# name starts with. A mutant of the driver (V2-driver-drops-offline-messages) is rejected by the
+# coverage check: a state whose events never reached App does not count.
 set -u
 here=$(cd "$(dirname "$0")" && pwd)
 status=0
@@ -33,4 +35,5 @@ done
 judge archive-cc8c698 "V3" archive/01-voice-stream-attempt2
 judge a3r1-aa3e8c1 "V4" aa3e8c1
 judge r7-2b98f6a "V4" 2b98f6a
+judge r8-c937fa5 "V4" c937fa5
 exit $status

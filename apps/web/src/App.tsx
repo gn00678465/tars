@@ -1,21 +1,13 @@
-import {
-  lazy,
-  Suspense,
-  useCallback,
-  useEffect,
-  useLayoutEffect,
-  useReducer,
-  useRef,
-  useState,
-} from "react";
+import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useAnnounce } from "./components/announce.ts";
 import { ArchiveToast } from "./components/ArchiveToast.tsx";
+import { useArrivals } from "./arrivals.ts";
 import { Composer } from "./components/Composer.tsx";
 import { type DraftEvent, holdsReachable } from "./voice/drafts.ts";
 import { PullIndicator } from "./components/PullIndicator.tsx";
 import { ContextHint, ContinueHints } from "./components/ContinueHints.tsx";
 import { ContextRing, ContextSheet } from "./components/ContextSheet.tsx";
-import { COMPACT_FOCUS_CHARS, type QuestionAnswer, type ServerMessage } from "@tars/protocol";
+import { COMPACT_FOCUS_CHARS, type QuestionAnswer } from "@tars/protocol";
 import { ForkBanner, spendOf, type ForkFrom, type ModelRef } from "./components/ModelSheet.tsx";
 import { Sidebar, type Waiting } from "./components/ConversationList.tsx";
 import { Dock, dockItems, type DockLayout } from "./components/Dock.tsx";
@@ -46,8 +38,8 @@ import {
   type State,
   localNow,
   NACK_TEXT,
-  reduce,
   screenOf,
+  voiceAt,
   waitingApprovals,
   runBusy,
 } from "./state.ts";
@@ -135,7 +127,8 @@ export function App({
 }) {
   // A reload comes back where the tab was (kept.ts): the conversation is opened after the hello,
   // the knowledge base once the local end says it has one.
-  const [state, dispatch] = useReducer(reduce, initial, (s): State => {
+  const [state, arrivals] = useArrivals((): State => {
+    const s = initial;
     const kept = readKept();
     // A reload in the middle of going back: the browser is on an entry the storage had not caught
     // up with. The browser's place wins, so the next back goes on from it.
@@ -159,21 +152,19 @@ export function App({
   });
   const [tick, setTick] = useState(now);
 
+  const { dispatch } = arrivals;
+
   const waitingIds = useRef<readonly string[]>([]);
-  const [voiceSubscribers] = useState(() => new Set<(m: ServerMessage) => void>());
   useEffect(() => {
     waitingIds.current = waitingApprovals(state);
   }, [state]);
 
   useEffect(() => {
-    socket.listener = (e) => {
-      dispatch(e);
-      if (e.type === "message") for (const on of voiceSubscribers) on(e.m);
-    };
+    socket.listener = dispatch;
     socket.pending = () => waitingIds.current;
     socket.start();
     return () => socket.stop();
-  }, [socket, voiceSubscribers]);
+  }, [socket, dispatch]);
 
   // The countdown on approval cards.
   useEffect(() => {
@@ -1009,8 +1000,8 @@ export function App({
                     focus={started}
                     draft={{
                       text: state.drafts.texts.get(screen.slot) ?? "",
+                      slot: screen.slot,
                       visit: screen.visit,
-                      writer: state.drafts.writing?.session,
                       caret:
                         state.drafts.caret === undefined
                           ? undefined
@@ -1099,13 +1090,11 @@ export function App({
                         })}
                     voice={{
                       status: state.status?.voice,
-                      live: state.connection === "open" && state.relay.online,
+                      live: voiceAt(state).live,
+                      state: () => voiceAt(arrivals.get()),
                       send: (kind, p) =>
                         socket.send(kind, p, kind === "voice.start" ? state.conv : undefined),
-                      subscribe: (on) => {
-                        voiceSubscribers.add(on);
-                        return () => void voiceSubscribers.delete(on);
-                      },
+                      subscribe: arrivals.take,
                     }}
                     {...(models === undefined
                       ? {}

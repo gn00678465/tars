@@ -1,8 +1,8 @@
-import { type ReactNode, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { type ReactNode, useEffect, useRef, useState } from "react";
 import { type ServerMessage, TEXT_BYTES, type VoiceMode, type WireStatus } from "@tars/protocol";
 import { ASKING, LISTENING, STOPPING, unavailable } from "../voice/text.ts";
 import type { DraftEvent } from "../voice/drafts.ts";
-import { useVoice, type Voice, type VoiceKind } from "../voice/useVoice.ts";
+import { useVoice, type Voice, type VoiceKind, type VoiceState } from "../voice/useVoice.ts";
 import { Icon } from "./Icon.tsx";
 import { InputGroup, InputGroupAddon, InputGroupTextarea } from "./ui/input-group.tsx";
 import {
@@ -24,11 +24,13 @@ const tooLong = (bytes: number) =>
 export interface ComposerVoice {
   /** status.voice; absent from a local end without voice (or before status): no microphone. */
   readonly status: WireStatus["voice"];
-  /** The connection is open and the local end online. */
+  /** The connection is open and the local end online, as rendered. */
   readonly live: boolean;
+  /** App's state after the last event (arrivals.ts). */
+  readonly state: () => VoiceState;
   /** Sends a voice.* message; its id, or undefined when it could not go. */
   readonly send: (kind: VoiceKind, p: object) => string | undefined;
-  readonly subscribe: (on: (m: ServerMessage) => void) => () => void;
+  readonly subscribe: (on: (m: ServerMessage | undefined) => void) => () => void;
   /** SMART unless given. */
   readonly mode?: VoiceMode;
   readonly micDelayMs?: number;
@@ -44,10 +46,10 @@ const micTitle = (status: WireStatus["voice"], off: string | undefined) => {
 /** The draft on screen, held by App (state.drafts). */
 export interface ComposerDraft {
   readonly text: string;
+  /** The conversation on screen (NEW_SLOT: the new one): what the owner's edits name. */
+  readonly slot: string;
   /** state.visits: changes each time a conversation is opened. */
   readonly visit: number;
-  /** The voice session that may write into this draft. */
-  readonly writer: string | undefined;
   /** Where the last voice.end done left the caret; here: in the draft on screen. */
   readonly caret:
     | { readonly at: number; readonly finalNo: number; readonly here: boolean }
@@ -92,7 +94,9 @@ export function Composer(props: {
   onVoicing?: (voicing: boolean) => void;
 }) {
   const v = props.voice;
-  const { text, edit } = props.draft;
+  const { text, edit, slot, visit, caret } = props.draft;
+  // Where the owner acted: an edit after a command that moved the page still lands here.
+  const from = { slot, visit };
   // Esc closes the menu until the text changes.
   const [closed, setClosed] = useState(false);
   const [index, setIndex] = useState(0);
@@ -106,13 +110,13 @@ export function Composer(props: {
     setRefused(undefined);
   };
   const change = (next: string) => {
-    edit({ kind: "typed", text: next });
+    edit({ kind: "typed", text: next, from });
     reset();
   };
   const micOff = props.blocked ?? unavailable(v?.status, true, v?.live ?? false);
   const voice = useVoice({
     off: micOff,
-    live: v?.live ?? false,
+    state: () => v?.state() ?? { live: false, writer: undefined, visit },
     ...(v?.mode === undefined ? {} : { mode: v.mode }),
     ...(v?.micDelayMs === undefined ? {} : { micDelayMs: v.micDelayMs }),
     send: (kind, p) => v?.send(kind, p),
@@ -132,16 +136,9 @@ export function Composer(props: {
       session,
       start: el?.selectionStart ?? text.length,
       end: el?.selectionEnd ?? text.length,
+      from,
     });
   };
-  const { writer, visit, caret } = props.draft;
-  const seenVisit = useRef(visit);
-  const { keep } = voice;
-  useLayoutEffect(() => {
-    const moved = seenVisit.current !== visit;
-    seenVisit.current = visit;
-    keep(writer, moved);
-  }, [writer, visit, keep]);
   const caretNow = useRef(caret);
   caretNow.current = caret;
   const finalNo = caret?.finalNo;
@@ -217,7 +214,7 @@ export function Composer(props: {
     const bytes = new TextEncoder().encode(out).length;
     if (bytes > TEXT_BYTES) return setRefused(tooLong(bytes));
     props.onSend(out);
-    edit({ kind: "sent" });
+    edit({ kind: "sent", from });
     reset();
   };
   const move = (by: number) => {

@@ -203,9 +203,10 @@ export interface State {
   readonly submitting?: string;
   /**
    * Where the submitting one went from: the conversation (none: the new one) and the visit. Only
-   * a reply to one sent from this visit of the new conversation is followed.
+   * a reply to one sent from this visit of the new conversation is followed, and only on that
+   * screen does its turn or its refusal show. acked: a plain ack came, its turn not yet told of.
    */
-  readonly sentFrom?: { readonly visit: number; readonly conv?: string };
+  readonly sentFrom?: { readonly visit: number; readonly conv?: string; readonly acked?: true };
   /** The composer's drafts and which voice session writes into which (voice/drafts.ts). */
   readonly drafts: Drafts;
   /** The submitting one is a form's ui.submit: the ui_show call it came from. */
@@ -572,10 +573,13 @@ function message(s: State, m: ServerMessage, at: number): State {
             : x,
         ),
       };
-    case "status":
+    case "status": {
+      // No turn runs: a started one shown here ended unseen, and one acked is over too.
+      const over = m.p.turnRunning ? s : idle(s);
       return s.ping !== undefined && m.re === s.ping.id
-        ? { ...withoutKeys(s, "ping"), status: m.p, statusAt: at, rtt: at - s.ping.at }
-        : { ...s, status: m.p, statusAt: at };
+        ? { ...withoutKeys(over, "ping"), status: m.p, statusAt: at, rtt: at - s.ping.at }
+        : { ...over, status: m.p, statusAt: at };
+    }
     case "turn.phase": {
       // Only for the started turn shown here; one that ended keeps no phase (no stale line).
       if (
@@ -689,6 +693,20 @@ function message(s: State, m: ServerMessage, at: number): State {
       // Our new conversation: the page follows it once it exists.
       const follow = ours && sentFromThisNewVisit(s) && m.conv !== undefined;
       if (!here && !ours && !follow) return s;
+      // Sent from a screen left since: its wait ends, and its turn is that conversation's. A
+      // form's refusal still waits under its form.
+      if (!here && !follow && !(ours && sentFromScreen(s))) {
+        const settled = withoutKeys(s, "submitting", "sentFrom", "form");
+        return m.p.state === "rejected" && s.form !== undefined
+          ? {
+              ...settled,
+              formError: {
+                callId: s.form.callId,
+                text: `沒有開始：${reasonText(m.p.reason ?? "")}`,
+              },
+            }
+          : settled;
+      }
       const turn = {
         state: m.p.state,
         ...(m.p.turn === undefined ? {} : { turn: m.p.turn }),
@@ -967,8 +985,26 @@ export const screenOf = (s: State): Screen => ({
   shown: composerShown(s),
 });
 
+/** What useVoice reads of App's state when an event arrives (arrivals.ts). */
+export const voiceAt = (s: State) => ({
+  live: s.connection === "open" && s.relay.online,
+  writer: s.drafts.writing?.session,
+  visit: s.visits ?? 0,
+});
+
 const sentFromThisNewVisit = (s: State) =>
   s.conv === undefined && s.sentFrom?.conv === undefined && s.sentFrom?.visit === (s.visits ?? 0);
+
+/** The message on its way went from the conversation on screen (the new one: this visit). */
+const sentFromScreen = (s: State) =>
+  s.sentFrom !== undefined &&
+  (s.conv === undefined ? sentFromThisNewVisit(s) : s.sentFrom.conv === s.conv);
+
+/** status says no turn runs: a started turn shown here, and a request acked, are over. */
+const idle = (s: State): State => {
+  const shown = s.turn?.state === "started" ? withoutKeys(s, "turn", "running") : s;
+  return s.sentFrom?.acked === true ? withoutKeys(shown, "submitting", "sentFrom", "form") : shown;
+};
 
 const followed = (s: State, conv: string) => ({ conv, drafts: renamed(s.drafts, conv) });
 
@@ -1089,9 +1125,14 @@ function step(s: State, e: Event): State {
           ...withoutKeys(s, "submitting", "sentFrom", "form"),
           formError: { callId: s.form.callId, text: formNackText(e.reason) },
         };
-      if (!e.ok) return { ...withoutKeys(s, "submitting", "sentFrom"), error: nackText(e.reason) };
+      if (!e.ok)
+        return {
+          ...withoutKeys(s, "submitting", "sentFrom"),
+          ...(sentFromScreen(s) ? { error: nackText(e.reason) } : {}),
+        };
       // A plain ack: the turn may not exist yet, and the turn message finishes it.
-      if (e.turn === undefined) return s;
+      if (e.turn === undefined)
+        return s.sentFrom === undefined ? s : { ...s, sentFrom: { ...s.sentFrom, acked: true } };
       // Its turn message was missed, and maybe its items: a new conversation is followed, and
       // the one it went to is loaded again if the page is still on it. One moved away from is
       // left alone.

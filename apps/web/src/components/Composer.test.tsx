@@ -1,9 +1,9 @@
 // @vitest-environment jsdom
-import { act, type ComponentProps, useCallback, useReducer } from "react";
+import { act, type ComponentProps, useCallback, useState, useSyncExternalStore } from "react";
 import { afterEach, beforeAll, expect, test, vi } from "vite-plus/test";
 import { button, render } from "../render.ts";
 import { composerBlocked, initial, runBusy, type State } from "../state.ts";
-import { Composer } from "./Composer.tsx";
+import { Composer, type ComposerVoice } from "./Composer.tsx";
 import { skillInvocationText } from "@tars/protocol";
 import type { Builtin, Skill } from "./slash.ts";
 import type { ServerMessage } from "@tars/protocol";
@@ -23,10 +23,12 @@ import {
 type Move =
   | { readonly kind: "move"; readonly slot: string }
   | { readonly kind: "rename"; readonly to: string }
+  | { readonly kind: "live"; readonly on: boolean }
   | { readonly kind: "draft"; readonly e: DraftEvent };
 interface Held {
   readonly drafts: Drafts;
   readonly at: Screen;
+  readonly live: boolean;
 }
 const hold = (h: Held, m: Move): Held => {
   const next =
@@ -34,33 +36,77 @@ const hold = (h: Held, m: Move): Held => {
       ? { ...h, drafts: reduceDrafts(h.drafts, h.at, m.e) }
       : m.kind === "move"
         ? { ...h, at: { ...h.at, slot: m.slot, visit: h.at.visit + 1 } }
-        : { drafts: renamed(h.drafts, m.to), at: { ...h.at, slot: m.to } };
+        : m.kind === "live"
+          ? { ...h, live: m.on }
+          : { ...h, drafts: renamed(h.drafts, m.to), at: { ...h.at, slot: m.to } };
   return { ...next, drafts: onScreen(next.drafts, next.at) };
 };
 
-/** The composer with its drafts held as App holds them (state.ts): a move is an event too. */
+/**
+ * The composer with its drafts held as App holds them (state.ts, arrivals.ts): a move or the
+ * connection is an event too, reduced when it comes, and the voice is told of each one.
+ */
 function Drafted({
   moves,
   slot = NEW_SLOT,
+  voice,
   ...props
-}: Omit<ComponentProps<typeof Composer>, "draft"> & {
+}: Omit<ComponentProps<typeof Composer>, "draft" | "voice"> & {
   moves?: { current?: (m: Move) => void };
   slot?: string;
+  voice?: Omit<ComposerVoice, "state">;
 }) {
-  const [h, dispatch] = useReducer(hold, undefined, () => ({
-    drafts: noDrafts,
-    at: { slot, visit: 1, shown: true },
-  }));
-  if (moves !== undefined) moves.current = dispatch;
-  const edit = useCallback((e: DraftEvent) => dispatch({ kind: "draft", e }), []);
+  const [store] = useState(() => {
+    let h: Held = { drafts: noDrafts, at: { slot, visit: 1, shown: true }, live: true };
+    const renders = new Set<() => void>();
+    const takers = new Set<(m: ServerMessage | undefined) => void>();
+    return {
+      get: () => h,
+      subscribe: (on: () => void) => {
+        renders.add(on);
+        return () => void renders.delete(on);
+      },
+      take: (on: (m: ServerMessage | undefined) => void) => {
+        takers.add(on);
+        return () => void takers.delete(on);
+      },
+      dispatch: (m: Move) => {
+        h = hold(h, m);
+        for (const on of renders) on();
+        for (const on of takers) on(undefined);
+      },
+    };
+  });
+  const h = useSyncExternalStore(store.subscribe, store.get);
+  if (moves !== undefined) moves.current = store.dispatch;
+  const edit = useCallback((e: DraftEvent) => store.dispatch({ kind: "draft", e }), [store]);
   const { caret } = h.drafts;
   return (
     <Composer
       {...props}
+      {...(voice === undefined
+        ? {}
+        : {
+            voice: {
+              ...voice,
+              state: () => {
+                const now = store.get();
+                return {
+                  live: now.live,
+                  writer: now.drafts.writing?.session,
+                  visit: now.at.visit,
+                };
+              },
+              subscribe: (on) => {
+                const off = [voice.subscribe(on), store.take(on)];
+                return () => off.forEach((f) => f());
+              },
+            },
+          })}
       draft={{
         text: h.drafts.texts.get(h.at.slot) ?? "",
+        slot: h.at.slot,
         visit: h.at.visit,
-        writer: h.drafts.writing?.session,
         caret: caret === undefined ? undefined : { ...caret, here: caret.slot === h.at.slot },
         edit,
       }}
@@ -529,7 +575,7 @@ async function voiced(
 ) {
   const audio = installFakeAudio();
   const voiceSent: { kind: string; p: unknown }[] = [];
-  const subscribers = new Set<(m: ServerMessage) => void>();
+  const subscribers = new Set<(m: ServerMessage | undefined) => void>();
   const sent: string[] = [];
   const voicing: boolean[] = [];
   const moves: { current?: (m: Move) => void } = {};
@@ -589,6 +635,9 @@ async function voiced(
   };
   const update = (next: { view?: string; rename?: string; live?: boolean }) =>
     act(async () => {
+      // Each is an event of its own, in this order: the connection, then the move.
+      if (next.live !== undefined && next.live !== live)
+        moves.current?.({ kind: "live", on: next.live });
       if (next.view !== undefined) moves.current?.({ kind: "move", slot: next.view });
       if (next.rename !== undefined) moves.current?.({ kind: "rename", to: next.rename });
       live = next.live ?? live;
@@ -721,7 +770,7 @@ test.each<{
   { name: "another conversation", next: { view: "c2" }, area: "", stops: 1 },
   { name: "the connection lost", next: { live: false }, area: "草稿舊對話語音", stops: 0 },
   {
-    name: "another conversation and the connection lost in one render",
+    name: "the connection lost, then another conversation, in one render",
     next: { view: "c2", live: false },
     area: "",
     stops: 0,
@@ -799,7 +848,8 @@ test.each<{
         await c.hear("voice.end", END_DONE);
       }),
     origin: "草稿舊語音",
-    stops: 0,
+    // The move ends the session when it comes: voice.stop, and the end after it is for no one.
+    stops: 1,
   },
   {
     name: "voice.end done, then another conversation, in one update",
@@ -819,10 +869,10 @@ test.each<{
         await c.hear("voice.end", END_FAILED);
       }),
     origin: "草稿舊語音",
-    stops: 0,
+    stops: 1,
   },
   {
-    name: "another conversation and the connection lost in one update",
+    name: "the connection lost, then another conversation, in one update",
     run: (c) => c.update({ view: "c2", live: false }),
     origin: "草稿舊語音",
     stops: 0,

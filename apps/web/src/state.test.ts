@@ -237,16 +237,22 @@ describe("state: a conversation", () => {
   ] as [string, Event | ServerMessage][])(
     "%s of a message sent from elsewhere: the new conversation on screen and its draft stay put",
     (_, reply) => {
-      const typed = (text: string): Event => ({ type: "draft", e: { kind: "typed", text } });
+      const typed = (text: string, slot: string): Event => ({
+        type: "draft",
+        e: { kind: "typed", text, from: { slot, visit: 0 } },
+      });
       // From a conversation, and from an earlier visit of the new one: neither is this visit.
-      for (const from of [[], [{ type: "open_conv", conv: undefined }]] as Event[][]) {
+      for (const [from, there] of [
+        [[], CONV],
+        [[{ type: "open_conv", conv: undefined }], "new"],
+      ] as [Event[], string][]) {
         const s = run([
           ...open,
           ...from,
           { type: "submitted", requestId: "r5" },
-          typed("那邊的草稿"),
+          typed("那邊的草稿", there),
           { type: "open_conv", conv: undefined },
-          typed("新草稿"),
+          typed("新草稿", "new"),
           reply,
         ]);
         expect(s.conv).toBeUndefined();
@@ -262,7 +268,7 @@ describe("state: a conversation", () => {
       ...open,
       { type: "open_conv", conv: undefined },
       { type: "submitted", requestId: "r6" },
-      { type: "draft", e: { kind: "typed", text: "下一則" } },
+      { type: "draft", e: { kind: "typed", text: "下一則", from: { slot: "new", visit: 1 } } },
       { type: "submit_result", requestId: "r6", ok: true, turn: TURN, conv: "conv-x" },
     ]);
     expect(s.conv).toBe("conv-x");
@@ -273,7 +279,13 @@ describe("state: a conversation", () => {
     const voice = (e: Extract<Event, { type: "draft" }>["e"]): Event => ({ type: "draft", e });
     const s = run([
       ...open,
-      voice({ kind: "voice_start", session: "v-1", start: 0, end: 0 }),
+      voice({
+        kind: "voice_start",
+        session: "v-1",
+        start: 0,
+        end: 0,
+        from: { slot: CONV, visit: 1 },
+      }),
       voice({ kind: "voice_text", session: "v-1", text: "可見", done: false }),
       { type: "open_conv", conv: "conv-b" },
       voice({ kind: "voice_text", session: "v-1", text: "晚到", done: true }),

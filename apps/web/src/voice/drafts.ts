@@ -11,6 +11,8 @@
  *   naming the conversation of a message sent from this very visit renames it (state.ts).
  * - Only send and the user's own erasing empty a draft; only drafts the page can show again hold
  *   the pull.
+ * - The owner's edits name the draft they were made in (Source), taken when the composer showed
+ *   it: a command that opens another conversation and then clears its line clears that line.
  */
 
 export const NEW_SLOT = "new";
@@ -45,16 +47,24 @@ export interface Drafts {
   readonly caret?: Caret;
 }
 
+/** The draft the composer showed when the owner acted: its slot and visit. */
+export interface Source {
+  readonly slot: string;
+  readonly visit: number;
+}
+
 export type DraftEvent =
-  | { readonly kind: "typed"; readonly text: string }
-  | { readonly kind: "sent" }
+  | { readonly kind: "typed"; readonly text: string; readonly from: Source }
+  | { readonly kind: "sent"; readonly from: Source }
+  /** A session pressed for: it may write only if its draft is still the one on screen. */
   | {
       readonly kind: "voice_start";
       readonly session: string;
       readonly start: number;
       readonly end: number;
+      readonly from: Source;
     }
-  /** The whole text heard so far; done: voice.end's final text. */
+  /** The whole text heard so far; done: voice.end's final text, the session's voice_over next. */
   | {
       readonly kind: "voice_text";
       readonly session: string;
@@ -78,12 +88,15 @@ const stopWriting = (d: Drafts): Drafts => {
   return next;
 };
 
-/** The writing stays only while its draft is on screen; a conversation's id outlives a visit. */
+/** The draft `w` is on screen: a conversation's id outlives a visit, the new one's does not. */
+const shownAt = (at: Screen, w: Source) =>
+  at.shown && w.slot === at.slot && (w.slot !== NEW_SLOT || w.visit === at.visit);
+
+/** The writing stays only while its draft is on screen. */
 export function onScreen(d: Drafts, at: Screen): Drafts {
   const w = d.writing;
   if (w === undefined) return d;
-  const here = at.shown && w.slot === at.slot && (w.slot !== NEW_SLOT || w.visit === at.visit);
-  return here ? d : stopWriting(d);
+  return shownAt(at, w) ? d : stopWriting(d);
 }
 
 /** The new conversation on screen got its id `to`: the same conversation, its draft follows. */
@@ -115,10 +128,11 @@ export function holdsReachable(
 export function reduceDrafts(d: Drafts, at: Screen, e: DraftEvent): Drafts {
   switch (e.kind) {
     case "typed":
-      return { ...d, texts: put(d.texts, at.slot, e.text) };
+      return { ...d, texts: put(d.texts, e.from.slot, e.text) };
     case "sent":
-      return { ...d, texts: put(d.texts, at.slot, "") };
+      return { ...d, texts: put(d.texts, e.from.slot, "") };
     case "voice_start": {
+      if (!shownAt(at, e.from)) return d;
       const text = d.texts.get(at.slot) ?? "";
       return {
         ...d,
@@ -138,7 +152,7 @@ export function reduceDrafts(d: Drafts, at: Screen, e: DraftEvent): Drafts {
       if (!e.done) return { ...d, texts };
       const at = w.before.length + e.text.length;
       return {
-        ...stopWriting(d),
+        ...d,
         texts,
         caret: { slot: w.slot, at, finalNo: (d.caret?.finalNo ?? 0) + 1 },
       };

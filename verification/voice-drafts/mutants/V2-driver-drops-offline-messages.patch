@@ -1,0 +1,11 @@
+--- a/apps/web/src/verification/voice-drafts.driver.tsx
++++ b/apps/web/src/verification/voice-drafts.driver.tsx
+@@ -176,7 +176,7 @@
+     const s = sessions[sessions.length - 1 - a.back];
+     // A session on an earlier page load: the local end closed it with that connection. One the
+     // page let go (offline, left) still gets its late messages: what it does with them is App's.
+-    if (s === undefined || s.page !== h()) return false;
++    if (s === undefined || s.page !== h() || !online) return false;
+     const heard = heardToken(sessions.indexOf(s) + 1, i);
+     const end = (p: object) => ({ kind: "voice.end", p: { costUsd: 0, ...p } });
+     const body = {

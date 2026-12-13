@@ -27,18 +27,29 @@ export type VoicePhase =
   | { readonly kind: "note"; readonly text: string }
   | { readonly kind: "failed"; readonly text: string };
 
+/** App's state as a session needs it, read when each event arrives (state.ts voiceAt). */
+export interface VoiceState {
+  /** The connection is open and the local end online. */
+  readonly live: boolean;
+  /** The session App lets write into the draft on screen. */
+  readonly writer: string | undefined;
+  /** One more each time a conversation is opened. */
+  readonly visit: number;
+}
+
 export interface VoiceOptions {
   /** Why the microphone cannot be used now; undefined when it can. */
   readonly off: string | undefined;
-  /** The connection is open and the local end online. */
-  readonly live: boolean;
+  /** App's state now: after the last event, not the last render. */
+  state(): VoiceState;
   /** Taken at each press. */
   readonly mode?: VoiceMode;
   /** How long after the press the microphone is asked for; 0 by default. */
   readonly micDelayMs?: number;
   /** One voice.* message; its id, or undefined when it could not go. */
   send(kind: VoiceKind, p: object): string | undefined;
-  subscribe(on: (m: ServerMessage) => void): () => void;
+  /** Each event App's reducer takes, right after it did: the message, if it was one. */
+  subscribe(on: (m: ServerMessage | undefined) => void): () => void;
   /** The whole text heard so far in this session; never sent. final: voice.end done. */
   onText(session: string, text: string, final: boolean): void;
   /** The session is over, after its last onText. */
@@ -55,12 +66,6 @@ export interface Voice {
   /** Starts a session: its id, or undefined when none began (the phase says why). */
   readonly start: () => string | undefined;
   readonly stop: () => void;
-  /**
-   * `writer` is the session App lets write into the draft on screen, and `moved` says another
-   * conversation was opened: a session that is not the writer ends at once (DISCARDED says so);
-   * with none under way, a move takes away a failure said for the conversation before.
-   */
-  readonly keep: (writer: string | undefined, moved: boolean) => void;
   /** Clears a note or failure. */
   readonly dismiss: () => void;
 }
@@ -97,9 +102,14 @@ export function useVoice(o: VoiceOptions): Voice {
   latest.current = o;
   const [c] = useState(() => controller(latest, { setPhase, setElapsed, setLevel }));
 
-  const { live } = o;
-  useEffect(() => latest.current.subscribe(c.message), [c]);
-  useEffect(() => c.liveChanged(live), [c, live]);
+  useEffect(
+    () =>
+      latest.current.subscribe((m) => {
+        if (m !== undefined) c.message(m);
+        c.sync();
+      }),
+    [c],
+  );
   useEffect(() => {
     // To the background while listening (iOS stops the microphone there): what was said stays.
     const hidden = () => {
@@ -118,7 +128,6 @@ export function useVoice(o: VoiceOptions): Voice {
     level,
     start: c.start,
     stop: c.stop,
-    keep: c.keep,
     dismiss: c.dismiss,
   };
 }
@@ -153,6 +162,7 @@ function controller(
   };
   const now = () => (opts.current.now ?? Date.now)();
   let current: Session | undefined;
+  let seenVisit = opts.current.state().visit;
   let ticker: ReturnType<typeof setInterval> | undefined;
   let endWait: ReturnType<typeof setTimeout> | undefined;
 
@@ -178,7 +188,7 @@ function controller(
   const sendStopOnce = (s: Session): boolean => {
     if (s.stopSent) return true;
     const o = opts.current;
-    s.stopSent = o.live && o.send("voice.stop", { session: s.id }) !== undefined;
+    s.stopSent = o.state().live && o.send("voice.stop", { session: s.id }) !== undefined;
     return s.stopSent;
   };
   const abandon = (s: Session, p: VoicePhase) => {
@@ -260,7 +270,7 @@ function controller(
       return refuse({ kind: "note", text: UNSUPPORTED });
     }
     void ctx.resume().catch(() => undefined);
-    const id = o.live ? o.send("voice.start", { mode: o.mode ?? "SMART" }) : undefined;
+    const id = o.state().live ? o.send("voice.start", { mode: o.mode ?? "SMART" }) : undefined;
     if (id === undefined) {
       void ctx.close().catch(() => undefined);
       return refuse({ kind: "failed", text: NOT_SENT_OFFLINE });
@@ -306,10 +316,20 @@ function controller(
   return {
     start,
     stop,
-    keep: (writer: string | undefined, moved: boolean) => {
-      if (current !== undefined && current.id !== writer)
-        abandon(current, { kind: "note", text: DISCARDED });
-      else if (current === undefined && moved && shown.kind === "failed") show(IDLE);
+    /**
+     * After each event App took (Router ruling #108): a drop ends the session there, with no
+     * voice.stop and its text kept, so coming back does not revive it; a session App no longer
+     * lets write (the page left its draft) is abandoned; with none under way, a move takes away
+     * a failure said for the conversation before.
+     */
+    sync() {
+      const at = opts.current.state();
+      const moved = at.visit !== seenVisit;
+      seenVisit = at.visit;
+      const s = current;
+      if (s !== undefined && !at.live) end(s, { kind: "failed", text: CONNECTION_LOST });
+      else if (s !== undefined && s.id !== at.writer) abandon(s, { kind: "note", text: DISCARDED });
+      else if (s === undefined && moved && shown.kind === "failed") show(IDLE);
     },
     dismiss: () => {
       if (shown.kind === "note" || shown.kind === "failed") show(IDLE);
@@ -336,10 +356,6 @@ function controller(
         default:
           return;
       }
-    },
-
-    liveChanged(live: boolean) {
-      if (!live && current !== undefined) end(current, { kind: "failed", text: CONNECTION_LOST });
     },
 
     dispose() {

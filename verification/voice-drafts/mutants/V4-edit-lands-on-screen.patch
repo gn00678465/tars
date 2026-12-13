@@ -1,0 +1,11 @@
+--- a/apps/web/src/voice/drafts.ts
++++ b/apps/web/src/voice/drafts.ts
+@@ -128,7 +128,7 @@
+ export function reduceDrafts(d: Drafts, at: Screen, e: DraftEvent): Drafts {
+   switch (e.kind) {
+     case "typed":
+-      return { ...d, texts: put(d.texts, e.from.slot, e.text) };
++      return { ...d, texts: put(d.texts, at.slot, e.text) };
+     case "sent":
+       return { ...d, texts: put(d.texts, e.from.slot, "") };
+     case "voice_start": {

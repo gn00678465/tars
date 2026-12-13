@@ -34,18 +34,28 @@ function Probe({ o }: { o: VoiceOptions }) {
   return null;
 }
 
-type Props = Pick<VoiceOptions, "off" | "live" | "mode" | "micDelayMs">;
+type Props = Pick<VoiceOptions, "off" | "mode" | "micDelayMs"> & { readonly live: boolean };
 
 async function setup(initial: Partial<Props> = {}) {
   const sent: { kind: VoiceKind; p: Record<string, unknown>; id: string }[] = [];
   const texts: [string, boolean][] = [];
   let ended = 0;
-  const subscribers = new Set<(m: ServerMessage) => void>();
+  const subscribers = new Set<(m: ServerMessage | undefined) => void>();
   let props: Props = { off: undefined, live: true, ...initial };
+  const of = (kind: VoiceKind) => sent.filter((s) => s.kind === kind);
+  const startId = () => of("voice.start").at(-1)?.id ?? "";
+  // App's side: the last session started may write, until the page leaves it.
+  let left: string | undefined;
+  let visit = 0;
   const el = () => (
     <Probe
       o={{
         ...props,
+        state: () => ({
+          live: props.live,
+          writer: startId() === left ? undefined : startId() || undefined,
+          visit,
+        }),
         now: () => clock,
         send: (kind, p) => {
           const id = `v-${sent.length + 1}`;
@@ -62,8 +72,6 @@ async function setup(initial: Partial<Props> = {}) {
     />
   );
   const r = await render(el());
-  const of = (kind: VoiceKind) => sent.filter((s) => s.kind === kind);
-  const startId = () => of("voice.start").at(-1)?.id ?? "";
   const hear = (m: Record<string, unknown>) =>
     act(async () => {
       const full = { v: 2, id: `s-${Math.random()}`, re: startId(), ...m } as ServerMessage;
@@ -81,14 +89,22 @@ async function setup(initial: Partial<Props> = {}) {
     text: (t: string) => hear({ kind: "voice.text", p: { text: t } }),
     end: (p: Record<string, unknown>) => hear({ kind: "voice.end", p }),
     unmount: r.unmount,
+    /** App's state changes with one event, which the hook is told of. */
     set: async (p: Partial<Props>) => {
       props = { ...props, ...p };
       await r.rerender(el());
+      await act(async () => {
+        for (const on of subscribers) on(undefined);
+      });
     },
     leave: async (p: Partial<Props> = {}) => {
       props = { ...props, ...p };
+      left = startId();
+      visit += 1;
       await r.rerender(el());
-      await act(async () => voice.keep(undefined, true));
+      await act(async () => {
+        for (const on of subscribers) on(undefined);
+      });
     },
   };
 }
@@ -249,6 +265,16 @@ test("a failure says why; what was heard before it stays, not final", async () =
   expect(v.ended()).toBe(1);
   expect([kind(), said()]).toEqual(["failed", failureText("upstream", undefined)]);
   expect(audio.live()).toBe(0);
+});
+
+test("dismissed: a failure or a note goes back to idle; a session under way is not touched", async () => {
+  const v = await setup();
+  await listening(v);
+  await act(async () => voice.dismiss());
+  expect(kind()).toBe("listening");
+  await v.end({ state: "failed", reason: "upstream", costUsd: 0 });
+  await act(async () => voice.dismiss());
+  expect(kind()).toBe("idle");
 });
 
 test("no voice.end in time after the stop: said, the text left in the box", async () => {
