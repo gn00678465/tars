@@ -120,32 +120,34 @@ export function Figure({ chart, framed }: { chart: Chart; framed: boolean }) {
           pattern={`${id}-hatch`}
         />
       </div>
-      <table className="sr-only">
-        <caption>
-          {chart.title}
-          {unit === "" ? "" : `（單位：${unit}）`}
-        </caption>
-        <thead>
-          <tr>
-            <th scope="col">項目</th>
-            {chart.series.map((s) => (
-              <th scope="col" key={s.name}>
-                {s.name}
-              </th>
-            ))}
-          </tr>
-        </thead>
-        <tbody>
-          {chart.labels.map((label, i) => (
-            <tr key={i}>
-              <th scope="row">{label}</th>
+      <div className="sr-only">
+        <table>
+          <caption>
+            {chart.title}
+            {unit === "" ? "" : `（單位：${unit}）`}
+          </caption>
+          <thead>
+            <tr>
+              <th scope="col">項目</th>
               {chart.series.map((s) => (
-                <td key={s.name}>{cell(s.values[i] ?? null)}</td>
+                <th scope="col" key={s.name}>
+                  {s.name}
+                </th>
               ))}
             </tr>
-          ))}
-        </tbody>
-      </table>
+          </thead>
+          <tbody>
+            {chart.labels.map((label, i) => (
+              <tr key={i}>
+                <th scope="row">{label}</th>
+                {chart.series.map((s) => (
+                  <td key={s.name}>{cell(s.values[i] ?? null)}</td>
+                ))}
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
     </figure>
   );
 }

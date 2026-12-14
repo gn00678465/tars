@@ -101,7 +101,7 @@ test("the stock screen: filters, sort, palette and a card's detail all stay in t
   await press(head as Element);
   await until(() => expect(root.querySelector(".dash-detail .dash-facts")).not.toBeNull());
   expect(head?.getAttribute("aria-expanded")).toBe("true");
-  expect(root.querySelector(".dash-detail table.sr-only caption")?.textContent).toBe(
+  expect(root.querySelector(".dash-detail .sr-only > table caption")?.textContent).toBe(
     "US11 Vanguard S&P 500 收盤價（USD）",
   );
   const facts = () =>
@@ -145,6 +145,10 @@ test("a screen that is no stock board: sums, a bar chart and a table, framed as 
   expect(root.querySelector("figure.chart-card figcaption")?.textContent).toBe(
     "三大法人買賣超（近 20 個交易日）",
   );
+  expect(root.querySelector("figure.chart-card .sr-only > table caption")?.textContent).toBe(
+    "三大法人買賣超（近 20 個交易日）（單位：億元）",
+  );
+  expect(root.querySelector("table.sr-only")).toBeNull();
 });
 
 test("a screen the page cannot read is a line, not a blank", async () => {

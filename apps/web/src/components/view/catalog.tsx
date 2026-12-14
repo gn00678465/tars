@@ -830,23 +830,25 @@ const Sparkline = createComponentImplementation(apiOf("Sparkline"), ({ props }) 
       <div className="dash-detail-chart">
         <Vega spec={spec} height={220} label={description} />
       </div>
-      <table className="sr-only">
-        <caption>{label}</caption>
-        <thead>
-          <tr>
-            <th scope="col">日期</th>
-            <th scope="col">{str(props.valueLabel, "數值")}</th>
-          </tr>
-        </thead>
-        <tbody>
-          {points.map((p) => (
-            <tr key={p.d}>
-              <th scope="row">{p.d}</th>
-              <td>{p.c}</td>
+      <div className="sr-only">
+        <table>
+          <caption>{label}</caption>
+          <thead>
+            <tr>
+              <th scope="col">日期</th>
+              <th scope="col">{str(props.valueLabel, "數值")}</th>
             </tr>
-          ))}
-        </tbody>
-      </table>
+          </thead>
+          <tbody>
+            {points.map((p) => (
+              <tr key={p.d}>
+                <th scope="row">{p.d}</th>
+                <td>{p.c}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
     </>
   );
 });
