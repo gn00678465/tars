@@ -531,6 +531,29 @@ test("P3c: Shift+Enter is a new line, not a send; Enter keeps the focus in the b
   expect(document.activeElement).toBe(c.area);
 });
 
+test("on a touch screen the keyboard's return key is a new line; the send button sends", async () => {
+  vi.stubGlobal("matchMedia", (query: string) => ({
+    matches: query === "(pointer: coarse)",
+    addEventListener: () => undefined,
+    removeEventListener: () => undefined,
+  }));
+  try {
+    const c = await typing();
+    await c.type("第一行");
+    const enter = new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true });
+    await act(async () => {
+      c.area.dispatchEvent(enter);
+    });
+    // Not prevented: the browser puts the new line in.
+    expect([enter.defaultPrevented, c.sent]).toEqual([false, []]);
+    await c.type("第一行\n第二行");
+    await act(async () => button(c.root, "送出").click());
+    expect(c.sent).toEqual(["第一行\n第二行"]);
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
+
 test("P3c: each new focus number gives the box the focus; the same one again does not", async () => {
   const c = await typing({ focus: 0 });
   const other = document.body.appendChild(document.createElement("button"));
