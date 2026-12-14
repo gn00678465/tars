@@ -234,6 +234,7 @@ button:disabled:not(:where([data-slot])) {
   font-variant-numeric: tabular-nums;
 }
 
+/* On a wrapper, never on a <table>: Firefox leaves a caption outside the clipped table box, so it shows. */
 .sr-only {
   position: absolute;
   width: 1px;
