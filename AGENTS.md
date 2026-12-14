@@ -45,8 +45,8 @@ tars 指令在 `src/features/<名稱>/`。用法寫在使用它的 skill 或 pla
 - `tars-skills/`：tars 用的 skill，安裝 tars 時複製進使用者的資料目錄。
   - `upstream.json` 列出從外部複製的 skill。那些檔案和上游保持一致，不在這裡改。
 - `.agents/skills/`、`.claude/skills/`：開發用的 skill，不隨 tars 安裝。
-  - 外部的用 `npx skills@1.7.6 add <url> --skill <名稱> -a claude-code -a codex --copy -y` 安裝，來源鎖在 `skills-lock.json`。不手改。
-  - 自己寫的正本在 `.agents/skills/`。改完用 `npx skills@1.7.6 add ./.agents/skills/<名稱> -a claude-code --copy -y` 同步到 `.claude/skills/`。
+  - 外部的用 `npx skills@1.10.1 add <url> --skill <名稱> -a claude-code -a codex --copy -y` 安裝，來源鎖在 `skills-lock.json`。不手改。
+  - 自己寫的正本在 `.agents/skills/`。改完用 `npx skills@1.10.1 add ./.agents/skills/<名稱> -a claude-code --copy -y` 同步到 `.claude/skills/`。
   - 執行 `npx`（含 skill 要你跑的，例如 modern-web-guidance）時設 `npm_config_ignore_scripts=true`、`npm_config_min_release_age=7`、`DISABLE_TELEMETRY=1`。
 
 ## 約束
