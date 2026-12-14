@@ -2290,7 +2290,8 @@ describe("effort: the level beside the model, its menu, and what the message car
     const b = box(root);
     await b.type("/effort ");
     await b.press("Escape");
-    await b.press("Enter");
+    // A phone's return key is a new line: the send button sends it.
+    await act(async () => button(root, "送出").click());
     await frame();
     expect(menu()).not.toBeNull();
     expect(document.querySelector("#model-menu-title")?.textContent).toBe("模型");

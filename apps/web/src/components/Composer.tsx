@@ -64,6 +64,13 @@ export interface ComposerDraft {
  * under it: the run setup (mode, model), the context ring, the microphone and the send button,
  * which stops the turn while one runs. Its text is App's draft for the conversation on screen.
  */
+/**
+ * A touch screen's keyboard has no Shift+Enter, so there its return key is the only way to a new
+ * line and the send button sends. A tablet with a trackpad has a fine pointer and sends on Enter.
+ * jsdom has no matchMedia: there it is a desktop.
+ */
+const touch = () => typeof matchMedia === "function" && matchMedia("(pointer: coarse)").matches;
+
 export function Composer(props: {
   /** Each change gives the text box the focus: a new conversation was started. */
   focus?: number;
@@ -338,7 +345,7 @@ export function Composer(props: {
                 return apply(selected);
               }
             }
-            if (e.key === "Enter" && !e.shiftKey) {
+            if (e.key === "Enter" && !e.shiftKey && !touch()) {
               e.preventDefault();
               send();
             }
