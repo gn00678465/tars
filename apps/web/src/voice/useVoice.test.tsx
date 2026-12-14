@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import type { ServerMessage, VoiceMode } from "@tars/protocol";
+import { PROTOCOL_VERSION, type ServerMessage, type VoiceMode } from "@tars/protocol";
 import { act } from "react";
 import { afterEach, beforeAll, beforeEach, expect, test, vi } from "vite-plus/test";
 import { render } from "../render.ts";
@@ -74,7 +74,12 @@ async function setup(initial: Partial<Props> = {}) {
   const r = await render(el());
   const hear = (m: Record<string, unknown>) =>
     act(async () => {
-      const full = { v: 2, id: `s-${Math.random()}`, re: startId(), ...m } as ServerMessage;
+      const full = {
+        v: PROTOCOL_VERSION,
+        id: `s-${Math.random()}`,
+        re: startId(),
+        ...m,
+      } as ServerMessage;
       for (const on of subscribers) on(full);
     });
   return {

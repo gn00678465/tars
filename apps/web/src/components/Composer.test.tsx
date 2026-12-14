@@ -4,7 +4,7 @@ import { afterEach, beforeAll, expect, test, vi } from "vite-plus/test";
 import { button, render } from "../render.ts";
 import { composerBlocked, initial, runBusy, type State } from "../state.ts";
 import { Composer, type ComposerVoice } from "./Composer.tsx";
-import { skillInvocationText } from "@tars/protocol";
+import { PROTOCOL_VERSION, skillInvocationText } from "@tars/protocol";
 import type { Builtin, Skill } from "./slash.ts";
 import type { ServerMessage } from "@tars/protocol";
 import { installFakeAudio } from "../voice/fake-audio.ts";
@@ -626,7 +626,8 @@ async function voiced(
     });
   const hear = (kind: string, p: object, re = "v-1") =>
     act(async () => {
-      for (const on of subscribers) on({ v: 2, id: `s-${kind}`, re, kind, p } as ServerMessage);
+      for (const on of subscribers)
+        on({ v: PROTOCOL_VERSION, id: `s-${kind}`, re, kind, p } as ServerMessage);
     });
   const listen = async () => {
     await act(async () => mic()?.click());

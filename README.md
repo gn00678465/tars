@@ -22,7 +22,7 @@ flowchart LR
 - **本機端（`src/features/serve/`）**：常駐於擁有者電腦的 `tars serve`，持有所有對話、設定、知識庫與 keyring 金鑰，並自行驗證每個瀏覽器的 Access JWT。
 - **轉送層（`apps/web/worker/`）**：Cloudflare Worker 與 Durable Object，只負責驗證連線與轉送訊息，不儲存內容。
 - **網頁入口（`apps/web/src/`）**：React + Vite+（Tailwind 4 / Base UI / shadcn 元件）前端，用於對話、回覆提問卡、動作核准與瀏覽知識庫。
-- **共用協定（`packages/protocol/`）**：本機端、轉送層與網頁入口共用的訊息格式與版本驗證（目前協定版本為 v2）；修改訊息格式時三處需同步更新。
+- **共用協定（`packages/protocol/`）**：本機端、轉送層與網頁入口共用的訊息格式與版本驗證（目前協定版本為 v3）；修改訊息格式時三處需同步更新。
 
 ## 核心能力
 

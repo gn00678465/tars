@@ -7,7 +7,7 @@
 // of the step's events it delivered (a click on a button that is there and enabled, a message
 // handed to the page's socket): the oracle counts a coverage state only for those.
 
-import type { ServerMessage } from "@tars/protocol";
+import { PROTOCOL_VERSION, type ServerMessage } from "@tars/protocol";
 import { act } from "react";
 import { vi } from "vite-plus/test";
 import { App } from "../App.tsx";
@@ -186,7 +186,7 @@ export async function drive(
       failed: end({ state: "failed", text: heard, reason: "upstream" }),
       nack: { kind: "nack", p: { reason: NACK_REASONS[a.reason % NACK_REASONS.length] } },
     }[a.m];
-    receive({ v: 2, id: `s-${i}`, re: s.id, ...body } as ServerMessage);
+    receive({ v: PROTOCOL_VERSION, id: `s-${i}`, re: s.id, ...body } as ServerMessage);
     return true;
   };
   const delivered = (m: ServerMessage) => {
