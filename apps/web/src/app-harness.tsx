@@ -19,7 +19,7 @@ export const conv = (id: string, title: string) => ({
 /** The page loaded: hello, the relay online, two conversations listed. */
 export async function load() {
   const h = socketHarness();
-  const r = await render(<App socket={h.socket} now={h.now} />);
+  const r = await render(<App socket={h.socket} now={h.now} micDelayMs={0} />);
   await act(async () => h.last().ready());
   const receive = (m: ServerMessage) => act(async () => h.last().receive(m));
   await receive(server("relay.status", { online: true, localSince: 1 }));

@@ -67,6 +67,12 @@ import { pluginReduce, type McpCallback, type PluginEvent } from "./plugin/state
 import { type HaloHandle, ShockwaveHalo } from "./halo/Halo.tsx";
 import { useEffectSettings } from "./settings/effects.ts";
 
+/**
+ * How long after the press the microphone is asked for (the AuraChat prototype's value): on iOS
+ * Safari, opening the microphone stalls the page, so it waits until the halo has swept past.
+ */
+export const MIC_AFTER_HALO_MS = 560;
+
 /** The Plugin page and everything on it come only when it is opened (M4 D10). */
 const PluginPage = lazy(() => import("./components/plugin/PluginPage.tsx"));
 const PluginsPage = lazy(() => import("./components/plugin/PluginsPage.tsx"));
@@ -120,6 +126,7 @@ export function App({
   now,
   mcpCallback,
   assign = assignLocation,
+  micDelayMs = MIC_AFTER_HALO_MS,
 }: {
   socket: Socket;
   now: () => number;
@@ -127,6 +134,8 @@ export function App({
   mcpCallback?: McpCallback;
   /** Sends the browser to an authorization server; tests watch it. */
   assign?: (url: string) => void;
+  /** 0 where a test answers the microphone on the press itself. */
+  micDelayMs?: number;
 }) {
   // A reload comes back where the tab was (kept.ts): the conversation is opened after the hello,
   // the knowledge base once the local end says it has one.
@@ -1131,6 +1140,7 @@ export function App({
                         socket.send(kind, p, kind === "voice.start" ? state.conv : undefined),
                       subscribe: arrivals.take,
                       mode: effectSettings.transcription,
+                      micDelayMs,
                       onPress: (point) => halo.current?.trigger(point),
                     }}
                     {...(models === undefined

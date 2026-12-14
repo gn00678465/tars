@@ -116,7 +116,7 @@ export async function drive(
   const load = async () => {
     const page = socketHarness();
     pages.push(page);
-    const r = await render(<App socket={page.socket} now={page.now} />);
+    const r = await render(<App socket={page.socket} now={page.now} micDelayMs={0} />);
     root = r.root;
     unmount = r.unmount;
     await act(async () => page.last().ready());

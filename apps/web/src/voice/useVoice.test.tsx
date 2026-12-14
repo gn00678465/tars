@@ -185,6 +185,24 @@ test("micDelayMs holds the prompt that long; nothing flows before voice.ready", 
   await until(() => kind() === "listening");
 });
 
+test.each(["stop", "leave", "offline"] as const)(
+  "%s while the press waits for the halo: the microphone is never asked for, the audio closed",
+  async (how) => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const v = await setup({ micDelayMs: 500 });
+    await press();
+    await act(async () => vi.advanceTimersByTime(200));
+    if (how === "stop") await press();
+    else if (how === "leave") await v.leave();
+    else await v.set({ live: false });
+    await act(async () => vi.advanceTimersByTime(1000));
+    vi.useRealTimers();
+    await flush();
+    expect(audio.micRequests).toHaveLength(0);
+    expect(audio.contexts.every((c) => c.state === "closed")).toBe(true);
+  },
+);
+
 test("listening: the same-origin worklet, its chunks as voice.audio in base64, its loudness as level", async () => {
   const v = await setup();
   await listening(v);
