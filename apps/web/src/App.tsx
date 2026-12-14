@@ -65,6 +65,7 @@ import type { DrawnEvent } from "./drawn/state.ts";
 import { PLUGIN_KIT } from "./plugin/kit.ts";
 import { pluginReduce, type McpCallback, type PluginEvent } from "./plugin/state.ts";
 import { type HaloHandle, ShockwaveHalo } from "./halo/Halo.tsx";
+import { useEffectSettings } from "./settings/effects.ts";
 
 /** The Plugin page and everything on it come only when it is opened (M4 D10). */
 const PluginPage = lazy(() => import("./components/plugin/PluginPage.tsx"));
@@ -213,6 +214,7 @@ export function App({
   const effectsOn = state.effects === true;
   const setEffectsOn = (open: boolean) => dispatch({ type: "effects", open });
   const halo = useRef<HaloHandle>(null);
+  const [effectSettings] = useEffectSettings();
   // What the desktop's context and model sheets drop from.
   const ring = useRef<HTMLButtonElement>(null);
   /** The last decision sent, or press held back: which card was decided, and when on `now`. */
@@ -1128,6 +1130,8 @@ export function App({
                       send: (kind, p) =>
                         socket.send(kind, p, kind === "voice.start" ? state.conv : undefined),
                       subscribe: arrivals.take,
+                      mode: effectSettings.transcription,
+                      onPress: (point) => halo.current?.trigger(point),
                     }}
                     {...(models === undefined
                       ? {}

@@ -2,6 +2,8 @@
 import { act } from "react";
 import { afterEach, expect, test, vi } from "vite-plus/test";
 import { App } from "./App.tsx";
+import { drafted, press, VOICE_STATUS } from "./app-harness.tsx";
+import { installFakeAudio, removeFakeAudio } from "./voice/fake-audio.ts";
 import { fake2d, fakeFrames } from "./halo/fake.ts";
 import { render } from "./render.ts";
 import { EFFECTS_KEY } from "./settings/effects.ts";
@@ -9,6 +11,7 @@ import { server, socketHarness } from "./testing.ts";
 import { LIST, STATUS } from "./wiki/fixtures.ts";
 
 afterEach(() => {
+  removeFakeAudio();
   document.body.innerHTML = "";
   localStorage.clear();
   sessionStorage.clear();
@@ -193,4 +196,20 @@ test("at 1024px with the sidebar folded, the page offers the chat's 展開對話
   await act(async () => (byText("新對話") as HTMLButtonElement).click());
   expect(document.body.querySelector("main.fx-page")).toBeNull();
   expect(document.body.querySelector(".top-bar")).not.toBeNull();
+});
+
+test("the microphone plays the halo and starts in the transcription mode picked here", async () => {
+  fake2d();
+  fakeFrames();
+  localStorage.setItem(EFFECTS_KEY, JSON.stringify({ transcription: "VERBATIM" }));
+  installFakeAudio();
+  const p = await drafted();
+  await p.receive(server("status", VOICE_STATUS));
+  await settle();
+  const canvases = [...document.body.querySelectorAll(".app-shell > canvas.halo-canvas")];
+  expect(canvases.every((c) => (c as HTMLCanvasElement).hidden)).toBe(true);
+  await press(p);
+  await settle();
+  expect(p.asked("voice.start")?.p).toEqual({ mode: "VERBATIM" });
+  expect(canvases.filter((c) => !(c as HTMLCanvasElement).hidden)).toHaveLength(1);
 });

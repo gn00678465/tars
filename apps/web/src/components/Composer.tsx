@@ -34,6 +34,8 @@ export interface ComposerVoice {
   /** SMART unless given. */
   readonly mode?: VoiceMode;
   readonly micDelayMs?: number;
+  /** A session began from the microphone at this viewport point (its centre): the halo's start. */
+  readonly onPress?: (point: { readonly x: number; readonly y: number }) => void;
 }
 
 /** Why the microphone is off, as its title: the local end's reason in a few words (D12 7). */
@@ -127,10 +129,12 @@ export function Composer(props: {
     },
     onEnd: (session) => edit({ kind: "voice_over", session }),
   });
-  const pressMic = () => {
+  const pressMic = (mic: HTMLElement) => {
     const el = input.current;
     const session = voice.start();
     if (session === undefined) return;
+    const b = mic.getBoundingClientRect();
+    v?.onPress?.({ x: b.left + b.width / 2, y: b.top + b.height / 2 });
     edit({
       kind: "voice_start",
       session,
@@ -364,7 +368,7 @@ export function Composer(props: {
               title={micTitle(v.status, micOff)}
               disabled={micOff !== undefined || voice.phase.kind === "stopping"}
               aria-busy={voice.phase.kind === "stopping"}
-              onClick={pressMic}
+              onClick={(e) => pressMic(e.currentTarget)}
             >
               <Icon name="mic" size={16} />
             </button>
