@@ -1,0 +1,69 @@
+name: 🐛 錯誤回報 (Bug Report)
+description: 回報非預期的錯誤行為、崩潰或功能異常（僅需填寫 2 項核心資訊）
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        > 💡 **快速提示**：本表單只有 **2 個必填欄位**。送出前請先用上方搜尋欄確認是否已有相同回報。
+        > 🔒 這個 repo 是公開的。請勿貼上金鑰、token、私人網址、帳號或含個人資料的本機路徑，必要時改成 `<佔位符>`。
+
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: 問題現象與預期行為 (What happened & Expected behavior)
+      description: 請簡述實際發生的錯誤現象，以及原本預期的正確行為（可直接貼上截圖）。
+      placeholder: |
+        實際現象：在網頁按麥克風後，換到另一個對話，原本的草稿不見了。
+        預期行為：草稿留在原本的對話，回去時還看得到。
+    validations:
+      required: true
+
+  - type: textarea
+    id: repro
+    attributes:
+      label: 最小重現方式 (Minimal Reproduction)
+      description: 請提供以下任一種：(1) 可重現的指令、(2) 簡要操作步驟 1-2-3、(3) 最小的腳本或設定片段。
+      placeholder: |
+        1. 執行 `tars serve`，用手機開啟網頁
+        2. 在新對話輸入「測試」後按麥克風
+        3. 點側欄的另一個對話
+    validations:
+      required: true
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: 錯誤輸出與堆疊日誌 (Error Output / Stack Trace)
+      description: 若有終端機或瀏覽器 Console 的錯誤訊息，請直接貼上（會自動包成程式碼區塊）。貼上前請先移除金鑰與私人網址。
+      placeholder: 請貼上錯誤訊息或 Stack Trace...
+      render: text
+    validations:
+      required: false
+
+  - type: input
+    id: version
+    attributes:
+      label: 軟體與環境版本 (Version & Environment)
+      description: 請填入 tars 的版本或安裝時的 commit、作業系統，以及（若與網頁有關）瀏覽器與裝置。
+      placeholder: "例如：tars 0.0.1 (commit abc1234) / macOS（或 Linux）/ iPhone Safari"
+    validations:
+      required: false
+
+  - type: dropdown
+    id: area
+    attributes:
+      label: 受影響的模組區域 (Affected Area)
+      description: 若知道問題所屬的部分請選擇，可加速分流；不確定請保留預設值。
+      options:
+        - 不確定 / 通用 (Not sure)
+        - tars chat 與 agent (Chat / Agent)
+        - 遠端網頁 (Web / apps/web)
+        - 本機端與轉送 (tars serve / Relay)
+        - 腳本與沙盒 (Scripts / Sandbox)
+        - skill 與 playbook (Skills / Playbooks)
+        - 安裝、設定與資料移轉 (Install / Config / Transfer)
+      default: 0
+    validations:
+      required: false
