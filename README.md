@@ -4,6 +4,55 @@
 
 本文件以 `dev/0.0.2` 分支現況編寫，專有名詞以 [`GLOSSARY.md`](GLOSSARY.md) 為準。
 
+## Quick Start
+
+需要 Bun 1.4.x。要跑腳本庫的腳本，另外需要 `uv` 與 Python 3.12 以上：Linux 用 `/usr/bin/python3`，macOS 用 Homebrew 的 `/opt/homebrew/bin/python3`。
+
+### 新安裝
+
+```sh
+bun install --frozen-lockfile
+bun run build
+dist/tars install --soul ./SOUL.md --memory ./MEMORY.md
+tars llm key set anthropic
+tars models refresh
+tars chat
+```
+
+要從手機或其他電腦用網頁入口，照 [`apps/web/README.md`](apps/web/README.md) 的「首次設定」做。
+
+### 從另一台電腦搬過來
+
+舊電腦：
+
+```sh
+tars export ~/tars-export.tar.gz
+```
+
+新電腦（先匯入再安裝：`install` 不覆蓋匯入的 `SOUL.md` 與 `MEMORY.md`，反過來做則 `import` 會因檔案已存在而拒絕）：
+
+```sh
+bun install --frozen-lockfile
+bun run build
+dist/tars import ~/tars-export.tar.gz
+dist/tars install
+```
+
+匯出檔不含任何金鑰。`tars import` 結束時會列出要在新電腦重做的指令，逐一執行：
+
+| 項目 | 指令 |
+| --- | --- |
+| LLM 金鑰 | `tars llm key set <provider>` |
+| 腳本金鑰 | `tars secret set <名稱>`；Google 類的用 `tars secret login <名稱>` |
+| MCP server | `tars mcp sign-in <名稱>`，或在網頁的 Plugin 頁重新授權 |
+| 網頁入口的用戶端憑證 | 新電腦發一張新憑證，照 [`apps/web/README.md`](apps/web/README.md) 的「憑證輪替」做 |
+
+注意：
+
+- 同一張用戶端憑證同時只能有一台連上轉送層。新電腦的 `tars serve` 啟動前，先停掉舊電腦的。
+- `bun run deploy:web` 不會更新 Worker 的 secret。憑證指紋 `LINK_CERT_FINGERPRINTS` 要另外用 `npx wrangler secret put` 或在 Cloudflare 控制台更新。
+- `tars serve` 只在啟動時檢查通知腳本的金鑰。補設 `[notify]` 用的金鑰之後，重新啟動 `tars serve`。
+
 ## 系統架構
 
 tars 由「本機端」、「轉送層」與「網頁入口」組成，並透過共用協定銜接：
@@ -31,7 +80,7 @@ flowchart LR
 - **沙盒腳本庫與核准機制**：外部服務腳本不隨安裝內附，由擁有者在終端通過三道關「入庫核可」後進庫，於 `@anthropic-ai/sandbox-runtime` 沙盒內執行，並依影響等級（`read-only`、`local-write`、`external-write`）、核准模式（Manual / Auto / 全面放行）與危險清單控制是否出核准卡。
 - **Plugin 與 Remote MCP**：支援隨 tars 安裝的內建 Pi extension（Plugin），以及經由 HTTPS + OAuth 2.1 連接並釘選 `tools/list` SHA-256 的 Remote MCP server。
 - **記憶與知識庫**：管理長期記憶（`MEMORY.md`）與可由 Obsidian 開啟的本機知識庫（`wiki/`，對話僅開放唯讀查詢，`tars wiki sync` 限擁有者終端執行）。
-- **資料移轉**：支援跨平台匯出與匯入（`src/features/transfer/`）。
+- **資料移轉**：支援跨平台匯出與匯入（`src/features/transfer/`）。匯出檔不含金鑰，見上方「從另一台電腦搬過來」。
 
 ## 目錄結構
 
@@ -69,16 +118,17 @@ flowchart LR
 | --- | --- |
 | `bun run check` 完整檢查 | `gitleaks`、`osv-scanner`（格式化 `oxfmt` 與 lint `oxlint` 由 devDependencies 提供） |
 | `apps/web/tools/visual/*.ts` 視覺與無障礙檢查 | 本機 Chromium（預設 `/usr/bin/chromium`，可用 `CHROMIUM` 環境變數覆寫） |
-| `tars serve` 本機常駐 | 已登入的桌面 session 與作業系統 keyring；Linux 為 D-Bus + 已解鎖的 gnome-keyring |
+| `tars serve` 本機常駐 | 已登入的桌面 session 與作業系統 keyring；Linux 為 D-Bus + 已解鎖的 gnome-keyring，macOS 為已解鎖的 login keychain |
+| 腳本庫的腳本 | `uv`、Python 3.12 以上（Linux `/usr/bin/python3`，macOS `/opt/homebrew/bin/python3`） |
 | 重新產生網頁圖示 | `rsvg-convert`、ImageMagick（`magick`） |
 
 ### 作業系統支援範圍
 
-日常使用與完整驗證目前只在 Linux 上進行。macOS 與 Windows 上已有驗證的只有資料移轉：`.github/workflows/transfer-xplat.yml` 在三個平台跑匯出匯入測試，並把 Linux 的匯出檔拿到 macOS 與 Windows 匯入。
+Linux 與 macOS 都可以日常使用。macOS（Apple Silicon）上 `bun test test/ packages/protocol/test/` 全部通過，記帳、腳本沙盒、`tars claude`、`tars agy`、`tars serve` 與網頁入口都實際用過；CI 只跑 Linux。Windows 上已驗證的只有資料移轉：`.github/workflows/transfer-xplat.yml` 在三個平台跑匯出匯入測試，並把 Linux 的匯出檔拿到 macOS 與 Windows 匯入。
 
 金鑰存進作業系統 keyring（`src/core/secrets.ts`）：Linux 經 `Bun.secrets` 存進 Secret Service；macOS 經 `/usr/bin/security` 存進 login keychain（`src/core/keychain.ts`），keychain 信任的是 `security` 而不是每次建置都不同的 tars，所以更新 tars 不必重新允許。macOS 上腳本沙盒改用 sandbox-runtime 的 Seatbelt，並需要 Homebrew 的 `python3`（`/opt/homebrew/bin/python3`）；Windows 上能否執行腳本尚未驗證。
 
-## 快速開始
+## 建置與常用指令
 
 ### 1. 安裝依賴與執行檢查
 

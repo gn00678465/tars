@@ -181,13 +181,14 @@ cp <ASSETS>/tars-sprite-wheel.svg <ASSETS>/tars-sprite-idle.svg src/assets/
 除了重啟 `tars serve` 的那幾秒，網頁一直能用。
 
 1. 在 Cloudflare 發新的用戶端憑證 B。
-2. 把 B 的指紋加進 Worker 的 `LINK_CERT_FINGERPRINTS`（逗號分隔，這時舊的 A 與 B 都接受），重新部署。
+2. 把 B 的指紋加進 Worker 的 `LINK_CERT_FINGERPRINTS`（逗號分隔，這時舊的 A 與 B 都接受）：`npx wrangler secret put LINK_CERT_FINGERPRINTS`，或在控制台編輯這個 secret 後按「部署」。`bun run deploy:web` 只帶變數，不會改到它。
 3. `tars link setup --cert <B 的憑證檔> --key <B 的私鑰檔>`，成功後刪掉 B 的私鑰檔。
 4. 重啟 `tars serve`。
 5. `tars link status`：指紋是 B 的。`tars serve status`：已連上。
 6. 從 `LINK_CERT_FINGERPRINTS` 移除 A 的指紋，重新部署。在 Cloudflare 撤銷 A。
 
 - 憑證到期前 30 天，`tars link status` 開始警告。
+- 用 curl 測 `<LINK_HOST>` 時，網域的封鎖規則會擋 `User-Agent` 含 `curl` 的請求，回 Cloudflare 的 403 頁面。換一個 `User-Agent` 再測：通過 mTLS 但指紋不在清單上時，回的是 Worker 的純文字 `forbidden`。
 - 私鑰外洩時不用等輪替，直接在 Cloudflare 撤銷，再照上面發新的。
 
 ## 被另一台取代時
