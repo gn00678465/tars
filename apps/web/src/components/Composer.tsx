@@ -156,7 +156,9 @@ export function Composer(props: {
     return () => cancelAnimationFrame(frame);
   }, [finalNo]);
   const listening = voice.phase.kind === "listening";
-  const voicing = listening || voice.phase.kind === "connecting" || voice.phase.kind === "stopping";
+  // From the press on: the owner sees at once that the microphone is theirs, before it is ready.
+  const live = listening || voice.phase.kind === "connecting";
+  const voicing = live || voice.phase.kind === "stopping";
   const { onVoicing } = props;
   useEffect(() => {
     onVoicing?.(voicing);
@@ -295,7 +297,7 @@ export function Composer(props: {
         </div>
       )}
       {/* shadcn's Input Group: the box, the text that grows with its lines, the toolbar. */}
-      <InputGroup className={listening ? "box voice-halo" : "box"}>
+      <InputGroup className={live ? "box voice-halo" : "box"}>
         <InputGroupTextarea
           id="composer-input"
           ref={input}
@@ -343,14 +345,16 @@ export function Composer(props: {
           {props.setup}
           <span className="sp" />
           {voicing ? null : props.ring}
-          {v?.status === undefined ? null : listening || voice.phase.kind === "connecting" ? (
+          {v?.status === undefined ? null : live ? (
             <button
               className="icon-btn mic live"
               type="button"
               aria-label="停止錄音"
               onClick={voice.stop}
             >
-              <Icon name="stop" size={16} />
+              <span className="disc">
+                <Icon name="stop" size={14} />
+              </span>
             </button>
           ) : (
             <button
@@ -408,7 +412,7 @@ function VoiceLine({ voice }: { voice: Voice }) {
             <i />
             <i />
           </span>
-          <span>{LISTENING}</span>
+          <span className="now">{LISTENING}</span>
         </>
       ) : phase.kind === "stopping" ? (
         <span>{STOPPING}</span>
@@ -417,7 +421,7 @@ function VoiceLine({ voice }: { voice: Voice }) {
       ) : phase.kind === "idle" ? null : (
         <>
           <span className="said">{phase.text}</span>
-          <button className="btn ghost slim" type="button" onClick={voice.dismiss}>
+          <button className="btn slim" type="button" onClick={voice.dismiss}>
             關閉
           </button>
         </>

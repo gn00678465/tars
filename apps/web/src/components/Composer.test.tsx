@@ -598,7 +598,7 @@ async function voiced(
           Manual
         </button>
       }
-      ring={<button className="ring" type="button" aria-label="Context 已用 24%" />}
+      ring={<button className="ctx-ring" type="button" aria-label="Context 已用 24%" />}
       voice={{
         status,
         live,
@@ -671,13 +671,22 @@ async function voiced(
   };
 }
 
+test("the press shows at once: the halo and the filled stop button before the microphone is ready", async () => {
+  const c = await voiced({ ready: true });
+  await act(async () => c.mic()?.click());
+  expect(c.voiceSent.map((s) => s.kind)).toEqual(["voice.start"]);
+  expect(c.root.querySelector(".box")?.classList.contains("voice-halo")).toBe(true);
+  expect(c.stop()?.querySelector(".disc")).not.toBeNull();
+  expect(c.root.querySelector(".ctx-ring")).toBeNull();
+});
+
 test("desktop-01: the toolbar left to right: the setup, room, the ring, the microphone, send", async () => {
   const c = await voiced({ ready: true });
   const tools = c.root.querySelector(".tools") as HTMLElement;
   expect([...tools.children].map((e) => e.className || e.getAttribute("aria-label"))).toEqual([
     "pill",
     "sp",
-    "ring",
+    "ctx-ring",
     "icon-btn mic",
     "send",
   ]);
@@ -696,7 +705,7 @@ test("T131(a): listening: the halo, five bars and the line word for word; the st
   expect(c.mic()).toBeNull();
   expect(c.stop()?.textContent).toBe("");
   expect(button(c.root, "送出").disabled).toBe(true);
-  expect(c.root.querySelector(".ring")).toBeNull();
+  expect(c.root.querySelector(".ctx-ring")).toBeNull();
   // Bars and halo move by class rules and keyframes alone (CSP, D13).
   expect(c.root.querySelector("[style]")).toBeNull();
   await act(async () => c.stop()?.click());

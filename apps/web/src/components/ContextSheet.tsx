@@ -40,7 +40,7 @@ export function ContextRing(props: {
   return (
     <button
       ref={props.ref}
-      className="ring"
+      className="ctx-ring"
       type="button"
       aria-label={`Context 已用 ${about(c)}${pct}%`}
       aria-haspopup="dialog"
