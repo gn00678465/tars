@@ -103,7 +103,8 @@
   background: var(--warn);
   flex: none;
 }
-.composer .ring,
+/* Not "ring": Tailwind generates a .ring utility, a 1px box-shadow around the button. */
+.composer .ctx-ring,
 .composer .mic {
   width: 32px;
   height: 32px;
@@ -117,25 +118,54 @@
   color: var(--fg-2);
   cursor: pointer;
 }
-.composer .ring:hover {
+.composer .ctx-ring:hover {
   background: var(--raised-2);
 }
-.composer .ring .track {
+.composer .ctx-ring .track {
   fill: none;
   stroke: var(--line-strong);
   stroke-width: 2.5;
 }
-.composer .ring .fill {
+.composer .ctx-ring .fill {
   fill: none;
   stroke: var(--fg-2);
   stroke-width: 2.5;
 }
-.composer .ring .fill.warn,
-.composer .ring .fill.error {
+.composer .ctx-ring .fill.warn,
+.composer .ctx-ring .fill.error {
   stroke: var(--warn);
 }
-.composer .mic.live {
-  color: var(--fg);
+/* Recording, from the press on: a filled disc, as send's, so it reads as the control in use. */
+.composer .mic.live .disc {
+  position: relative;
+  width: 32px;
+  height: 32px;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  background: var(--fg);
+  color: var(--ink);
+}
+.composer .mic.live .disc::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: 50%;
+  border: 2px solid var(--fg);
+  opacity: 0;
+  @media (prefers-reduced-motion: no-preference) {
+    animation: mic-live 1.6s ease-out infinite;
+  }
+}
+@keyframes mic-live {
+  0% {
+    opacity: 0.6;
+    transform: scale(1);
+  }
+  100% {
+    opacity: 0;
+    transform: scale(1.45);
+  }
 }
 .composer .mic:disabled {
   color: var(--fg-3);
@@ -170,7 +200,7 @@
   background: var(--raised-2);
   color: var(--fg-3);
 }
-.composer .ring:focus-visible,
+.composer .ctx-ring:focus-visible,
 .composer .mic:focus-visible,
 .composer .send:focus-visible {
   outline: none;
@@ -260,7 +290,7 @@
 
 /* Voice (D12 7, D13): the halo breathes in its shadow's opacity only; five bars rise and fall. */
 .composer .box.voice-halo {
-  border-color: var(--fg-2);
+  border-color: var(--fg);
   box-shadow:
     0 0 0 1px rgb(229 229 229 / 0.22),
     0 0 22px 2px rgb(229 229 229 / 0.14),
@@ -281,25 +311,29 @@
   flex-wrap: wrap;
   gap: 8px;
   padding-top: 2px;
-  font-size: 12px;
-  color: var(--fg-3);
+  font-size: 13px;
+  color: var(--fg-2);
+}
+.composer .voice-line .now {
+  color: var(--fg);
 }
 /* Kept while empty, a live region that stays; the box's gap is taken back. */
 .composer .voice-line:empty {
   margin-top: -6px;
   padding: 0;
 }
-.composer .voice-line.failed .said {
-  color: var(--warn);
-}
 .composer .voice-line .said {
   flex: 1 1 12em;
   min-width: 0;
+  color: var(--fg);
+}
+.composer .voice-line.failed .said {
+  color: var(--warn);
 }
 .composer .voice-line .btn {
   height: 32px;
-  padding: 0 10px;
-  font-size: 12px;
+  padding: 0 12px;
+  font-size: 13px;
 }
 .voice-bars {
   display: inline-flex;
@@ -854,7 +888,7 @@
   .composer .pill.warn-active svg {
     display: none;
   }
-  .composer .ring,
+  .composer .ctx-ring,
   .composer .mic {
     width: 40px;
     height: 44px;

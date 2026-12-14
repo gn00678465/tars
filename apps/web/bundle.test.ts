@@ -16,11 +16,11 @@ import { assetsInlineLimit } from "./headers.ts";
  * Measured 248,474 after the redesign, with the mode and model menus, the full-access
  * confirmation, the recorder and the MCP page in lazy chunks; 251,322 with chart_show, its
  * drawing in a lazy chunk; 253,623 with dashboard_show; 254,947 with reviews and drawn inputs
- * read in parts.
+ * read in parts; 257,001 with streamed voice and the halo played from the microphone.
  * Measured by this file's own build, which leaves out the Cloudflare and _headers plugins: they
  * do not change the page's chunks.
  */
-const FIRST_LOAD_LIMIT = Math.ceil(254_947 / 1000) * 1000 + 2000;
+const FIRST_LOAD_LIMIT = Math.ceil(257_001 / 1000) * 1000 + 2000;
 
 /** Strings only zod 3 has, and only zod 4 has (research/a2ui_proto_result.md, Zod 4 (4)). */
 const ZOD3 = "Unrecognized key(s) in object";
@@ -185,11 +185,11 @@ test("every file under /assets/ is named by its hash, so _headers may cache it a
   expect(pub.filter((f) => f === "assets" || f.startsWith("assets/"))).toEqual([]);
 });
 
-test("T132 voice/record.ts, the Plugin page and the run setup's menus come only by import()", () => {
+test("T132 voice/capture.ts, the Plugin page and the run setup's menus come only by import()", () => {
   const first = firstLoad();
   const late = later();
-  // record.ts's own format string; the mode menu's full-access confirm; the MCP page's button.
-  for (const marker of ["audio/webm;codecs=opus", "開啟全面放行", "建立並前往授權"]) {
+  // capture.ts's worklet path; the mode menu's full-access confirm; the MCP page's button.
+  for (const marker of ["/voice-pcm.js", "開啟全面放行", "建立並前往授權"]) {
     for (const src of first)
       expect(js.get(src)?.includes(marker), `${marker} in ${src}`).toBe(false);
     expect(

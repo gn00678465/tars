@@ -1,0 +1,10 @@
+--- a/apps/web/src/voice/drafts.ts
++++ b/apps/web/src/voice/drafts.ts
+@@ -93,7 +93,6 @@
+   return {
+     ...d,
+     texts: text === undefined ? d.texts : put(put(d.texts, NEW_SLOT, ""), to, text),
+-    ...(writing?.slot === NEW_SLOT ? { writing: { ...writing, slot: to } } : {}),
+     ...(caret?.slot === NEW_SLOT ? { caret: { ...caret, slot: to } } : {}),
+   };
+ }

@@ -30,7 +30,7 @@ import {
   scriptStateResult,
 } from "./script.ts";
 import { textPart } from "./part.ts";
-import { voiceResult } from "./voice.ts";
+import { voiceEnd, voiceText } from "./voice.ts";
 import { wikiList, wikiPage, wikiSearch, wikiSource, wikiStatus } from "./wiki.ts";
 
 /** answered only for a question card (M5-D15). */
@@ -165,8 +165,10 @@ export const serverMessage = z.discriminatedUnion("kind", [
         .max(MAX_CONVERSATION_ALLOWS),
     }),
   ),
-  /** The answer to voice.transcribe, only to the page that asked. */
-  envelope("voice.result", voiceResult),
+  /** A voice session's answers (voice.ts), only to the page that started it, re = its voice.start. */
+  envelope("voice.ready", z.strictObject({})),
+  envelope("voice.text", voiceText),
+  envelope("voice.end", voiceEnd),
   /** A compaction the owner asked for: once when it starts, once when it ends. */
   envelope(
     "compact",

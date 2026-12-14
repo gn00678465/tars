@@ -1,406 +1,639 @@
 // @vitest-environment jsdom
-import { VOICE_AUDIO_BYTES, VOICE_SECONDS } from "@tars/protocol";
+import { PROTOCOL_VERSION, type ServerMessage, type VoiceMode } from "@tars/protocol";
 import { act } from "react";
 import { afterEach, beforeAll, beforeEach, expect, test, vi } from "vite-plus/test";
 import { render } from "../render.ts";
-import { DISCARDED, EMPTY, TOO_SHORT, UNSUPPORTED } from "./text.ts";
+import { FLUSH_WAIT_MS, WORKLET_NAME, WORKLET_URL } from "./capture.ts";
+import { type FakeAudio, installFakeAudio, removeFakeAudio } from "./fake-audio.ts";
 import {
-  type Recording,
+  CONNECTION_LOST,
+  DISCARDED,
+  failureText,
+  HEARD_NOTHING,
+  micError,
+  NO_END,
+  NOT_SENT_OFFLINE,
+  refusedText,
+  UNSUPPORTED,
+} from "./text.ts";
+import {
+  AUTO_STOP_MS,
+  END_WAIT_MS,
   useVoice,
   type Voice,
+  type VoiceKind,
   type VoiceOptions,
-  type VoiceReply,
 } from "./useVoice.ts";
-
-/** A MediaRecorder the test drives: chunks are what it hands over, stop() flushes them. */
-class FakeRecorder {
-  static last: FakeRecorder | undefined;
-  static supported = new Set(["audio/webm;codecs=opus"]);
-  static isTypeSupported = (m: string) => FakeRecorder.supported.has(m);
-  /** Where it throws, as when the stream went inactive after the prompt. */
-  static refuse: "construct" | "start" | undefined;
-  state: "inactive" | "recording" = "inactive";
-  ondataavailable: ((e: { data: Blob }) => void) | null = null;
-  onstop: (() => void) | null = null;
-  onerror: (() => void) | null = null;
-  timeslice: number | undefined;
-  constructor(
-    readonly stream: unknown,
-    readonly options: { mimeType: string; audioBitsPerSecond: number },
-  ) {
-    if (FakeRecorder.refuse === "construct") throw new DOMException("no", "NotSupportedError");
-    FakeRecorder.last = this;
-  }
-  start(timeslice?: number) {
-    if (FakeRecorder.refuse === "start") throw new DOMException("inactive", "NotSupportedError");
-    this.timeslice = timeslice;
-    this.state = "recording";
-  }
-  emit(bytes: number) {
-    this.ondataavailable?.({ data: new Blob([new Uint8Array(bytes).fill(1)]) });
-  }
-  stop() {
-    if (this.state === "inactive") return;
-    this.state = "inactive";
-    queueMicrotask(() => this.onstop?.());
-  }
-}
-
-/** getUserMedia that waits for the test; every stream has two tracks that say if they stopped. */
-function media() {
-  const waiting: ((deny?: string) => void)[] = [];
-  const tracks: { stopped: boolean }[] = [];
-  let asked = 0;
-  Object.defineProperty(navigator, "mediaDevices", {
-    configurable: true,
-    value: {
-      getUserMedia: () =>
-        new Promise((done, fail) => {
-          asked++;
-          waiting.push((deny) => {
-            if (deny !== undefined) return fail(new DOMException("no", deny));
-            const mine = [{ stopped: false }, { stopped: false }];
-            tracks.push(...mine);
-            done({ getTracks: () => mine.map((t) => ({ stop: () => void (t.stopped = true) })) });
-          });
-        }),
-    },
-  });
-  return {
-    asked: () => asked,
-    tracks,
-    live: () => tracks.filter((t) => !t.stopped).length,
-    /** Answers every prompt open, then lets the recorder start. */
-    answer: async (deny?: string) => {
-      await until(() => waiting.length > 0);
-      await act(async () => waiting.splice(0).forEach((w) => w(deny)));
-      await flush();
-    },
-  };
-}
 
 let clock = 0;
 let voice: Voice;
-let m: ReturnType<typeof media>;
+let audio: FakeAudio;
 
 function Probe({ o }: { o: VoiceOptions }) {
   voice = useVoice(o);
   return null;
 }
 
-type Props = Pick<VoiceOptions, "off" | "live" | "view" | "reply">;
+type Props = Pick<VoiceOptions, "off" | "mode" | "micDelayMs"> & { readonly live: boolean };
 
 async function setup(initial: Partial<Props> = {}) {
-  const sent: Recording[] = [];
-  const texts: string[] = [];
-  let props: Props = { off: undefined, live: true, view: 0, reply: undefined, ...initial };
+  const sent: { kind: VoiceKind; p: Record<string, unknown>; id: string }[] = [];
+  const texts: [string, boolean][] = [];
+  let ended = 0;
+  const subscribers = new Set<(m: ServerMessage | undefined) => void>();
+  let props: Props = { off: undefined, live: true, ...initial };
+  const of = (kind: VoiceKind) => sent.filter((s) => s.kind === kind);
+  const startId = () => of("voice.start").at(-1)?.id ?? "";
+  // App's side: the last session started may write, until the page leaves it.
+  let left: string | undefined;
+  let visit = 0;
   const el = () => (
     <Probe
       o={{
         ...props,
+        state: () => ({
+          live: props.live,
+          writer: startId() === left ? undefined : startId() || undefined,
+          visit,
+        }),
         now: () => clock,
-        send: (r) => {
-          sent.push(r);
-          return `v-${sent.length}`;
+        send: (kind, p) => {
+          const id = `v-${sent.length + 1}`;
+          sent.push({ kind, p: p as Record<string, unknown>, id });
+          return id;
         },
-        onText: (t) => texts.push(t),
+        subscribe: (on) => {
+          subscribers.add(on);
+          return () => void subscribers.delete(on);
+        },
+        onText: (_, t, final) => void texts.push([t, final]),
+        onEnd: () => void ended++,
       }}
     />
   );
   const r = await render(el());
+  const hear = (m: Record<string, unknown>) =>
+    act(async () => {
+      const full = {
+        v: PROTOCOL_VERSION,
+        id: `s-${Math.random()}`,
+        re: startId(),
+        ...m,
+      } as ServerMessage;
+      for (const on of subscribers) on(full);
+    });
   return {
     sent,
+    of,
     texts,
+    started: () => of("voice.start").length,
+    ended: () => ended,
+    startId,
+    hear,
+    ready: () => hear({ kind: "voice.ready", p: {} }),
+    text: (t: string) => hear({ kind: "voice.text", p: { text: t } }),
+    end: (p: Record<string, unknown>) => hear({ kind: "voice.end", p }),
     unmount: r.unmount,
+    /** App's state changes with one event, which the hook is told of. */
     set: async (p: Partial<Props>) => {
       props = { ...props, ...p };
       await r.rerender(el());
+      await act(async () => {
+        for (const on of subscribers) on(undefined);
+      });
+    },
+    leave: async (p: Partial<Props> = {}) => {
+      props = { ...props, ...p };
+      left = startId();
+      visit += 1;
+      await r.rerender(el());
+      await act(async () => {
+        for (const on of subscribers) on(undefined);
+      });
     },
   };
 }
 
 const flush = () => act(async () => new Promise((r) => setTimeout(r, 0)));
-/** Turns the event loop until `done`: the first press loads record.ts with import(). */
 async function until(done: () => boolean) {
   for (let i = 0; i < 100 && !done(); i++) await flush();
   expect(done()).toBe(true);
 }
-const press = () => act(async () => voice.toggle());
+const press = () =>
+  act(async () => {
+    if (["connecting", "listening", "stopping"].includes(voice.phase.kind)) voice.stop();
+    else voice.start();
+  });
 const kind = () => voice.phase.kind;
-const text = () => ("text" in voice.phase ? voice.phase.text : "");
+const said = () => ("text" in voice.phase ? voice.phase.text : "");
 
-/** Press, grant, then record `ms` with one chunk of `bytes` and press again. */
-async function record(bytes = 4_000, ms = 3_000) {
+async function listening(v: Awaited<ReturnType<typeof setup>>) {
   await press();
-  await m.answer();
-  expect(kind()).toBe("recording");
-  FakeRecorder.last?.emit(bytes);
-  clock += ms;
-  await press();
-  await flush();
-  await flush();
+  await v.ready();
+  await until(() => kind() === "listening");
 }
 
-const ok = (re: string, t: string): VoiceReply => ({
-  re,
-  result: { state: "ok", text: t, costUsd: 0.001 },
-});
-
 beforeAll(async () => {
-  await import("./record.ts");
+  await import("./capture.ts");
 });
 
 beforeEach(() => {
   clock = 1_000;
-  FakeRecorder.last = undefined;
-  FakeRecorder.refuse = undefined;
-  FakeRecorder.supported = new Set(["audio/webm;codecs=opus"]);
-  (globalThis as { MediaRecorder?: unknown }).MediaRecorder = FakeRecorder;
-  m = media();
+  audio = installFakeAudio();
 });
 
 afterEach(() => {
   vi.useRealTimers();
 });
 
-test("T131 success: one press records webm/opus at 24 kbps in 1 s chunks; the text goes to onText and is not sent", async () => {
-  const h = await setup();
+test("a press: voice.start with the mode, an AudioContext made in the press, the microphone asked for at once", async () => {
+  const v = await setup({ mode: "VERBATIM" });
   await press();
-  expect(kind()).toBe("asking");
-  await m.answer();
-  expect(kind()).toBe("recording");
-  expect(FakeRecorder.last?.options).toEqual({
-    mimeType: "audio/webm;codecs=opus",
-    audioBitsPerSecond: 24_000,
+  expect(v.of("voice.start").map((s) => s.p)).toEqual([{ mode: "VERBATIM" }]);
+  expect(audio.contexts).toHaveLength(1);
+  expect(kind()).toBe("connecting");
+  await until(() => audio.micRequests.length === 1);
+  expect(audio.micRequests[0]).toEqual({
+    audio: {
+      channelCount: 1,
+      echoCancellation: true,
+      noiseSuppression: true,
+      autoGainControl: true,
+    },
   });
-  expect(FakeRecorder.last?.timeslice).toBe(1000);
-  FakeRecorder.last?.emit(4_000);
-  clock += 3_000;
+});
+
+test.each([undefined, "SMART"] as const)("mode %s: SMART goes", async (mode?: VoiceMode) => {
+  const v = await setup(mode === undefined ? {} : { mode });
   await press();
-  await until(() => h.sent.length === 1);
-  expect(h.sent[0]).toMatchObject({ format: "webm", durationMs: 3_000 });
-  expect(atob(h.sent[0]!.audio)).toHaveLength(4_000);
-  expect(m.live()).toBe(0);
-  expect(kind()).toBe("transcribing");
-  await h.set({ reply: ok("v-1", "跑 git status") });
-  expect(h.texts).toEqual(["跑 git status"]);
+  expect(v.of("voice.start")[0]?.p).toEqual({ mode: "SMART" });
+});
+
+test("micDelayMs holds the prompt that long; nothing flows before voice.ready", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout"] });
+  const v = await setup({ micDelayMs: 500 });
+  await press();
+  expect(audio.micRequests).toHaveLength(0);
+  await act(async () => vi.advanceTimersByTime(499));
+  expect(audio.micRequests).toHaveLength(0);
+  await act(async () => vi.advanceTimersByTime(1));
+  expect(audio.micRequests).toHaveLength(1);
+  vi.useRealTimers();
+  await flush();
+  expect(audio.modules).toEqual([]);
+  await v.ready();
+  await until(() => kind() === "listening");
+});
+
+test.each(["stop", "leave", "offline"] as const)(
+  "%s while the press waits for the halo: the microphone is never asked for, the audio closed",
+  async (how) => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const v = await setup({ micDelayMs: 500 });
+    await press();
+    await act(async () => vi.advanceTimersByTime(200));
+    if (how === "stop") await press();
+    else if (how === "leave") await v.leave();
+    else await v.set({ live: false });
+    await act(async () => vi.advanceTimersByTime(1000));
+    vi.useRealTimers();
+    await flush();
+    expect(audio.micRequests).toHaveLength(0);
+    expect(audio.contexts.every((c) => c.state === "closed")).toBe(true);
+  },
+);
+
+test("listening: the same-origin worklet, its chunks as voice.audio in base64, its loudness as level", async () => {
+  const v = await setup();
+  await listening(v);
+  expect(audio.modules).toEqual([WORKLET_URL]);
+  expect(audio.nodes.map((n) => n.name)).toEqual([WORKLET_NAME]);
+  await act(async () => audio.chunk(3_200, 0.25));
+  expect(v.of("voice.audio").map((s) => s.p)).toEqual([
+    { session: v.startId(), data: btoa(String.fromCharCode(...new Uint8Array(3_200).fill(7))) },
+  ]);
+  expect(voice.level).toBe(0.25);
+});
+
+test("text comes into the box as it is heard; voice.end done gives the final text and lets the microphone go", async () => {
+  const v = await setup();
+  await listening(v);
+  await v.text("午餐");
+  await v.text("午餐一百");
+  await press();
+  expect(kind()).toBe("stopping");
+  expect(v.of("voice.stop").map((s) => s.p)).toEqual([{ session: v.startId() }]);
+  await act(async () => audio.chunk());
+  expect(v.of("voice.audio")).toEqual([]);
+  expect(audio.live()).toBe(0);
+  expect(audio.contexts[0]?.state).toBe("closed");
+  expect(voice.level).toBe(0);
+  await v.end({ state: "done", text: "午餐一百二十元", costUsd: 0.001 });
+  expect(v.texts).toEqual([
+    ["午餐", false],
+    ["午餐一百", false],
+    ["午餐一百二十元", true],
+  ]);
   expect(kind()).toBe("idle");
 });
 
-test("T131 m4a: without webm/opus it records AAC in MP4 and sends it as m4a", async () => {
-  FakeRecorder.supported = new Set(["audio/mp4;codecs=mp4a.40.2"]);
-  const h = await setup();
-  await record();
-  expect(FakeRecorder.last?.options.mimeType).toBe("audio/mp4;codecs=mp4a.40.2");
-  expect(h.sent[0]?.format).toBe("m4a");
+test("stop: the worklet's last part-chunk goes as voice.audio before voice.stop", async () => {
+  const v = await setup();
+  await listening(v);
+  audio.tail = 1_000;
+  await press();
+  expect(audio.nodes[0]?.asked).toEqual(["flush"]);
+  await until(() => v.of("voice.stop").length === 1);
+  expect(v.sent.slice(-2).map((s) => s.kind)).toEqual(["voice.audio", "voice.stop"]);
+  expect(v.of("voice.audio").map((s) => s.p)).toEqual([
+    { session: v.startId(), data: btoa(String.fromCharCode(...new Uint8Array(1_000).fill(9))) },
+  ]);
+  expect(audio.live()).toBe(0);
+  expect(kind()).toBe("stopping");
 });
 
-test("T131 no format: a browser with neither says so and never asks for the microphone", async () => {
-  FakeRecorder.supported = new Set();
-  await setup();
+test("stop with nothing left in the worklet sends no empty audio; a worklet that never answers holds voice.stop only FLUSH_WAIT_MS", async () => {
+  const v = await setup();
+  await listening(v);
   await press();
-  await until(() => kind() === "note");
-  expect(text()).toBe(UNSUPPORTED);
-  expect(m.asked()).toBe(0);
+  await until(() => v.of("voice.stop").length === 1);
+  expect(v.of("voice.audio")).toEqual([]);
+  await v.end({ state: "done", text: "", costUsd: 0 });
+  audio.tail = "never";
+  await listening(v);
+  vi.useFakeTimers({ toFake: ["setTimeout"] });
+  await press();
+  expect(kind()).toBe("stopping");
+  expect(v.of("voice.stop")).toHaveLength(1);
+  await act(async () => vi.advanceTimersByTime(FLUSH_WAIT_MS));
+  expect(v.of("voice.stop")).toHaveLength(2);
+  expect(audio.live()).toBe(0);
 });
 
-test("T131(b) two presses while the permission prompt is open: getUserMedia is called once", async () => {
-  const h = await setup();
+test("nothing heard: a note, the box untouched", async () => {
+  const v = await setup();
+  await listening(v);
   await press();
-  await until(() => m.asked() === 1);
+  await v.end({ state: "done", text: "", costUsd: 0 });
+  expect(v.texts).toEqual([]);
+  expect([kind(), said()]).toEqual(["note", HEARD_NOTHING]);
+});
+
+test("a failure says why; what was heard before it stays, not final", async () => {
+  const v = await setup();
+  await listening(v);
+  await v.text("先說的");
+  await v.end({ state: "failed", reason: "upstream", text: "先說的", costUsd: 0.0001 });
+  expect(v.texts.at(-1)).toEqual(["先說的", false]);
+  expect(v.ended()).toBe(1);
+  expect([kind(), said()]).toEqual(["failed", failureText("upstream", undefined)]);
+  expect(audio.live()).toBe(0);
+});
+
+test("dismissed: a failure or a note goes back to idle; a session under way is not touched", async () => {
+  const v = await setup();
+  await listening(v);
+  await act(async () => voice.dismiss());
+  expect(kind()).toBe("listening");
+  await v.end({ state: "failed", reason: "upstream", costUsd: 0 });
+  await act(async () => voice.dismiss());
+  expect(kind()).toBe("idle");
+});
+
+test("no voice.end in time after the stop: said, the text left in the box", async () => {
+  const v = await setup();
+  await listening(v);
+  vi.useFakeTimers({ toFake: ["setTimeout", "setInterval"] });
   await press();
-  await act(async () => {
-    voice.toggle();
-    voice.toggle();
-  });
+  await act(async () => vi.advanceTimersByTime(END_WAIT_MS));
+  expect([kind(), said()]).toEqual(["failed", NO_END]);
+  await v.end({ state: "done", text: "晚到", costUsd: 0 });
+  expect(v.texts).toEqual([]);
+});
+
+test.each([
+  ["busy", refusedText("busy")],
+  ["bad_message", refusedText("bad_message")],
+] as const)("voice.start refused (%s): said, the microphone let go", async (reason, words) => {
+  const v = await setup();
+  await press();
+  await until(() => audio.tracks.length === 1);
+  await v.hear({ kind: "nack", p: { reason } });
+  expect([kind(), said()]).toEqual(["failed", words]);
+  expect(audio.live()).toBe(0);
+  expect(refusedText("bad_message")).toContain("版本較舊");
+});
+
+test("DISCARDED says the text heard so far stays where it was said", () => {
+  expect(DISCARDED).toBe("切換了對話，語音已停止；已轉寫的文字留在原對話。");
+});
+
+test.each<[string, Record<string, unknown>]>([
+  ["voice.text", { kind: "voice.text", p: { text: "說到一半之後" } }],
+  ["voice.end done", { kind: "voice.end", p: { state: "done", text: "說完了", costUsd: 0.001 } }],
+  [
+    "voice.end failed",
+    { kind: "voice.end", p: { state: "failed", reason: "connection", text: "說" } },
+  ],
+  ["nack", { kind: "nack", p: { reason: "bad_message" } }],
+])(
+  "another conversation mid-session: over at once, voice.stop, the microphone let go; a later %s changes nothing",
+  async (_, m) => {
+    const v = await setup();
+    await listening(v);
+    expect(v.started()).toBe(1);
+    await v.text("說到一半");
+    await v.leave();
+    expect(v.of("voice.stop")).toHaveLength(1);
+    expect([kind(), said()]).toEqual(["note", DISCARDED]);
+    expect(audio.live()).toBe(0);
+    expect(v.ended()).toBe(1);
+    await v.hear(m);
+    expect(v.texts).toEqual([["說到一半", false]]);
+    expect(v.ended()).toBe(1);
+    expect([kind(), said()]).toEqual(["note", DISCARDED]);
+  },
+);
+
+test("another conversation and the connection lost together: over at once, no voice.stop", async () => {
+  const v = await setup();
+  await listening(v);
+  await v.leave({ live: false });
+  expect(v.ended()).toBe(1);
+  expect(v.of("voice.stop")).toHaveLength(0);
+});
+
+test("a new session after leaving one: the old one's messages do not touch it", async () => {
+  const v = await setup();
+  await listening(v);
+  const first = v.startId();
+  await v.leave();
+  await listening(v);
+  expect(v.started()).toBe(2);
+  await v.hear({ kind: "voice.text", re: first, p: { text: "舊的" } });
+  await v.hear({ kind: "voice.end", re: first, p: { state: "done", text: "舊的", costUsd: 0 } });
+  await v.hear({ kind: "nack", re: first, p: { reason: "busy" } });
+  expect(v.texts).toEqual([]);
+  expect(v.ended()).toBe(1);
+  expect(kind()).toBe("listening");
+  await v.text("新的");
+  expect(v.texts).toEqual([["新的", false]]);
+});
+
+test("the connection goes: failed, the microphone let go; offline at the press, nothing starts", async () => {
+  const v = await setup();
+  await listening(v);
+  await v.set({ live: false });
+  expect([kind(), said()]).toEqual(["failed", CONNECTION_LOST]);
+  expect(audio.live()).toBe(0);
+  await press();
+  expect([kind(), said()]).toEqual(["failed", NOT_SENT_OFFLINE]);
+  expect(v.of("voice.start")).toHaveLength(1);
+});
+
+test("the microphone refused: voice.stop so the local end closes Gemini, and where to allow it", async () => {
+  audio.hold();
+  const v = await setup();
+  await press();
+  await act(async () => audio.answer("NotAllowedError"));
   await flush();
-  expect(m.asked()).toBe(1);
-  await m.answer();
-  expect(kind()).toBe("recording");
-  expect(m.live()).toBe(2);
-  FakeRecorder.last?.emit(4_000);
-  clock += 2_000;
-  await press();
-  await until(() => h.sent.length === 1);
-  expect(m.live()).toBe(0);
+  expect([kind(), said()]).toEqual(["failed", micError("NotAllowedError")]);
+  expect(v.of("voice.stop").map((s) => s.p)).toEqual([{ session: v.startId() }]);
 });
 
-test("T131(b) another conversation while the prompt is open, then a press: one prompt, one stream, it records", async () => {
-  const h = await setup();
+test("leaving with no session: a failure said for the conversation left goes, a note stays", async () => {
+  audio.hold();
+  const v = await setup();
   await press();
-  await until(() => m.asked() === 1);
-  await h.set({ view: 1 });
-  expect(voice.phase).toEqual({ kind: "note", text: DISCARDED });
-  await press();
+  await act(async () => audio.answer("NotAllowedError"));
   await flush();
-  expect(kind()).toBe("asking");
-  await m.answer();
-  expect(m.asked()).toBe(1);
-  expect(kind()).toBe("recording");
-  expect(m.live()).toBe(2);
-});
-
-test("T131(b) the prompt answered after another conversation opened, or after unmount: the stream is stopped", async () => {
-  const h = await setup();
-  await press();
-  await until(() => m.asked() === 1);
-  await h.set({ view: 1 });
-  await m.answer();
-  expect(m.live()).toBe(0);
-  expect(FakeRecorder.last).toBeUndefined();
-
-  await press();
-  await until(() => m.asked() === 2);
-  h.unmount();
-  await m.answer();
-  expect(m.live()).toBe(0);
-});
-
-test("T131(c) start throws: every track of the stream is stopped and the button works again", async () => {
-  FakeRecorder.refuse = "start";
-  await setup();
-  await press();
-  await m.answer();
-  expect(m.tracks).toHaveLength(2);
-  expect(m.tracks.every((t) => t.stopped)).toBe(true);
-  expect(voice.phase).toEqual({
-    kind: "failed",
-    text: "無法開始錄音（NotSupportedError）。",
-    retry: false,
-  });
-  FakeRecorder.refuse = undefined;
-  await press();
-  await m.answer();
-  expect(kind()).toBe("recording");
-});
-
-test("T131(c) new MediaRecorder throws: every track of the stream is stopped", async () => {
-  FakeRecorder.refuse = "construct";
-  await setup();
-  await press();
-  await m.answer();
-  expect(m.tracks.every((t) => t.stopped)).toBe(true);
   expect(kind()).toBe("failed");
-});
-
-test("T131(d) another conversation while recording: the recording is dropped, nothing is sent", async () => {
-  const h = await setup();
-  await press();
-  await m.answer();
-  FakeRecorder.last?.emit(4_000);
-  clock += 2_000;
-  await h.set({ view: 1 });
-  await flush();
-  await flush();
-  expect(h.sent).toEqual([]);
-  expect(m.live()).toBe(0);
-  expect(voice.phase).toEqual({ kind: "note", text: DISCARDED });
-});
-
-test("T131(e) another conversation while transcribing: the result is dropped, said so, onText not called", async () => {
-  const h = await setup();
-  await record();
-  expect(kind()).toBe("transcribing");
-  await h.set({ view: "conv-2" });
-  expect(kind()).toBe("transcribing");
-  await h.set({ reply: ok("v-1", "不該出現") });
-  expect(h.texts).toEqual([]);
+  await v.leave();
+  expect(kind()).toBe("idle");
+  expect(v.of("voice.stop")).toHaveLength(1);
+  await listening(v);
+  await v.hear({ kind: "voice.end", re: v.startId(), p: { state: "done", text: "", costUsd: 0 } });
   expect(kind()).toBe("note");
-  expect(text()).toContain("已捨棄（已計費）");
+  await v.leave();
+  expect(kind()).toBe("note");
 });
 
-test("T131(f) at 30 seconds it stops by itself and sends", async () => {
-  // Only the ticker's interval: flush and until turn the loop on real timeouts.
-  vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
-  const h = await setup();
+test("stopped while connecting: voice.stop, a grant after it is let go at once", async () => {
+  audio.hold();
+  const v = await setup();
   await press();
-  await m.answer();
-  FakeRecorder.last?.emit(4_000);
-  clock += (VOICE_SECONDS - 1) * 1000;
-  await act(() => vi.advanceTimersByTimeAsync(300));
-  expect(voice.elapsed).toBe(VOICE_SECONDS - 1);
-  expect(FakeRecorder.last?.state).toBe("recording");
-  clock += 1000;
-  await act(() => vi.advanceTimersByTimeAsync(300));
-  expect(FakeRecorder.last?.state).toBe("inactive");
-  expect(voice.elapsed).toBe(VOICE_SECONDS);
-  vi.useRealTimers();
-  await until(() => h.sent.length === 1);
-  expect(h.sent[0]?.durationMs).toBe(VOICE_SECONDS * 1000);
-});
-
-test("T131 byte limit: near 180 KB it stops by itself and sends what fits", async () => {
-  const h = await setup();
   await press();
-  await m.answer();
-  const rec = FakeRecorder.last!;
-  for (let i = 0; i < 20 && rec.state === "recording"; i++) rec.emit(24_000);
-  expect(rec.state).toBe("inactive");
-  clock += 7_000;
-  await until(() => h.sent.length === 1);
-  expect(atob(h.sent[0]!.audio).length).toBeLessThanOrEqual(VOICE_AUDIO_BYTES);
+  expect(kind()).toBe("stopping");
+  await act(async () => audio.answer());
+  await flush();
+  expect(audio.live()).toBe(0);
+  await v.end({ state: "done", text: "", costUsd: 0 });
+  expect(kind()).toBe("note");
 });
 
-test("T131 too short: under 500 ms or under 1000 bytes nothing is sent", async () => {
-  const h = await setup();
-  await record(4_000, 400);
-  expect(voice.phase).toEqual({ kind: "note", text: TOO_SHORT });
-  await record(999, 3_000);
-  expect(voice.phase).toEqual({ kind: "note", text: TOO_SHORT });
-  await record(0, 3_000);
-  expect(voice.phase).toEqual({ kind: "note", text: EMPTY });
-  expect(h.sent).toEqual([]);
-  expect(m.live()).toBe(0);
+test("near the limit the page stops by itself", async () => {
+  vi.useFakeTimers({ toFake: ["setInterval"] });
+  const v = await setup();
+  await listening(v);
+  clock += AUTO_STOP_MS - 1;
+  await act(async () => vi.advanceTimersByTime(250));
+  expect(kind()).toBe("listening");
+  clock += 1;
+  await act(async () => vi.advanceTimersByTime(250));
+  expect(kind()).toBe("stopping");
+  expect(v.of("voice.stop")).toHaveLength(1);
 });
 
-test("T131 background: the page going hidden stops the recording and sends what was said", async () => {
-  const h = await setup();
+test("no AudioWorklet: a note, nothing sent; off: its reason", async () => {
+  removeFakeAudio();
+  const v = await setup();
   await press();
-  await m.answer();
-  FakeRecorder.last?.emit(4_000);
-  clock += 2_000;
-  Object.defineProperty(document, "visibilityState", { configurable: true, get: () => "hidden" });
-  try {
-    await act(async () => document.dispatchEvent(new Event("visibilitychange")));
-  } finally {
-    Reflect.deleteProperty(document, "visibilityState");
-  }
-  expect(FakeRecorder.last?.state).toBe("inactive");
-  await until(() => h.sent.length === 1);
-  expect(m.live()).toBe(0);
-});
-
-test("T131 permission refused: says where to allow it, nothing records", async () => {
-  await setup();
+  expect([kind(), said()]).toEqual(["note", UNSUPPORTED]);
+  expect(v.sent).toEqual([]);
+  audio = installFakeAudio();
+  await v.set({ off: "語音未設定" });
   await press();
-  await m.answer("NotAllowedError");
-  expect(kind()).toBe("failed");
-  expect(text()).toContain("網站設定");
-  expect(FakeRecorder.last).toBeUndefined();
+  expect([kind(), said()]).toEqual(["note", "語音未設定"]);
 });
 
-test("T131 off: a press says why and does not ask", async () => {
-  await setup({ off: "本機端沒有 OpenRouter 金鑰：在電腦執行 tars llm key set openrouter。" });
+test("unmounted mid-session: voice.stop goes", async () => {
+  const v = await setup();
+  await listening(v);
+  v.unmount();
+  expect(v.of("voice.stop")).toHaveLength(1);
+  expect(audio.live()).toBe(0);
+});
+
+type V = Awaited<ReturnType<typeof setup>>;
+const stops = (v: V) => v.of("voice.stop").length;
+const fakeTimers = () => vi.useFakeTimers({ toFake: ["setTimeout", "setInterval"] });
+async function stopWithFlushAnswered(v: V) {
+  await listening(v);
+  audio.tail = 100;
   await press();
-  expect(text()).toContain("tars llm key set openrouter");
-  expect(m.asked()).toBe(0);
-});
+  await until(() => stops(v) === 1);
+}
+async function stopWithFlushHanging(v: V) {
+  await listening(v);
+  audio.tail = "never";
+  fakeTimers();
+  await press();
+  expect(stops(v)).toBe(0);
+}
+const wait = (ms: number) => act(async () => vi.advanceTimersByTime(ms));
 
-test("T131 retry: a retryable failure keeps the recording and sends the same audio again", async () => {
-  const h = await setup();
-  await record();
-  await h.set({ reply: { re: "v-1", result: { state: "failed", reason: "rate_limit" } } });
-  expect(voice.phase).toMatchObject({ kind: "failed", retry: true });
-  await act(async () => voice.retry());
-  expect(h.sent).toHaveLength(2);
-  expect(h.sent[1]).toEqual(h.sent[0]);
-  await h.set({ reply: ok("v-2", "好") });
-  expect(h.texts).toEqual(["好"]);
-});
+const endPaths: [path: string, stops: number, run: (v: V) => Promise<void>][] = [
+  ["the stop button", 1, stopWithFlushAnswered],
+  [
+    "the stop button pressed again while flushing",
+    1,
+    async (v) => {
+      await stopWithFlushHanging(v);
+      await press();
+      await wait(FLUSH_WAIT_MS);
+    },
+  ],
+  [
+    "the stop button pressed again after voice.stop",
+    1,
+    async (v) => {
+      await stopWithFlushAnswered(v);
+      await press();
+    },
+  ],
+  [
+    "the auto-stop at 9:50",
+    1,
+    async (v) => {
+      vi.useFakeTimers({ toFake: ["setInterval"] });
+      await listening(v);
+      clock += AUTO_STOP_MS;
+      await act(async () => vi.advanceTimersByTime(250));
+      await until(() => stops(v) === 1);
+    },
+  ],
+  [
+    "the flush waited out (FLUSH_WAIT_MS)",
+    1,
+    async (v) => {
+      await stopWithFlushHanging(v);
+      await wait(FLUSH_WAIT_MS - 1);
+      expect(stops(v)).toBe(0);
+      await wait(1);
+    },
+  ],
+  [
+    "unmounted while flushing",
+    1,
+    async (v) => {
+      await stopWithFlushHanging(v);
+      v.unmount();
+      await wait(FLUSH_WAIT_MS);
+    },
+  ],
+  [
+    "unmounted after voice.stop",
+    1,
+    async (v) => {
+      await stopWithFlushAnswered(v);
+      v.unmount();
+    },
+  ],
+  [
+    "unmounted after voice.end",
+    1,
+    async (v) => {
+      await stopWithFlushAnswered(v);
+      await v.end({ state: "done", text: "", costUsd: 0 });
+      v.unmount();
+    },
+  ],
+  [
+    "unmounted while listening",
+    1,
+    async (v) => {
+      await listening(v);
+      v.unmount();
+    },
+  ],
+  [
+    "another conversation while listening",
+    1,
+    async (v) => {
+      await listening(v);
+      await v.leave();
+    },
+  ],
+  [
+    "another conversation while flushing",
+    1,
+    async (v) => {
+      await stopWithFlushHanging(v);
+      await v.leave();
+      await wait(FLUSH_WAIT_MS);
+    },
+  ],
+  [
+    "another conversation after voice.stop",
+    1,
+    async (v) => {
+      await stopWithFlushAnswered(v);
+      await v.leave();
+    },
+  ],
+  [
+    "the connection lost while flushing",
+    0,
+    async (v) => {
+      await stopWithFlushHanging(v);
+      await v.set({ live: false });
+      await wait(FLUSH_WAIT_MS);
+    },
+  ],
+  [
+    "the connection lost after voice.stop",
+    1,
+    async (v) => {
+      await stopWithFlushAnswered(v);
+      await v.set({ live: false });
+    },
+  ],
+  [
+    "the microphone refused after the stop",
+    1,
+    async (v) => {
+      audio.hold();
+      await press();
+      await press();
+      await until(() => stops(v) === 1);
+      await act(async () => audio.answer("NotAllowedError"));
+      await flush();
+    },
+  ],
+  [
+    "the microphone granted after the stop",
+    1,
+    async (v) => {
+      audio.hold();
+      await press();
+      await press();
+      await until(() => stops(v) === 1);
+      await act(async () => audio.answer());
+      await flush();
+    },
+  ],
+];
 
-test("T131 busy: the local end is still on the last one", async () => {
-  const h = await setup();
-  await record();
-  await h.set({ reply: { re: "v-1", nack: "busy" } });
-  expect(text()).toBe("上一段語音還在轉文字。");
-});
+test.each(endPaths)(
+  "end path, %s: voice.stop goes %i time(s); the microphone, worklet and AudioContext are let go",
+  async (_, count, run) => {
+    const v = await setup();
+    await run(v);
+    expect(v.of("voice.stop").map((s) => s.p)).toEqual(
+      Array.from({ length: count }, () => ({ session: v.startId() })),
+    );
+    expect(audio.live()).toBe(0);
+    expect(audio.nodes.every((n) => n.disconnected)).toBe(true);
+    expect(audio.contexts.map((c) => c.state)).toEqual(["closed"]);
+  },
+);

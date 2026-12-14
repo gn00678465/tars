@@ -1,0 +1,10 @@
+--- a/apps/web/src/voice/useVoice.ts
++++ b/apps/web/src/voice/useVoice.ts
+@@ -176,7 +176,6 @@
+     opts.current.onEnd(s.id);
+   };
+   const sendStopOnce = (s: Session): boolean => {
+-    if (s.stopSent) return true;
+     const o = opts.current;
+     s.stopSent = o.live && o.send("voice.stop", { session: s.id }) !== undefined;
+     return s.stopSent;

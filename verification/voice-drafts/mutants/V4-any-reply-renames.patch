@@ -1,0 +1,11 @@
+--- a/apps/web/src/state.ts
++++ b/apps/web/src/state.ts
+@@ -968,7 +968,7 @@
+ });
+ 
+ const sentFromThisNewVisit = (s: State) =>
+-  s.conv === undefined && s.sentFrom?.conv === undefined && s.sentFrom?.visit === (s.visits ?? 0);
++  s.conv === undefined;
+ 
+ const followed = (s: State, conv: string) => ({ conv, drafts: renamed(s.drafts, conv) });
+ 

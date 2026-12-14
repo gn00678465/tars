@@ -419,16 +419,16 @@ export const MUTANTS: readonly Mutant[] = [
   },
   {
     id: "X32",
-    name: "轉寫成功後不結算（留下 reserved）",
+    name: "語音結束後不結算（留下 reserved）",
     patch: [
       [
         VOICE,
-        '  const costUsd = settle({\n    kind: "final",',
-        '  const costUsd = ((_: unknown) => 0)({\n    kind: "final",',
+        "    const settled = this.settle();",
+        '    const settled: Settled = { kind: "unreserved" };',
       ],
     ],
     test: VOICE_T,
-    only: "T130\\(a\\)\\(b\\)",
+    only: "stop: audioStreamEnd",
   },
   {
     id: "X33",
@@ -534,8 +534,8 @@ export const MUTANTS: readonly Mutant[] = [
     patch: [
       [
         LEDGER,
-        "\"UPDATE usage SET state = 'estimated', cost_source = 'estimate' WHERE state = 'reserved'\"",
-        "\"UPDATE usage SET state = 'estimated', cost_source = 'estimate' WHERE state = 'reserved' AND turn_id IS NOT NULL\"",
+        "     WHERE state = 'reserved'`,",
+        "     WHERE state = 'reserved' AND turn_id IS NOT NULL`,",
       ],
     ],
     test: USAGE_T,

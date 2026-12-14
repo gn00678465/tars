@@ -1,0 +1,11 @@
+--- a/apps/web/src/state.ts
++++ b/apps/web/src/state.ts
+@@ -695,7 +695,7 @@
+       if (!here && !ours && !follow) return s;
+       // Sent from a screen left since: its wait ends, and its turn is that conversation's. A
+       // form's refusal still waits under its form.
+-      if (!here && !follow && !(ours && sentFromScreen(s))) {
++      if (!here && !follow && !(ours && sentFromScreen(s)) && m.p.state !== "started") {
+         const settled = withoutKeys(s, "submitting", "sentFrom", "form");
+         return m.p.state === "rejected" && s.form !== undefined
+           ? {

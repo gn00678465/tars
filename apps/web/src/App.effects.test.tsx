@@ -1,7 +1,9 @@
 // @vitest-environment jsdom
 import { act } from "react";
 import { afterEach, expect, test, vi } from "vite-plus/test";
-import { App } from "./App.tsx";
+import { App, MIC_AFTER_HALO_MS } from "./App.tsx";
+import { VOICE_STATUS } from "./app-harness.tsx";
+import { installFakeAudio, removeFakeAudio } from "./voice/fake-audio.ts";
 import { fake2d, fakeFrames } from "./halo/fake.ts";
 import { render } from "./render.ts";
 import { EFFECTS_KEY } from "./settings/effects.ts";
@@ -9,6 +11,7 @@ import { server, socketHarness } from "./testing.ts";
 import { LIST, STATUS } from "./wiki/fixtures.ts";
 
 afterEach(() => {
+  removeFakeAudio();
   document.body.innerHTML = "";
   localStorage.clear();
   sessionStorage.clear();
@@ -193,4 +196,31 @@ test("at 1024px with the sidebar folded, the page offers the chat's 展開對話
   await act(async () => (byText("新對話") as HTMLButtonElement).click());
   expect(document.body.querySelector("main.fx-page")).toBeNull();
   expect(document.body.querySelector(".top-bar")).not.toBeNull();
+});
+
+test("the microphone plays the halo, asks for the microphone once it has swept past, and starts in the transcription mode picked here", async () => {
+  fake2d();
+  fakeFrames();
+  localStorage.setItem(EFFECTS_KEY, JSON.stringify({ transcription: "VERBATIM" }));
+  const audio = installFakeAudio();
+  const { h } = await page();
+  await act(async () => h.last().receive(server("status", VOICE_STATUS)));
+  await settle();
+  const canvases = [...document.body.querySelectorAll(".app-shell > canvas.halo-canvas")];
+  expect(canvases.every((c) => (c as HTMLCanvasElement).hidden)).toBe(true);
+  const mic = document.querySelector<HTMLButtonElement>('button[aria-label="語音輸入"]');
+  await act(async () => mic?.click());
+  await settle();
+  expect(
+    h
+      .last()
+      .messages()
+      .findLast((m) => m.kind === "voice.start")?.p,
+  ).toEqual({
+    mode: "VERBATIM",
+  });
+  expect(canvases.filter((c) => !(c as HTMLCanvasElement).hidden)).toHaveLength(1);
+  expect(audio.micRequests).toHaveLength(0);
+  await act(async () => new Promise((res) => setTimeout(res, MIC_AFTER_HALO_MS)));
+  expect(audio.micRequests).toHaveLength(1);
 });

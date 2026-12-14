@@ -62,7 +62,13 @@ import {
   wireQuestion,
   wireRunning,
 } from "./wire.ts";
-import { transcribe, voiceStatus, type VoiceOutcome, type VoiceStatus } from "./voice.ts";
+import {
+  openVoice,
+  voiceStatus,
+  type VoiceSession,
+  type VoiceStatus,
+  type VoiceTiming,
+} from "./voice.ts";
 
 /** Close codes the local end gives a browser connection. */
 export const DROP = { auth: 4003, keys: 4004, flood: 4005 } as const;
@@ -103,9 +109,10 @@ export interface DispatchDeps {
   /** The owner's MCP servers, for the Plugin page. */
   readonly mcp: McpService;
   readonly scripts: ScriptGate;
-  /** For the OpenRouter endpoint a transcription goes to: e2e points it at a fake. */
   readonly env: Env;
   warn(line: string): void;
+  /** VOICE_TIMING unless a test says otherwise. */
+  readonly voiceTiming?: Partial<VoiceTiming>;
 }
 
 interface Current {
@@ -166,11 +173,10 @@ export class Dispatch {
   private readonly epoch: string;
   private skillCache: { at: number; skills: NonNullable<WireStatus["skills"]> } | undefined;
   private voiceCache: { at: number; voice: VoiceStatus } | undefined;
-  /**
-   * Each connection's transcription under way: one at a time, run beside the connection's
-   * queue, since a transcription may take a minute and the page's other requests must not wait.
-   */
-  private readonly voices = new Map<string, AbortController>();
+  private readonly voices = new Map<
+    string,
+    { readonly id: string; readonly session: VoiceSession }
+  >();
 
   constructor(private readonly d: DispatchDeps) {
     this.epoch = store.readEpoch(d.db);
@@ -209,6 +215,7 @@ export class Dispatch {
    */
   onFrame(frame: FrameToLocal): Promise<void> {
     if (frame.t === "probe") return Promise.resolve();
+    if (frame.t === "msg" && this.audio(frame.conn, frame.m)) return Promise.resolve();
     const { conn } = frame;
     let q = this.queues.get(conn);
     if (q?.cancelled === true) {
@@ -239,6 +246,7 @@ export class Dispatch {
   private flood(conn: string, q: Queue): void {
     q.cancelled = true;
     this.registry.remove(conn);
+    this.voices.get(conn)?.session.close();
     this.d.log.log("conn", {
       state: "closed",
       connId: store.shortId(conn),
@@ -254,7 +262,7 @@ export class Dispatch {
    * including an open still being checked and the frames queued behind it.
    */
   reset(): void {
-    for (const v of this.voices.values()) v.abort();
+    for (const v of this.voices.values()) v.session.close();
     for (const q of this.queues.values()) q.cancelled = true;
     this.queues.clear();
     this.registry.clear();
@@ -267,7 +275,7 @@ export class Dispatch {
       if (frame.t === "open") await this.open(frame, q);
       else if (frame.t === "close") {
         this.registry.remove(frame.conn);
-        this.voices.get(frame.conn)?.abort();
+        this.voices.get(frame.conn)?.session.close();
         this.d.scripts.forget(frame.conn);
         this.d.log.log("conn", { state: "closed", connId: store.shortId(frame.conn) });
         this.d.changed();
@@ -424,7 +432,7 @@ export class Dispatch {
         return out === "ok" ? this.ack(conn, m.id) : this.reply(conn, "nack", out, m.id);
       }
       case "status.get":
-        return this.d.hub.send(conn, await this.status(m.id));
+        return this.status((st) => this.d.hub.send(conn, st), m.id);
       case "models.get":
         return this.models(conn, m.id);
       case "wiki.status":
@@ -433,8 +441,15 @@ export class Dispatch {
       case "wiki.search":
       case "wiki.source":
         return this.wiki(conn, m);
-      case "voice.transcribe":
+      case "voice.start":
         return this.voice(conn, m);
+      case "voice.audio":
+        return this.feed(conn, m);
+      case "voice.stop": {
+        const v = this.voices.get(conn);
+        if (v?.id === m.p.session) v.session.stop();
+        return;
+      }
       case "tool.input":
         return this.toolInput(conn, m);
       case "plugin.list":
@@ -458,8 +473,8 @@ export class Dispatch {
   }
 
   /**
-   * 入庫核可 from the page (serve/scripts.ts). An approval runs beside the connection's queue, as
-   * a transcription does: building the venv may take longer than the page waits for a pong.
+   * 入庫核可 from the page (serve/scripts.ts). An approval runs beside the connection's queue:
+   * building the venv may take longer than the page waits for a pong.
    */
   private async script(conn: string, m: ScriptRequest): Promise<void> {
     const reg = this.registry.get(conn);
@@ -522,9 +537,7 @@ export class Dispatch {
               message(this.d.hub, "script.decide.result", { name, outcome }, { re: m.id }),
             );
             if (outcome.kind !== "approved" && outcome.kind !== "already-approved") return;
-            const status = await this.status().catch(() => undefined);
-            if (status !== undefined)
-              broadcast(this.d.hub, () => ({ ...status, id: this.d.hub.newId() }) as ServerMessage);
+            await this.broadcastStatus();
           });
         return;
       }
@@ -617,7 +630,7 @@ export class Dispatch {
     );
     // Only after its own hello: a broadcast before it went to the ready ones, not to this one.
     reg.hello = true;
-    this.d.hub.send(conn, await this.status());
+    await this.status((st) => this.d.hub.send(conn, st));
     for (const a of approvals.listPending(this.d.db))
       this.d.hub.send(
         conn,
@@ -862,9 +875,7 @@ export class Dispatch {
         if (this.current === current) this.current = undefined;
         this.d.changed();
         await this.context(m.conv, this.subscribers(m.conv));
-        const status = await this.status().catch(() => undefined);
-        if (status !== undefined)
-          broadcast(this.d.hub, () => ({ ...status, id: this.d.hub.newId() }) as ServerMessage);
+        await this.broadcastStatus();
         this.d.hub.notifier.poke();
       }
     })();
@@ -923,9 +934,7 @@ export class Dispatch {
     if (approvals.setMode(this.d.db, m.p.mode, this.d.now()))
       this.d.log.log("approval_mode", { connId: store.shortId(conn), mode: m.p.mode });
     this.ack(conn, m.id);
-    const status = await this.status().catch(() => undefined);
-    if (status !== undefined)
-      broadcast(this.d.hub, () => ({ ...status, id: this.d.hub.newId() }) as ServerMessage);
+    await this.broadcastStatus();
   }
 
   /** With the turn and its conversation once it exists: enough for a page that missed its start. */
@@ -1205,9 +1214,7 @@ export class Dispatch {
       this.d.changed();
       const convId = frontend.convId ?? current.convId;
       if (convId !== undefined) await this.context(convId, this.subscribers(convId));
-      const status = await this.status().catch(() => undefined);
-      if (status !== undefined)
-        broadcast(this.d.hub, () => ({ ...status, id: this.d.hub.newId() }) as ServerMessage);
+      await this.broadcastStatus();
       this.d.hub.notifier.poke();
     }
   }
@@ -1235,12 +1242,19 @@ export class Dispatch {
     );
   }
 
-  /** Money as the books say now, by the local end's clock: the page counts down with it. */
-  async status(re?: string): Promise<ServerMessage> {
+  /**
+   * Money as the books say now, by the local end's clock: the page counts down with it. Every
+   * await comes first; the turn, the cards and the books are read in the step that sends, since
+   * the page ends a turn it shows when a status says none runs (Router ruling #113).
+   */
+  async status(send: (m: ServerMessage) => void, re?: string): Promise<void> {
     const config = await this.d.config();
+    const catalog = await loadCatalog(this.d.paths).catch(() => undefined);
+    const skills = await this.skills();
+    const voice = await this.voiceReady(config);
+    const scriptsAwaiting = await this.d.scripts.awaiting().catch(() => 0);
     const now = new Date(this.d.now());
     const providers = budgetStatuses(config, this.d.db, now, this.d.paths).slice(0, 8);
-    const catalog = await loadCatalog(this.d.paths).catch(() => undefined);
     const body: WireStatus = {
       now: now.getTime(),
       providers: providers.map((b) => ({
@@ -1258,29 +1272,31 @@ export class Dispatch {
       pendingApprovals: approvals.listPending(this.d.db).length,
       turnRunning: this.current !== undefined,
       notify: this.d.hub.notifier.configured ? "ok" : "not_configured",
-      skills: await this.skills(),
+      skills,
       archive: true,
       approvalMode: approvals.mode(this.d.db),
       access: true,
       timeZone: this.d.engine.timeZone.slice(0, 64),
-      voice: await this.voiceReady(config),
-      scriptsAwaiting: await this.d.scripts.awaiting().catch(() => 0),
+      voice,
+      scriptsAwaiting,
       ...(this.d.certExpiresAt?.() === undefined
         ? {}
         : { certExpiresAt: this.d.certExpiresAt() as number }),
     };
-    return message(this.d.hub, "status", body, re === undefined ? {} : { re });
+    send(message(this.d.hub, "status", body, re === undefined ? {} : { re }));
   }
 
-  /**
-   * voice.transcribe, answered by voice.result when OpenRouter is done. The page waits for that
-   * itself; a second one from the same connection while one runs is busy.
-   */
-  private voice(conn: string, m: Of<"voice.transcribe">): void {
+  /** status to every ready connection, each with its own id; a status that fails is skipped. */
+  private broadcastStatus(): Promise<void> {
+    return this.status((st) =>
+      broadcast(this.d.hub, () => ({ ...st, id: this.d.hub.newId() }) as ServerMessage),
+    ).catch(() => undefined);
+  }
+
+  private voice(conn: string, m: Of<"voice.start">): void {
     if (!this.registry.valid(conn)) return this.reply(conn, "nack", "auth_expired", m.id);
     if (this.voices.has(conn)) return this.reply(conn, "nack", "busy", m.id);
-    const controller = new AbortController();
-    this.voices.set(conn, controller);
+    const re = { re: m.id };
     const deps = {
       db: this.d.db,
       paths: this.d.paths,
@@ -1290,32 +1306,38 @@ export class Dispatch {
       config: this.d.config,
       now: this.d.now,
       warn: this.d.warn,
+      ...(this.d.voiceTiming === undefined ? {} : { timing: this.d.voiceTiming }),
     };
-    const req = { ...m.p, convId: m.conv ?? "" };
-    void transcribe(deps, req, controller.signal)
-      .catch((err: unknown): VoiceOutcome => {
-        this.d.log.log("warning", { kind: m.kind, ...errorName(err) });
-        return { ok: false, reason: "local_error" };
-      })
-      .then(async (out) => {
-        if (this.voices.get(conn) === controller) this.voices.delete(conn);
-        const p = out.ok
-          ? { state: "ok" as const, text: out.text, costUsd: out.costUsd }
-          : {
-              state: "failed" as const,
-              reason: out.reason,
-              ...(out.detail === undefined ? {} : { detail: out.detail }),
-              ...(out.costUsd === undefined ? {} : { costUsd: out.costUsd }),
-            };
-        this.d.hub.send(conn, message(this.d.hub, "voice.result", p, { re: m.id }));
-        // Something was spent: every page's figures, and OpenRouter's own figure for the books.
-        if (out.costUsd !== undefined && out.costUsd > 0) {
-          const status = await this.status().catch(() => undefined);
-          if (status !== undefined)
-            broadcast(this.d.hub, () => ({ ...status, id: this.d.hub.newId() }) as ServerMessage);
-          await this.d.reconcile("openrouter").catch(() => undefined);
-        }
-      });
+    const session = openVoice(
+      deps,
+      { mode: m.p.mode, convId: m.conv ?? "" },
+      {
+        ready: () => this.d.hub.send(conn, message(this.d.hub, "voice.ready", {}, re)),
+        text: (text) => this.d.hub.send(conn, message(this.d.hub, "voice.text", { text }, re)),
+        end: (p) => {
+          if (this.voices.get(conn)?.session === session) this.voices.delete(conn);
+          if (this.registry.get(conn) !== undefined)
+            this.d.hub.send(conn, message(this.d.hub, "voice.end", p, re));
+          if (p.costUsd !== undefined && p.costUsd > 0) void this.broadcastStatus();
+        },
+      },
+    );
+    this.voices.set(conn, { id: m.id, session });
+  }
+
+  private audio(conn: string, raw: unknown): boolean {
+    if ((raw as { kind?: unknown } | null)?.kind !== "voice.audio") return false;
+    if (this.registry.get(conn)?.hello !== true || this.queues.get(conn)?.cancelled === true)
+      return false;
+    const parsed = checkClient(raw);
+    if (!parsed.ok || parsed.value.kind !== "voice.audio") return false;
+    this.feed(conn, parsed.value);
+    return true;
+  }
+
+  private feed(conn: string, m: Of<"voice.audio">): void {
+    const v = this.voices.get(conn);
+    if (v?.id === m.p.session) v.session.audio(m.p.data);
   }
 
   /** Read at most once per SKILLS_TTL_MS, as the skills: every page asks for status often. */
@@ -1386,7 +1408,7 @@ export class Dispatch {
 
   /** SIGINT, SIGTERM: stop the running turn and wait for it, at most `ms`. */
   async stop(ms: number): Promise<void> {
-    for (const v of this.voices.values()) v.abort();
+    for (const v of this.voices.values()) v.session.close();
     const c = this.current;
     if (c === undefined) return;
     c.controller.abort();

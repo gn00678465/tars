@@ -29,7 +29,8 @@
     "@tars/protocol": "workspace:*",
     "commander": "15.1.0",
     "jose": "6.2.17",
-    "openai": "7.55.0"
+    "openai": "7.55.0",
+    "opencc-js": "1.4.2"
   },
   "devDependencies": {
     "@types/bun": "1.4.4",

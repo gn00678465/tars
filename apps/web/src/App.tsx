@@ -1,16 +1,9 @@
-import {
-  lazy,
-  Suspense,
-  useCallback,
-  useEffect,
-  useLayoutEffect,
-  useReducer,
-  useRef,
-  useState,
-} from "react";
+import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useAnnounce } from "./components/announce.ts";
 import { ArchiveToast } from "./components/ArchiveToast.tsx";
+import { useArrivals } from "./arrivals.ts";
 import { Composer } from "./components/Composer.tsx";
+import { type DraftEvent, holdsReachable } from "./voice/drafts.ts";
 import { PullIndicator } from "./components/PullIndicator.tsx";
 import { ContextHint, ContinueHints } from "./components/ContinueHints.tsx";
 import { ContextRing, ContextSheet } from "./components/ContextSheet.tsx";
@@ -40,11 +33,13 @@ import type { Builtin } from "./components/slash.ts";
 import type { Socket } from "./socket.ts";
 import {
   composerBlocked,
+  composerShown,
   initial,
   type State,
   localNow,
   NACK_TEXT,
-  reduce,
+  screenOf,
+  voiceAt,
   waitingApprovals,
   runBusy,
 } from "./state.ts";
@@ -70,6 +65,13 @@ import type { DrawnEvent } from "./drawn/state.ts";
 import { PLUGIN_KIT } from "./plugin/kit.ts";
 import { pluginReduce, type McpCallback, type PluginEvent } from "./plugin/state.ts";
 import { type HaloHandle, ShockwaveHalo } from "./halo/Halo.tsx";
+import { useEffectSettings } from "./settings/effects.ts";
+
+/**
+ * How long after the press the microphone is asked for (the AuraChat prototype's value): on iOS
+ * Safari, opening the microphone stalls the page, so it waits until the halo has swept past.
+ */
+export const MIC_AFTER_HALO_MS = 560;
 
 /** The Plugin page and everything on it come only when it is opened (M4 D10). */
 const PluginPage = lazy(() => import("./components/plugin/PluginPage.tsx"));
@@ -124,6 +126,7 @@ export function App({
   now,
   mcpCallback,
   assign = assignLocation,
+  micDelayMs = MIC_AFTER_HALO_MS,
 }: {
   socket: Socket;
   now: () => number;
@@ -131,10 +134,13 @@ export function App({
   mcpCallback?: McpCallback;
   /** Sends the browser to an authorization server; tests watch it. */
   assign?: (url: string) => void;
+  /** 0 where a test answers the microphone on the press itself. */
+  micDelayMs?: number;
 }) {
   // A reload comes back where the tab was (kept.ts): the conversation is opened after the hello,
   // the knowledge base once the local end says it has one.
-  const [state, dispatch] = useReducer(reduce, initial, (s): State => {
+  const [state, arrivals] = useArrivals((): State => {
+    const s = initial;
     const kept = readKept();
     // A reload in the middle of going back: the browser is on an entry the storage had not caught
     // up with. The browser's place wins, so the next back goes on from it.
@@ -158,6 +164,8 @@ export function App({
   });
   const [tick, setTick] = useState(now);
 
+  const { dispatch } = arrivals;
+
   const waitingIds = useRef<readonly string[]>([]);
   useEffect(() => {
     waitingIds.current = waitingApprovals(state);
@@ -168,7 +176,7 @@ export function App({
     socket.pending = () => waitingIds.current;
     socket.start();
     return () => socket.stop();
-  }, [socket]);
+  }, [socket, dispatch]);
 
   // The countdown on approval cards.
   useEffect(() => {
@@ -211,8 +219,11 @@ export function App({
   const [collapsed, setCollapsed] = useState(false);
   const [drawer, setDrawer] = useState(false);
   const [sheet, setSheet] = useState(false);
-  const [effectsOn, setEffectsOn] = useState(false);
+  // In App's state, not React's: leaving for it ends voice when it happens, as the scripts page.
+  const effectsOn = state.effects === true;
+  const setEffectsOn = (open: boolean) => dispatch({ type: "effects", open });
   const halo = useRef<HaloHandle>(null);
+  const [effectSettings] = useEffectSettings();
   // What the desktop's context and model sheets drop from.
   const ring = useRef<HTMLButtonElement>(null);
   /** The last decision sent, or press held back: which card was decided, and when on `now`. */
@@ -367,10 +378,23 @@ export function App({
     const frame = requestAnimationFrame(place);
     return () => cancelAnimationFrame(frame);
   }, [wikiOn, state.conv]);
-  // Whether the composer holds unsent text: a pull does not reload over it.
-  const draft = useRef(false);
+  const screen = screenOf(state);
+  const draftHeld = useRef(false);
+  draftHeld.current = holdsReachable(
+    state.drafts,
+    screen.slot,
+    state.listed === true ? state.convs.map((c) => c.id) : undefined,
+  );
+  const voicing = useRef(false);
+  const onVoicing = useCallback((v: boolean) => {
+    voicing.current = v;
+  }, []);
+  const editDraft = useCallback((e: DraftEvent) => dispatch({ type: "draft", e }), []);
   const workspace = useRef<HTMLDivElement>(null);
-  const pull = usePullToRefresh(thread, { page: workspace, draft: () => draft.current });
+  const pull = usePullToRefresh(thread, {
+    page: workspace,
+    draft: () => draftHeld.current || voicing.current,
+  });
   const [opened, setOpened] = useState(0);
   useEffect(() => {
     if (opened > 0) thread.current?.focus();
@@ -1011,16 +1035,27 @@ export function App({
                   dock.current = l;
                 }}
               />
-              {effectsOn || pluginPage !== undefined || scriptsOn ? null : (
+              {!composerShown(state) ? null : (
                 <>
                   {fork === undefined ? null : (
                     <ForkBanner title={fork.title} onCancel={() => open(fork.conv)} />
                   )}
                   <Composer
                     focus={started}
-                    onDraft={(d) => {
-                      draft.current = d;
+                    draft={{
+                      text: state.drafts.texts.get(screen.slot) ?? "",
+                      slot: screen.slot,
+                      visit: screen.visit,
+                      caret:
+                        state.drafts.caret === undefined
+                          ? undefined
+                          : {
+                              ...state.drafts.caret,
+                              here: state.drafts.caret.slot === screen.slot,
+                            },
+                      edit: editDraft,
                     }}
+                    onVoicing={onVoicing}
                     blocked={composerBlocked(state)}
                     busy={runBusy(state)}
                     canAbort={running && state.connection === "open"}
@@ -1099,14 +1134,14 @@ export function App({
                         })}
                     voice={{
                       status: state.status?.voice,
-                      live: state.connection === "open" && state.relay.online,
-                      view: state.conv ?? `new-${started}`,
-                      reply: state.voice,
-                      send: (r) => {
-                        const id = socket.send("voice.transcribe", r, state.conv);
-                        if (id !== undefined) dispatch({ type: "voice_sent", id });
-                        return id;
-                      },
+                      live: voiceAt(state).live,
+                      state: () => voiceAt(arrivals.get()),
+                      send: (kind, p) =>
+                        socket.send(kind, p, kind === "voice.start" ? state.conv : undefined),
+                      subscribe: arrivals.take,
+                      mode: effectSettings.transcription,
+                      micDelayMs,
+                      onPress: (point) => halo.current?.trigger(point),
                     }}
                     {...(models === undefined
                       ? {}

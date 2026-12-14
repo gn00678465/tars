@@ -75,15 +75,16 @@ export const DEFAULT_NOTIFY: NotifyConfig = {
   on_connect: true,
 };
 
-/** Voice input from the page (serve/voice.ts): turned into text by OpenRouter. */
 export interface VoiceConfig {
-  /** An OpenRouter transcription model's slug. */
   readonly model: string;
-  /** ISO-639-1, or "" to let the model detect the language. */
+  /** A BCP-47 language code, Gemini Live's languageCodes. */
   readonly language: string;
 }
 
-export const DEFAULT_VOICE: VoiceConfig = { model: "openai/gpt-4o-transcribe", language: "" };
+export const DEFAULT_VOICE: VoiceConfig = {
+  model: "gemini-3.5-transcribe-live",
+  language: "zh-TW",
+};
 
 export interface TarsConfig {
   readonly providers: Partial<Record<Provider, ProviderConfig>>;
@@ -185,8 +186,8 @@ monthly_cap_usd = 10     # 同步的每月上限（UTC 月）
 model = ""               # 空字串：Anthropic 在 models.json 的預設模型。或 "<provider>/<id>"
 
 [voice]
-model = "openai/gpt-4o-transcribe"   # 網頁語音輸入用的 OpenRouter 轉文字模型
-language = ""            # 空字串：自動偵測。或 ISO-639-1，例如 "zh"
+model = "gemini-3.5-transcribe-live"   # 網頁語音輸入用的 Gemini Live 模型，需要 [providers.gemini]
+language = "zh-TW"       # BCP-47 語言代碼，例如 "zh-TW"、"en-US"
 
 # 遠端入口（tars serve）。拿掉每行開頭的 # 再填值；還有 < > 的值 tars serve 不接受。
 # [link]
@@ -399,14 +400,14 @@ function parseVoice(table: Record<string, unknown>, problems: string[]): VoiceCo
     model: f.text(
       "model",
       DEFAULT_VOICE.model,
-      (v) => /^[\w.-]+\/[\w.:-]+$/.test(v),
-      `an OpenRouter model slug, "<vendor>/<model>"`,
+      (v) => /^[a-z0-9][\w.-]{0,63}$/i.test(v),
+      `a Gemini model id, such as "${DEFAULT_VOICE.model}"`,
     ),
     language: f.text(
       "language",
       DEFAULT_VOICE.language,
-      (v) => v === "" || /^[a-z]{2}$/.test(v),
-      `"" or a two-letter ISO-639-1 code`,
+      (v) => /^[a-z]{2,3}(-[a-z0-9]{2,8})*$/i.test(v),
+      `a BCP-47 language code, such as "zh-TW"`,
     ),
   };
   f.rejectUnknown();

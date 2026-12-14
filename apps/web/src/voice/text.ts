@@ -1,19 +1,17 @@
-import type { VoiceFailure, VoiceFormat, WireStatus } from "@tars/protocol";
+import type { VoiceFailure, WireStatus } from "@tars/protocol";
 
-export const ASKING = "接下來會要求使用麥克風。語音會經你的電腦送到 OpenRouter 轉文字。";
-export const UNSUPPORTED = "這個瀏覽器不支援錄音，無法使用語音輸入。";
+export const ASKING = "語音會經你的電腦送到 Gemini 即時轉文字；接下來會要求使用麥克風。";
+export const LISTENING = "聆聽中 · 按停止鈕結束收音，內容留框編修";
+export const STOPPING = "整理最後的文字…";
+export const UNSUPPORTED = "這個瀏覽器無法擷取麥克風的聲音，無法使用語音輸入。";
 export const NOT_LOADED = "語音輸入沒有載入，請檢查網路後再按一次。";
-export const NOT_SENT_OFFLINE = "本機端未連線，錄音沒有送出。";
-export const NO_ANSWER = "沒有收到轉文字結果，可以重試（可能已計費）。";
-export const CONNECTION_LOST = "連線中斷，沒有收到轉文字結果，可以重試（可能已計費）。";
-export const INTERRUPTED = "錄音中斷，沒有送出。";
-export const EMPTY = "沒有錄到聲音（0 位元組）。再試一次；仍是這樣時，把 TARS 關掉重開。";
-export const TOO_SHORT = "錄音太短，沒有送出。";
+export const NOT_SENT_OFFLINE = "本機端未連線，語音沒有開始。";
+export const CONNECTION_LOST = "連線中斷，語音已停止；已轉出的文字留在輸入框。";
+export const NO_END = "沒有收到語音的結束訊息；已轉出的文字留在輸入框。";
+export const INTERRUPTED = "麥克風中斷，語音已停止。";
 export const HEARD_NOTHING = "沒有聽到內容，輸入框沒有變動。";
-export const DISCARDED = "切換了對話，錄音已捨棄。";
-export const DROPPED = "離開了錄音時的對話，這段轉文字結果已捨棄（已計費）。";
+export const DISCARDED = "切換了對話，語音已停止；已轉寫的文字留在原對話。";
 
-/** Why getUserMedia or MediaRecorder refused, and what to do about it. */
 export function micError(name: string | undefined): string {
   if (name === "NotAllowedError" || name === "SecurityError")
     return "沒有取得麥克風權限。iPhone 主畫面：再按一次麥克風，在提示中選「允許」；如果不再跳出提示，從多工畫面把 TARS 滑掉再打開。電腦：點網址列左側的網站設定，把麥克風改成允許。";
@@ -35,52 +33,48 @@ export function unavailable(
     return "本機端的 tars 版本較舊，不支援語音輸入；更新後重新啟動 tars serve。";
   if (voice.ready) return undefined;
   return voice.reason === "no_key"
-    ? "本機端沒有 OpenRouter 金鑰：在電腦執行 tars llm key set openrouter。"
-    : "本機端沒有啟用 OpenRouter：在 config.toml 的 [providers.openrouter] 設 enabled = true。";
+    ? "本機端沒有 Gemini 金鑰：在電腦執行 tars llm key set gemini。"
+    : "本機端沒有啟用 Gemini：在 config.toml 的 [providers.gemini] 設 enabled = true。";
 }
 
-export function failureText(
-  reason: VoiceFailure | undefined,
-  detail: string | undefined,
-  format: VoiceFormat,
-): string {
+export function refusedText(reason: string): string {
+  if (reason === "busy") return "這個頁面已有一段語音在進行。";
+  if (reason === "auth_expired") return "登入已過期，請重新整理後再按麥克風。";
+  if (reason === "bad_message")
+    return "本機端的 tars 版本較舊，不支援即時語音；更新後重新啟動 tars serve。";
+  return `語音沒有開始（${reason}）。`;
+}
+
+export function failureText(reason: VoiceFailure | undefined, detail: string | undefined): string {
   switch (reason) {
     case "not_configured":
-      return "本機端沒有啟用 OpenRouter，語音沒有送出。";
+      return "本機端沒有啟用 Gemini，語音沒有開始。";
     case "no_key":
-      return "本機端沒有 OpenRouter 金鑰，語音沒有送出。";
+      return "本機端沒有 Gemini 金鑰，語音沒有開始。";
     case "budget_stopped":
-      return "OpenRouter 的花費已到停止線，語音沒有送出。";
+      return "Gemini 的花費已到停止線，語音沒有開始。";
     case "daily_cap":
-      return "OpenRouter 今天的花費已到每日上限，語音沒有送出。";
+      return "Gemini 今天的花費已到每日上限，語音沒有開始。";
     case "budget_unreadable":
-      return "本機端讀不到花費紀錄，語音沒有送出。";
-    case "no_audio":
-      return "沒有錄到聲音，請再錄一次。";
+      return "本機端讀不到花費紀錄，語音沒有開始。";
     case "auth":
-      return "OpenRouter 不接受這把金鑰，請在電腦檢查 OpenRouter 金鑰。";
-    case "credits":
-      return "OpenRouter 的額度不足。";
-    case "too_large":
-      return "錄音太大，轉文字服務不收。";
+      return "Gemini 不接受這把金鑰，請在電腦檢查 Gemini 金鑰。";
     case "rate_limit":
-      return "OpenRouter 請求太頻繁，請稍後重試。";
+      return "Gemini 的額度或請求頻率已到上限，請稍後再試。";
     case "upstream":
-      return "轉文字服務暫時出錯，請稍後重試。";
+      return "Gemini 即時轉文字暫時出錯，請再試一次。";
     case "timeout":
-      return "轉文字逾時，請重試。";
+      return "Gemini 沒有及時回應，請再試一次。";
     case "connection":
-      return "本機端連不上 OpenRouter，請重試。";
-    case "data_policy":
-      return detail ?? "OpenRouter 沒有符合資料政策的轉文字服務。";
+      return "本機端連不上 Gemini，請再試一次。";
     case "rejected":
-      return `轉文字服務不接受這段錄音（${format}）${detail === undefined ? "" : `：${detail}`}`;
+      return `Gemini 拒絕了這段語音${detail === undefined ? "" : `：${detail}`}`;
     case "bad_response":
-      return "轉文字服務回了無法讀取的內容。";
+      return "Gemini 回了無法讀取的內容。";
     case "local_error":
-      return "本機端讀不到設定或金鑰，語音沒有送出。";
+      return "本機端讀寫設定、金鑰或花費紀錄時出錯，語音已停止。";
     case undefined:
-      return "轉文字失敗。";
+      return "語音轉文字失敗。";
   }
 }
 

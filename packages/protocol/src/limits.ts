@@ -1,5 +1,5 @@
-/** 2: WireContext has no stopRatio (stage 23). */
-export const PROTOCOL_VERSION = 2;
+/** 3: voice is a session (voice.start, voice.audio, voice.stop), not one voice.transcribe. */
+export const PROTOCOL_VERSION = 3;
 /** One message; the DO, the local end and the page all take it from here. */
 export const MESSAGE_BYTES = 262_144;
 /**

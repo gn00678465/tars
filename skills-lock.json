@@ -44,6 +44,12 @@
       "skillPath": "skills/typescript-magician/SKILL.md",
       "source": "mcollina/skills",
       "sourceType": "github"
+    },
+    "verify-voice-drafts": {
+      "computedHash": "c47844f2fbd30892e5385d284deb2ee7231d2ed7a62cf7eec4006e39a329f751",
+      "installMode": "copy",
+      "source": "./.agents/skills/verify-voice-drafts",
+      "sourceType": "local"
     }
   },
   "version": 2

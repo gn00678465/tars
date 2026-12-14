@@ -1,0 +1,15 @@
+--- a/apps/web/src/App.tsx
++++ b/apps/web/src/App.tsx
+@@ -372,11 +372,7 @@
+   }, [wikiOn, state.conv]);
+   const screen = screenOf(state);
+   const draftHeld = useRef(false);
+-  draftHeld.current = holdsReachable(
+-    state.drafts,
+-    screen.slot,
+-    state.listed === true ? state.convs.map((c) => c.id) : undefined,
+-  );
++  draftHeld.current = state.drafts.texts.size > 0;
+   const voicing = useRef(false);
+   const onVoicing = useCallback((v: boolean) => {
+     voicing.current = v;

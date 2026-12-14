@@ -1,0 +1,10 @@
+--- a/apps/web/src/voice/useVoice.ts
++++ b/apps/web/src/voice/useVoice.ts
+@@ -164,7 +164,6 @@
+     s.running = undefined;
+     stopTracks(s.media);
+     s.media = undefined;
+-    if (s.ctx.state !== "closed") void s.ctx.close().catch(() => undefined);
+     set.setLevel(0);
+   };
+   const end = (s: Session, p: VoicePhase) => {

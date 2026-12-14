@@ -8,21 +8,20 @@ test("why the microphone is off", () => {
   expect(unavailable(undefined, true, true)).toContain("版本較舊");
   expect(unavailable(undefined, false, true)).toContain("等本機端");
   expect(unavailable({ ready: false, reason: "no_key" }, true, true)).toContain(
-    "tars llm key set openrouter",
+    "tars llm key set gemini",
   );
   expect(unavailable({ ready: false, reason: "not_configured" }, true, true)).toContain(
-    "enabled = true",
+    "[providers.gemini] 設 enabled = true",
   );
 });
 
 test("every failure reason has its own text", () => {
-  const texts = VOICE_FAILURES.map((r) => failureText(r, undefined, "webm"));
+  const texts = VOICE_FAILURES.map((r) => failureText(r, undefined));
   expect(new Set(texts).size).toBe(VOICE_FAILURES.length);
-  expect(texts).not.toContain(failureText(undefined, undefined, "webm"));
-  expect(failureText("no_key", undefined, "webm")).toContain("金鑰");
-  expect(failureText("not_configured", undefined, "webm")).toContain("沒有啟用 OpenRouter");
-  expect(failureText("rejected", "unsupported format", "m4a")).toBe(
-    "轉文字服務不接受這段錄音（m4a）：unsupported format",
+  expect(texts).not.toContain(failureText(undefined, undefined));
+  expect(failureText("no_key", undefined)).toContain("Gemini 金鑰");
+  expect(failureText("rejected", "invalid argument")).toBe(
+    "Gemini 拒絕了這段語音：invalid argument",
   );
 });
 

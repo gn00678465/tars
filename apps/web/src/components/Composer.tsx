@@ -1,7 +1,8 @@
 import { type ReactNode, useEffect, useRef, useState } from "react";
-import { TEXT_BYTES, type WireStatus } from "@tars/protocol";
-import { ASKING, unavailable } from "../voice/text.ts";
-import { type Recording, useVoice, type Voice, type VoiceReply } from "../voice/useVoice.ts";
+import { type ServerMessage, TEXT_BYTES, type VoiceMode, type WireStatus } from "@tars/protocol";
+import { ASKING, LISTENING, STOPPING, unavailable } from "../voice/text.ts";
+import type { DraftEvent } from "../voice/drafts.ts";
+import { useVoice, type Voice, type VoiceKind, type VoiceState } from "../voice/useVoice.ts";
 import { Icon } from "./Icon.tsx";
 import { InputGroup, InputGroupAddon, InputGroupTextarea } from "./ui/input-group.tsx";
 import {
@@ -23,28 +24,45 @@ const tooLong = (bytes: number) =>
 export interface ComposerVoice {
   /** status.voice; absent from a local end without voice (or before status): no microphone. */
   readonly status: WireStatus["voice"];
-  /** The connection is open and the local end online. */
+  /** The connection is open and the local end online, as rendered. */
   readonly live: boolean;
-  /** Changes each time another conversation is opened: a recording for the one left is dropped. */
-  readonly view: number | string;
-  /** state.voice: the last answer to this page's voice.transcribe. */
-  readonly reply: VoiceReply | undefined;
-  /** Sends voice.transcribe; its message id, or undefined when it could not go. */
-  readonly send: (r: Recording) => string | undefined;
+  /** App's state after the last event (arrivals.ts). */
+  readonly state: () => VoiceState;
+  /** Sends a voice.* message; its id, or undefined when it could not go. */
+  readonly send: (kind: VoiceKind, p: object) => string | undefined;
+  readonly subscribe: (on: (m: ServerMessage | undefined) => void) => () => void;
+  /** SMART unless given. */
+  readonly mode?: VoiceMode;
+  readonly micDelayMs?: number;
+  /** A session began from the microphone at this viewport point (its centre): the halo's start. */
+  readonly onPress?: (point: { readonly x: number; readonly y: number }) => void;
 }
 
 /** Why the microphone is off, as its title: the local end's reason in a few words (D12 7). */
 const micTitle = (status: WireStatus["voice"], off: string | undefined) => {
   if (status?.ready === false)
-    return status.reason === "no_key" ? "語音需要 OpenRouter 金鑰" : "語音未設定";
+    return status.reason === "no_key" ? "語音需要 Gemini 金鑰" : "語音未設定";
   return off ?? "語音輸入";
 };
+
+/** The draft on screen, held by App (state.drafts). */
+export interface ComposerDraft {
+  readonly text: string;
+  /** The conversation on screen (NEW_SLOT: the new one): what the owner's edits name. */
+  readonly slot: string;
+  /** state.visits: changes each time a conversation is opened. */
+  readonly visit: number;
+  /** Where the last voice.end done left the caret; here: in the draft on screen. */
+  readonly caret:
+    | { readonly at: number; readonly finalNo: number; readonly here: boolean }
+    | undefined;
+  readonly edit: (e: DraftEvent) => void;
+}
 
 /**
  * The composer (mobile-01, 06, 11, desktop-01): the text, the / menu above it, and the toolbar
  * under it: the run setup (mode, model), the context ring, the microphone and the send button,
- * which stops the turn while one runs. Never remounted per conversation: a transcription waits
- * across a switch, and says it was dropped (useVoice).
+ * which stops the turn while one runs. Its text is App's draft for the conversation on screen.
  */
 export function Composer(props: {
   /** Each change gives the text box the focus: a new conversation was started. */
@@ -74,15 +92,13 @@ export function Composer(props: {
   /** The context ring (ContextRing), right of the room; hidden while recording. */
   ring?: ReactNode;
   voice?: ComposerVoice;
-  /** Whether there is unsent text, each time that changes. */
-  onDraft?: (draft: boolean) => void;
+  draft: ComposerDraft;
+  onVoicing?: (voicing: boolean) => void;
 }) {
-  const [text, setText] = useState("");
-  const { onDraft } = props;
-  const draft = text !== "";
-  useEffect(() => {
-    onDraft?.(draft);
-  }, [onDraft, draft]);
+  const v = props.voice;
+  const { text, edit, slot, visit, caret } = props.draft;
+  // Where the owner acted: an edit after a command that moved the page still lands here.
+  const from = { slot, visit };
   // Esc closes the menu until the text changes.
   const [closed, setClosed] = useState(false);
   const [index, setIndex] = useState(0);
@@ -90,44 +106,68 @@ export function Composer(props: {
   const off = props.blocked !== undefined;
   const input = useRef<HTMLTextAreaElement>(null);
 
-  const change = (next: string) => {
-    setText(next);
+  const reset = () => {
     setClosed(false);
     setIndex(0);
     setRefused(undefined);
   };
-  /** Where the caret was, in which text, when recording began: where the words go. */
-  const caret = useRef<{ start: number; end: number; text: string } | undefined>(undefined);
-  const v = props.voice;
+  const change = (next: string) => {
+    edit({ kind: "typed", text: next, from });
+    reset();
+  };
   const micOff = props.blocked ?? unavailable(v?.status, true, v?.live ?? false);
   const voice = useVoice({
     off: micOff,
-    live: v?.live ?? false,
-    view: v?.view ?? 0,
-    reply: v?.reply,
-    send: (r) => v?.send(r),
-    // Into the box, never sent: at the caret (over a selection) when the text is still the one it
-    // was in, else after the text. Nothing is added either side.
-    onText: (said) => {
-      const c = caret.current;
-      const at = c !== undefined && c.text === text ? c : { start: text.length, end: text.length };
-      const next = text.slice(0, at.start) + said + text.slice(at.end);
-      change(next);
-      const end = at.start + said.length;
-      caret.current = undefined;
-      requestAnimationFrame(() => {
-        input.current?.focus();
-        input.current?.setSelectionRange(end, end);
-      });
+    state: () => v?.state() ?? { live: false, writer: undefined, visit },
+    ...(v?.mode === undefined ? {} : { mode: v.mode }),
+    ...(v?.micDelayMs === undefined ? {} : { micDelayMs: v.micDelayMs }),
+    send: (kind, p) => v?.send(kind, p),
+    subscribe: (on) => v?.subscribe(on) ?? (() => undefined),
+    onText: (session, said, done) => {
+      edit({ kind: "voice_text", session, text: said, done });
+      reset();
     },
+    onEnd: (session) => edit({ kind: "voice_over", session }),
   });
-  const recording = voice.phase.kind === "recording";
-  const pressMic = () => {
+  const pressMic = (mic: HTMLElement) => {
     const el = input.current;
-    if (el !== null)
-      caret.current = { start: el.selectionStart, end: el.selectionEnd, text: el.value };
-    voice.toggle();
+    const session = voice.start();
+    if (session === undefined) return;
+    const b = mic.getBoundingClientRect();
+    v?.onPress?.({ x: b.left + b.width / 2, y: b.top + b.height / 2 });
+    edit({
+      kind: "voice_start",
+      session,
+      start: el?.selectionStart ?? text.length,
+      end: el?.selectionEnd ?? text.length,
+      from,
+    });
   };
+  const caretNow = useRef(caret);
+  caretNow.current = caret;
+  const finalNo = caret?.finalNo;
+  // A final text placed before this mount (the composer was off the page) is not placed again.
+  const placed = useRef(finalNo);
+  useEffect(() => {
+    if (finalNo === undefined || finalNo === placed.current) return;
+    placed.current = finalNo;
+    const frame = requestAnimationFrame(() => {
+      const now = caretNow.current;
+      if (now?.here !== true) return;
+      input.current?.focus();
+      input.current?.setSelectionRange(now.at, now.at);
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [finalNo]);
+  const listening = voice.phase.kind === "listening";
+  // From the press on: the owner sees at once that the microphone is theirs, before it is ready.
+  const live = listening || voice.phase.kind === "connecting";
+  const voicing = live || voice.phase.kind === "stopping";
+  const { onVoicing } = props;
+  useEffect(() => {
+    onVoicing?.(voicing);
+  }, [onVoicing, voicing]);
+  useEffect(() => () => onVoicing?.(false), [onVoicing]);
 
   useEffect(() => {
     if ((props.focus ?? 0) > 0) input.current?.focus();
@@ -167,7 +207,7 @@ export function Composer(props: {
     else change(`/${o.name} `);
   };
   const send = () => {
-    if (off || recording || text.trim() === "") return;
+    if (off || voicing || text.trim() === "") return;
     const s = slashOf(text.trim(), props.skills, props.builtins);
     if (s.kind === "builtin") return run(s.name, s.arg);
     if (s.kind === "refused") return setRefused(s.text);
@@ -180,7 +220,8 @@ export function Composer(props: {
     const bytes = new TextEncoder().encode(out).length;
     if (bytes > TEXT_BYTES) return setRefused(tooLong(bytes));
     props.onSend(out);
-    change("");
+    edit({ kind: "sent", from });
+    reset();
   };
   const move = (by: number) => {
     const n = enabled.length;
@@ -260,7 +301,7 @@ export function Composer(props: {
         </div>
       )}
       {/* shadcn's Input Group: the box, the text that grows with its lines, the toolbar. */}
-      <InputGroup className={recording ? "box voice-halo" : "box"}>
+      <InputGroup className={live ? "box voice-halo" : "box"}>
         <InputGroupTextarea
           id="composer-input"
           ref={input}
@@ -277,6 +318,7 @@ export function Composer(props: {
           placeholder="輸入訊息，或 / 開啟選單"
           value={text}
           disabled={off}
+          readOnly={voicing}
           onChange={(e) => change(e.target.value)}
           onKeyDown={(e) => {
             // A key the IME takes, picking a word: Safari's last one, the Enter that ends it,
@@ -306,15 +348,17 @@ export function Composer(props: {
         <InputGroupAddon align="block-end" className="tools">
           {props.setup}
           <span className="sp" />
-          {recording ? null : props.ring}
-          {v?.status === undefined ? null : recording ? (
+          {voicing ? null : props.ring}
+          {v?.status === undefined ? null : live ? (
             <button
               className="icon-btn mic live"
               type="button"
               aria-label="停止錄音"
               onClick={voice.stop}
             >
-              <Icon name="stop" size={16} />
+              <span className="disc">
+                <Icon name="stop" size={14} />
+              </span>
             </button>
           ) : (
             <button
@@ -322,9 +366,9 @@ export function Composer(props: {
               type="button"
               aria-label="語音輸入"
               title={micTitle(v.status, micOff)}
-              disabled={micOff !== undefined}
-              aria-busy={voice.phase.kind === "asking" || voice.phase.kind === "transcribing"}
-              onClick={pressMic}
+              disabled={micOff !== undefined || voice.phase.kind === "stopping"}
+              aria-busy={voice.phase.kind === "stopping"}
+              onClick={(e) => pressMic(e.currentTarget)}
             >
               <Icon name="mic" size={16} />
             </button>
@@ -340,7 +384,7 @@ export function Composer(props: {
             <button
               className="send"
               type="submit"
-              disabled={off || recording || props.busy !== undefined || text.trim() === ""}
+              disabled={off || voicing || props.busy !== undefined || text.trim() === ""}
             >
               {/* An arrow, not the menus' chevron: this sends, it opens nothing. */}
               <span className="disc">
@@ -357,13 +401,13 @@ export function Composer(props: {
 
 /**
  * What the microphone is doing, in words, between the text and the toolbar (mobile-11). One live
- * region that stays, so what comes into it is read: asking, listening, a note, a failure.
+ * region that stays, so what comes into it is read: connecting, listening, a note, a failure.
  */
 function VoiceLine({ voice }: { voice: Voice }) {
   const { phase } = voice;
   return (
     <div className={phase.kind === "failed" ? "voice-line failed" : "voice-line"} role="status">
-      {phase.kind === "recording" ? (
+      {phase.kind === "listening" ? (
         <>
           <span className="voice-bars" aria-hidden="true">
             <i />
@@ -372,21 +416,16 @@ function VoiceLine({ voice }: { voice: Voice }) {
             <i />
             <i />
           </span>
-          <span>聆聽中 · 按停止鈕結束收音，內容留框編修</span>
+          <span className="now">{LISTENING}</span>
         </>
-      ) : phase.kind === "transcribing" ? (
-        <span>轉文字中…</span>
-      ) : phase.kind === "asking" ? (
+      ) : phase.kind === "stopping" ? (
+        <span>{STOPPING}</span>
+      ) : phase.kind === "connecting" ? (
         <span>{ASKING}</span>
       ) : phase.kind === "idle" ? null : (
         <>
           <span className="said">{phase.text}</span>
-          {phase.kind === "failed" && phase.retry ? (
-            <button className="btn ghost slim" type="button" onClick={voice.retry}>
-              重試
-            </button>
-          ) : null}
-          <button className="btn ghost slim" type="button" onClick={voice.dismiss}>
+          <button className="btn slim" type="button" onClick={voice.dismiss}>
             關閉
           </button>
         </>

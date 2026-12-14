@@ -228,6 +228,73 @@ describe("state: a conversation", () => {
     expect(known.load).toBe(CONV);
   });
 
+  test.each([
+    ["the ack", { type: "submit_result", requestId: "r5", ok: true, turn: TURN, conv: "conv-x" }],
+    [
+      "turn started",
+      server("turn", { turn: TURN, requestId: "r5", state: "started" }, { conv: "conv-x" }),
+    ],
+  ] as [string, Event | ServerMessage][])(
+    "%s of a message sent from elsewhere: the new conversation on screen and its draft stay put",
+    (_, reply) => {
+      const typed = (text: string, slot: string): Event => ({
+        type: "draft",
+        e: { kind: "typed", text, from: { slot, visit: 0 } },
+      });
+      // From a conversation, and from an earlier visit of the new one: neither is this visit.
+      for (const [from, there] of [
+        [[], CONV],
+        [[{ type: "open_conv", conv: undefined }], "new"],
+      ] as [Event[], string][]) {
+        const s = run([
+          ...open,
+          ...from,
+          { type: "submitted", requestId: "r5" },
+          typed("那邊的草稿", there),
+          { type: "open_conv", conv: undefined },
+          typed("新草稿", "new"),
+          reply,
+        ]);
+        expect(s.conv).toBeUndefined();
+        expect(s.submitting).toBeUndefined();
+        expect(s.drafts.texts.get("new")).toBe("新草稿");
+        expect(s.drafts.texts.get("conv-x")).toBeUndefined();
+      }
+    },
+  );
+
+  test("the reply to a message sent from this visit of the new conversation renames it, the draft with it", () => {
+    const s = run([
+      ...open,
+      { type: "open_conv", conv: undefined },
+      { type: "submitted", requestId: "r6" },
+      { type: "draft", e: { kind: "typed", text: "下一則", from: { slot: "new", visit: 1 } } },
+      { type: "submit_result", requestId: "r6", ok: true, turn: TURN, conv: "conv-x" },
+    ]);
+    expect(s.conv).toBe("conv-x");
+    expect([...s.drafts.texts]).toEqual([["conv-x", "下一則"]]);
+  });
+
+  test("a session's writing ends with the event that leaves its draft, before any message after it", () => {
+    const voice = (e: Extract<Event, { type: "draft" }>["e"]): Event => ({ type: "draft", e });
+    const s = run([
+      ...open,
+      voice({
+        kind: "voice_start",
+        session: "v-1",
+        start: 0,
+        end: 0,
+        from: { slot: CONV, visit: 1 },
+      }),
+      voice({ kind: "voice_text", session: "v-1", text: "可見", done: false }),
+      { type: "open_conv", conv: "conv-b" },
+      voice({ kind: "voice_text", session: "v-1", text: "晚到", done: true }),
+    ]);
+    expect(s.drafts.texts.get(CONV)).toBe("可見");
+    expect(s.drafts.writing).toBeUndefined();
+    expect(s.drafts.caret).toBeUndefined();
+  });
+
   test("a failure that names a turn whose start was missed loads its conversation", () => {
     const fresh = run([...open.slice(0, 3), { type: "submitted", requestId: "r4" }]);
     const failed = run(

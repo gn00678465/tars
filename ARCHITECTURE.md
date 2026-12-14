@@ -119,7 +119,7 @@ sequenceDiagram
 
 ### 4. 遠端本機端與協定（`src/features/serve/`、`packages/protocol/`、`apps/web/worker/`）
 
-- **本機端（`src/features/serve/`）**：`command.ts` 啟動常駐與寫入 `serve.json`（`status-file.ts`）；`link.ts` 與 `link-command.ts` 管理 mTLS 連線與憑證設定；`access.ts` 驗證瀏覽器 JWT；`dispatch.ts` 與 `wire.ts` 處理協定訊息進出；`notify.ts` 呼叫通知腳本；`voice.ts` 透過 OpenRouter 轉錄語音；`scripts.ts`、`wiki.ts`、`mcp.ts`、`prices.ts` 提供網頁各子頁資料。
+- **本機端（`src/features/serve/`）**：`command.ts` 啟動常駐與寫入 `serve.json`（`status-file.ts`）；`link.ts` 與 `link-command.ts` 管理 mTLS 連線與憑證設定；`access.ts` 驗證瀏覽器 JWT；`dispatch.ts` 與 `wire.ts` 處理協定訊息進出；`notify.ts` 呼叫通知腳本；`voice.ts` 把網頁送來的 16 kHz PCM 轉送到 Gemini Live 即時轉文字（`transcript.ts` 整理逐段文字，中文以 opencc 轉成台灣繁體）；`scripts.ts`、`wiki.ts`、`mcp.ts`、`prices.ts` 提供網頁各子頁資料。
 - **共用協定（`packages/protocol/src/`）**：`envelope.ts`、`frame.ts`、`wire.ts`、`parse.ts` 定義連線封包與版本檢查（目前為 **v2**，版本不符時透過 `parseVersionNack` 明確提示需更新哪一端）；`client.ts`、`server.ts`、`part.ts`、`question.ts`、`script.ts`、`plugin.ts`、`wiki.ts`、`ui.ts`、`ui-view.ts`、`voice.ts` 定義各領域 payload。
 - **轉送層（`apps/web/worker/`）**：`index.ts` 為入口，依網址把連線分給 `/ws`（瀏覽器）與 `/link`（本機端）；`route.ts` 依轉送狀態轉送訊框，並處理探測逾時、離線判定與關閉碼；`identity.ts` 驗證 Access JWT 與 mTLS 指紋、`relay.ts` 為 Durable Object 轉送實作。
 
@@ -164,7 +164,7 @@ sequenceDiagram
 | `[chat]` | 預設 `effort`、`provider`、`delete_archived_after_days` |
 | `[chat.auto_subcommands]` | 唯讀子指令名單：`腳本名 = ["子指令"]`（不論腳本整體影響為何，命中時可免核准） |
 | `[wiki]` | 知識庫同步獨立額度 `daily_cap_usd`、`monthly_cap_usd` 與 `model` |
-| `[voice]` | 網頁語音轉文字使用的 OpenRouter `model`（預設 `openai/gpt-4o-transcribe`）與 `language` |
+| `[voice]` | 網頁語音即時轉文字使用的 Gemini Live `model`（預設 `gemini-3.5-transcribe-live`）與 `language`（預設 `zh-TW`）；金鑰用 `llm:gemini` |
 | `[link]` | `tars serve` 連線設定：`url`、`access_team_domain`、`access_aud`、`owner_email`、`app_url`（MCP 網頁授權回呼） |
 | `[notify]` | 推播通知腳本 `script`、`args`（支援 `{title}`、`{body}`）與 `on_connect` |
 | `[hosts]` | 具名外部服務主機對應表，供腳本 `domains = ["host:<名稱>"]` 解析為 `TARS_URL_<名稱>` |

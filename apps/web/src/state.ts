@@ -27,7 +27,16 @@ import {
   type DrawnEvent,
   type DrawnState,
 } from "./drawn/state.ts";
-import type { VoiceReply } from "./voice/useVoice.ts";
+import {
+  type DraftEvent,
+  type Drafts,
+  NEW_SLOT,
+  noDrafts,
+  onScreen,
+  reduceDrafts,
+  renamed,
+  type Screen,
+} from "./voice/drafts.ts";
 import type {
   NackReason,
   Phase,
@@ -171,6 +180,10 @@ export interface State {
   readonly listed?: boolean;
   /** The open conversation; undefined is a new one. */
   readonly conv?: string;
+  /** The effects settings page is open: it takes the composer's place, as the scripts page does. */
+  readonly effects?: true;
+  /** How many times a conversation was opened (open_conv): a visit of the new conversation. */
+  readonly visits?: number;
   readonly items: readonly WireItem[];
   readonly more: boolean;
   readonly running?: { readonly turn: string; readonly text: string };
@@ -190,6 +203,16 @@ export interface State {
   };
   /** Sent, not yet started or refused. */
   readonly submitting?: string;
+  /**
+   * Where the submitting one went from: the conversation (none: the new one) and the visit. Only
+   * a reply to one sent from this visit of the new conversation is followed, and only on that
+   * screen does its turn or its refusal show. acked: a plain ack came, its turn not yet told of.
+   */
+  readonly sentFrom?: { readonly visit: number; readonly conv?: string; readonly acked?: true };
+  /** The composer's drafts and which voice session writes into which (voice/drafts.ts). */
+  readonly drafts: Drafts;
+  /** The last visit of the new conversation that a reply named: its draft is now conv's. */
+  readonly follows?: { readonly visit: number; readonly conv: string };
   /** The submitting one is a form's ui.submit: the ui_show call it came from. */
   readonly form?: { readonly callId: string; readonly requestId: string };
   /** Why the last form sent was refused, shown under that form until it is sent again. */
@@ -206,9 +229,6 @@ export interface State {
   readonly turnTimes: Readonly<Record<string, TurnTime>>;
   /** The open conversation's thinking, while the page saw it. */
   readonly thoughts: readonly Thought[];
-  /** The last answer to this page's voice.transcribe, and the id of the one on its way. */
-  readonly voice?: VoiceReply;
-  readonly voiceSent?: string;
   readonly notices: readonly Notice[];
   readonly error?: string;
   readonly wiki: WikiState;
@@ -292,8 +312,6 @@ export type Event =
       readonly choice?: "approved" | "denied";
       readonly scope?: "conversation";
     }
-  /** voice.transcribe went: its nack is the hook's answer too. */
-  | { readonly type: "voice_sent"; readonly id: string }
   /** question.answer went (its id), or could not be sent at all (no id). */
   | { readonly type: "answering"; readonly questionId: string; readonly id?: string }
   /** approval.decide could not be sent at all: the card says so instead of waiting. */
@@ -312,7 +330,9 @@ export type Event =
   | { readonly type: "wiki"; readonly e: WikiEvent }
   | { readonly type: "plugin"; readonly e: PluginEvent }
   | { readonly type: "scripts"; readonly e: ScriptsEvent }
-  | { readonly type: "drawn"; readonly e: DrawnEvent };
+  | { readonly type: "drawn"; readonly e: DrawnEvent }
+  | { readonly type: "draft"; readonly e: DraftEvent }
+  | { readonly type: "effects"; readonly open: boolean };
 
 export const initial: State = {
   connection: "connecting",
@@ -331,6 +351,7 @@ export const initial: State = {
   plugin: pluginInitial,
   scripts: scriptsInitial,
   drawn: drawnInitial,
+  drafts: noDrafts,
 };
 
 const NOTICES = 5;
@@ -512,8 +533,10 @@ function message(s: State, m: ServerMessage, at: number): State {
     case "text.part":
     case "tool.input.result":
       return s;
-    case "voice.result":
-      return m.re === undefined ? s : { ...s, voice: { re: m.re, result: m.p } };
+    case "voice.ready":
+    case "voice.text":
+    case "voice.end":
+      return s;
     case "conv.access":
       return {
         ...s,
@@ -555,10 +578,13 @@ function message(s: State, m: ServerMessage, at: number): State {
             : x,
         ),
       };
-    case "status":
+    case "status": {
+      // No turn runs: a started one shown here ended unseen, and one acked is over too.
+      const over = m.p.turnRunning ? s : idle(s);
       return s.ping !== undefined && m.re === s.ping.id
-        ? { ...withoutKeys(s, "ping"), status: m.p, statusAt: at, rtt: at - s.ping.at }
-        : { ...s, status: m.p, statusAt: at };
+        ? { ...withoutKeys(over, "ping"), status: m.p, statusAt: at, rtt: at - s.ping.at }
+        : { ...over, status: m.p, statusAt: at };
+    }
     case "turn.phase": {
       // Only for the started turn shown here; one that ended keeps no phase (no stale line).
       if (
@@ -670,8 +696,22 @@ function message(s: State, m: ServerMessage, at: number): State {
     case "turn": {
       const ours = m.p.requestId !== undefined && m.p.requestId === s.submitting;
       // Our new conversation: the page follows it once it exists.
-      const follow = ours && s.conv === undefined && m.conv !== undefined;
+      const follow = ours && sentFromThisNewVisit(s) && m.conv !== undefined;
       if (!here && !ours && !follow) return s;
+      // Sent from a screen left since: its wait ends, and its turn is that conversation's. A
+      // form's refusal still waits under its form.
+      if (!here && !follow && !(ours && sentFromScreen(s))) {
+        const settled = withoutKeys(s, "submitting", "sentFrom", "form");
+        return m.p.state === "rejected" && s.form !== undefined
+          ? {
+              ...settled,
+              formError: {
+                callId: s.form.callId,
+                text: `沒有開始：${reasonText(m.p.reason ?? "")}`,
+              },
+            }
+          : settled;
+      }
       const turn = {
         state: m.p.state,
         ...(m.p.turn === undefined ? {} : { turn: m.p.turn }),
@@ -699,9 +739,9 @@ function message(s: State, m: ServerMessage, at: number): State {
                   : { ...was, endedAt: m.p.at, state: m.p.state },
             };
       const next: State = {
-        ...compactOver(ours ? withoutKeys(s, "submitting", "form") : s),
+        ...compactOver(ours ? withoutKeys(s, "submitting", "sentFrom", "form") : s),
         turnTimes: times,
-        ...(follow ? { conv: m.conv as string } : {}),
+        ...(follow ? followed(s, m.conv as string) : {}),
         ...(missed ? { load: m.conv as string } : {}),
         turn,
         ...(rejected && form === undefined ? { error: why } : {}),
@@ -848,8 +888,6 @@ function message(s: State, m: ServerMessage, at: number): State {
           compactEnd: { state: "failed", nack: m.p.reason },
         };
       }
-      if (m.kind === "nack" && m.re !== undefined && m.re === s.voiceSent)
-        return { ...s, voice: { re: m.re, nack: m.p.reason } };
       const asked = s.questions.find((q) => q.answering !== undefined && q.answering === m.re);
       if (asked !== undefined) {
         const settled: QuestionCard =
@@ -942,8 +980,72 @@ export const waitingApprovals = (s: State): string[] =>
     .sort((a, b) => a.at - b.at)
     .map((x) => x.id);
 
+export const composerShown = (s: State): boolean =>
+  s.effects !== true &&
+  !(s.plugin.available && s.plugin.page !== undefined) &&
+  !(s.status?.scriptsAwaiting !== undefined && s.scripts.open);
+
+export const screenOf = (s: State): Screen => ({
+  slot: s.conv ?? NEW_SLOT,
+  visit: s.visits ?? 0,
+  shown: composerShown(s),
+});
+
+/** What useVoice reads of App's state when an event arrives (arrivals.ts). */
+export const voiceAt = (s: State) => ({
+  live: s.connection === "open" && s.relay.online,
+  writer: s.drafts.writing?.session,
+  visit: s.visits ?? 0,
+});
+
+const sentFromThisNewVisit = (s: State) =>
+  s.conv === undefined && s.sentFrom?.conv === undefined && s.sentFrom?.visit === (s.visits ?? 0);
+
+/** The message on its way went from the conversation on screen (the new one: this visit). */
+const sentFromScreen = (s: State) =>
+  s.sentFrom !== undefined &&
+  (s.conv === undefined ? sentFromThisNewVisit(s) : s.sentFrom.conv === s.conv);
+
+/**
+ * status says no turn runs: a started turn shown here is over. A request acked plainly keeps its
+ * wait: the socket sends it again until a named ack or its turn says where it went.
+ */
+const idle = (s: State): State =>
+  s.turn?.state === "started" ? withoutKeys(s, "turn", "running") : s;
+
+const followed = (s: State, conv: string) => ({
+  conv,
+  drafts: renamed(s.drafts, conv),
+  follows: { visit: s.visits ?? 0, conv },
+});
+
+/**
+ * An edit made on the new conversation's screen before it was renamed (both in one React update)
+ * belongs to the conversation it became: the owner did not leave it.
+ */
+const sourced = (s: State, e: DraftEvent): DraftEvent =>
+  "from" in e && e.from.slot === NEW_SLOT && s.follows?.visit === e.from.visit
+    ? { ...e, from: { ...e.from, slot: s.follows.conv } }
+    : e;
+
+/**
+ * Every event, in the order it came: a session's writing ends in the same step as the move off its
+ * draft, so no message after it reaches any draft.
+ */
 export function reduce(s: State, e: Event): State {
+  const next = step(s, e);
+  if (next.drafts.writing === undefined) return next;
+  const drafts = onScreen(next.drafts, screenOf(next));
+  return drafts === next.drafts ? next : { ...next, drafts };
+}
+
+function step(s: State, e: Event): State {
   switch (e.type) {
+    case "draft":
+      return { ...s, drafts: reduceDrafts(s.drafts, screenOf(s), sourced(s, e.e)) };
+    case "effects":
+      if (e.open === (s.effects === true)) return s;
+      return e.open ? { ...s, effects: true } : withoutKeys(s, "effects");
     case "connection": {
       // Back after a drop: a decision sent but never acked may not have arrived. It can be sent
       // again (the local end answers already_decided if it had). One acked keeps waiting: no
@@ -1006,11 +1108,19 @@ export function reduce(s: State, e: Event): State {
         "compactReq",
         "compactEnd",
       );
-      const chat = { ...base, wiki: wikiReduce(s.wiki, { type: "view", view: "chat" }) };
+      const chat = {
+        ...base,
+        visits: (s.visits ?? 0) + 1,
+        wiki: wikiReduce(s.wiki, { type: "view", view: "chat" }),
+      };
       return e.conv === undefined ? chat : { ...chat, conv: e.conv };
     }
     case "submitted": {
-      const sent = { ...withoutKeys(s, "error", "compactEnd", "form"), submitting: e.requestId };
+      const sent = {
+        ...withoutKeys(s, "error", "compactEnd", "form"),
+        submitting: e.requestId,
+        sentFrom: { visit: s.visits ?? 0, ...(s.conv === undefined ? {} : { conv: s.conv }) },
+      };
       return e.form === undefined
         ? sent
         : {
@@ -1035,20 +1145,25 @@ export function reduce(s: State, e: Event): State {
       // A form's refusal is said under the form, which stays open to be sent again.
       if (!e.ok && s.form?.requestId === e.requestId)
         return {
-          ...withoutKeys(s, "submitting", "form"),
+          ...withoutKeys(s, "submitting", "sentFrom", "form"),
           formError: { callId: s.form.callId, text: formNackText(e.reason) },
         };
-      if (!e.ok) return { ...withoutKeys(s, "submitting"), error: nackText(e.reason) };
+      if (!e.ok)
+        return {
+          ...withoutKeys(s, "submitting", "sentFrom"),
+          ...(sentFromScreen(s) ? { error: nackText(e.reason) } : {}),
+        };
       // A plain ack: the turn may not exist yet, and the turn message finishes it.
-      if (e.turn === undefined) return s;
+      if (e.turn === undefined)
+        return s.sentFrom === undefined ? s : { ...s, sentFrom: { ...s.sentFrom, acked: true } };
       // Its turn message was missed, and maybe its items: a new conversation is followed, and
       // the one it went to is loaded again if the page is still on it. One moved away from is
       // left alone.
-      const follow = s.conv === undefined && e.conv !== undefined;
+      const follow = sentFromThisNewVisit(s) && e.conv !== undefined;
       const here = e.conv !== undefined && (follow || e.conv === s.conv);
       return {
-        ...withoutKeys(s, "submitting", "form"),
-        ...(follow ? { conv: e.conv as string } : {}),
+        ...withoutKeys(s, "submitting", "sentFrom", "form"),
+        ...(follow ? followed(s, e.conv as string) : {}),
         ...(here ? { load: e.conv as string } : {}),
       };
     }
@@ -1075,8 +1190,6 @@ export function reduce(s: State, e: Event): State {
             : c,
         ),
       };
-    case "voice_sent":
-      return { ...s, voiceSent: e.id };
     case "answering":
       return {
         ...s,

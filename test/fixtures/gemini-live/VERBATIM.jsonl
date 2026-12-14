@@ -1,0 +1,38 @@
+{"setupComplete":{}}
+{"serverContent":{},"voiceActivity":{"type":"ACTIVITY_START","audioOffset":"0.640s"}}
+{"serverContent":{"interimInputTranscription":{"text":"明天"}}}
+{"serverContent":{"interimInputTranscription":{"text":"明 天 下 午"}}}
+{"serverContent":{"interimInputTranscription":{"text":"明 天 下 午 3 點"}}}
+{"serverContent":{"interimInputTranscription":{"text":"明 天 下 午 3 點 開 會 。"}}}
+{"serverContent":{"interimInputTranscription":{"text":"明 天 下 午 3 點 開 會。"}}}
+{"serverContent":{"interimInputTranscription":{"text":"明 天 下 午 3 點 開 會。"}}}
+{"serverContent":{"inputTranscription":{"text":"明天下午三點開會。"}}}
+{"serverContent":{"generationComplete":true}}
+{"serverContent":{},"voiceActivity":{"type":"ACTIVITY_END","audioOffset":"3.760s"}}
+{"serverContent":{},"voiceActivity":{"type":"ACTIVITY_START","audioOffset":"5.400s"}}
+{"serverContent":{"interimInputTranscription":{"text":"禮拜三"}}}
+{"serverContent":{"interimInputTranscription":{"text":"禮拜三。"}}}
+{"serverContent":{"interimInputTranscription":{"text":"禮拜三，不對。"}}}
+{"serverContent":{"interimInputTranscription":{"text":"禮拜三，不對。 是"}}}
+{"serverContent":{"interimInputTranscription":{"text":"禮拜三，不對。 是 星期"}}}
+{"serverContent":{"interimInputTranscription":{"text":"禮拜三，不對。是星期 三下"}}}
+{"serverContent":{"interimInputTranscription":{"text":"禮拜三，不對。是星期三 下午開"}}}
+{"serverContent":{"interimInputTranscription":{"text":"禮拜三，不對。是星期三 下午 開會。"}}}
+{"serverContent":{"interimInputTranscription":{"text":"禮拜三，不對。是星期三 下午開 會，請帶"}}}
+{"serverContent":{"interimInputTranscription":{"text":"禮拜三，不對。是星期三下午開會，請 帶資料。"}}}
+{"serverContent":{"interimInputTranscription":{"text":"禮拜三，不對。是星期三 下午開會，請帶資料。"}}}
+{"serverContent":{"interimInputTranscription":{"text":"禮拜三，不對。是星期三 下午開會，請帶資料。"}}}
+{"serverContent":{"inputTranscription":{"text":"禮拜三，不對，是星期三下午開會，請帶資料。"}}}
+{"serverContent":{"generationComplete":true}}
+{"serverContent":{},"voiceActivity":{"type":"ACTIVITY_END","audioOffset":"11.440s"}}
+{"serverContent":{},"voiceActivity":{"type":"ACTIVITY_START","audioOffset":"13.120s"}}
+{"serverContent":{"interimInputTranscription":{"text":"記"}}}
+{"serverContent":{"interimInputTranscription":{"text":"記得帶"}}}
+{"serverContent":{"interimInputTranscription":{"text":"記得帶 筆電跟"}}}
+{"serverContent":{"interimInputTranscription":{"text":"記得帶筆 電跟"}}}
+{"serverContent":{"interimInputTranscription":{"text":"記得帶筆 電跟"}}}
+{"serverContent":{"interimInputTranscription":{"text":"記得帶筆 電跟 檔案。"}}}
+{"serverContent":{"interimInputTranscription":{"text":"記得帶筆 電跟檔案。"}}}
+{"serverContent":{"inputTranscription":{"text":"記得帶筆電跟 React 檔案。"}}}
+{"serverContent":{"generationComplete":true}}
+{"serverContent":{},"voiceActivity":{"type":"ACTIVITY_END","audioOffset":"16.400s"}}

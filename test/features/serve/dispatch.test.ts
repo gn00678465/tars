@@ -15,16 +15,17 @@ import {
   type WireApproval,
   type WireItem,
   type WireStatus,
+  VOICE_SAMPLE_RATE,
 } from "@tars/protocol";
 import { readDrawnView } from "@tars/protocol/ui-view";
 import { utcDay } from "../../../src/features/agent/catalog.ts";
 import type { ProviderConfig } from "../../../src/features/agent/config.ts";
-import { VOICE_RESERVE_USD_PER_MINUTE } from "../../../src/features/serve/voice.ts";
+import { E2E_GEMINI_LIVE_VAR, VOICE_USD_PER_MINUTE } from "../../../src/features/serve/voice.ts";
 /** A summary as the fake model writes it; Pi stores the text as given. */
 const SUMMARY_HEADINGS = ["Goal", "Progress", "Next Steps"];
 import { estimateTokens, utf8Bytes } from "../../../src/features/agent/bytes.ts";
 import { CONFIG_TEMPLATE, loadConfig } from "../../../src/features/agent/config.ts";
-import { startFakeStt, sttText, type FakeStt } from "../../fakes/openrouter-stt.ts";
+import { live, startFakeLive, type FakeLive } from "../../fakes/gemini-live.ts";
 import { adjust } from "../../../src/features/agent/ledger.ts";
 import * as approvals from "../../../src/features/agent/approvals.ts";
 import * as questions from "../../../src/features/agent/questions.ts";
@@ -104,7 +105,6 @@ interface Setup {
   log: RecordedLog;
   db: Database;
   reconciled: string[];
-  /** The local end's environment: a test points OpenRouter at its fake here. */
   env: Record<string, string>;
   /** Sends a client message from `conn`. */
   msg(conn: string, kind: string, p: unknown, extra?: Record<string, unknown>): Promise<string>;
@@ -130,6 +130,8 @@ async function setup(
     /** Another tars serve on this harness's agent.db and engine, as after a restart. */
     readonly h?: EngineHarness;
     readonly sleep?: (ms: number) => Promise<void>;
+    /** In place of the script gate's count, which status() waits on. */
+    readonly scriptsAwaiting?: () => Promise<number>;
   } = {},
 ): Promise<Setup> {
   const h = o.h ?? (await engineHarness({ selfCommand: [fakeTars('echo "ran $*"')], ...extra }));
@@ -174,16 +176,20 @@ async function setup(
     certExpiresAt: () => CERT_EXPIRES,
     secrets: h.secrets,
     mcp: h.mcp,
-    scripts: new ScriptGate({
-      scriptsDir: h.paths.scripts,
-      gate: () => {
-        throw new Error("no approval in this test");
-      },
-      now: timers.now,
-      log: log,
-    }),
+    scripts: Object.assign(
+      new ScriptGate({
+        scriptsDir: h.paths.scripts,
+        gate: () => {
+          throw new Error("no approval in this test");
+        },
+        now: timers.now,
+        log: log,
+      }),
+      o.scriptsAwaiting === undefined ? {} : { awaiting: o.scriptsAwaiting },
+    ),
     env,
     warn: () => undefined,
+    voiceTiming: { flushMs: 20 },
   });
   const s: Setup = {
     h,
@@ -294,6 +300,34 @@ describe("Dispatch: connections", () => {
       re: "v-0",
       need: "client",
     });
+  });
+
+  test("a turn that starts while status waits on its parts: the status sent says it runs", async () => {
+    // The page ends a turn it shows when a status says none runs (Router ruling #113).
+    let held: ((n: number) => void) | undefined;
+    let hold = false;
+    const s = await setup(
+      {},
+      {
+        sleep: (ms) => Bun.sleep(ms),
+        scriptsAwaiting: () =>
+          hold ? new Promise<number>((done) => (held = done)) : Promise.resolve(0),
+      },
+    );
+    await s.ready(CONN_A);
+    await s.ready(CONN_B);
+    hold = true;
+    const asked = s.msg(CONN_A, "status.get", {});
+    await until(() => held !== undefined);
+    s.h.fake.reply({ kind: "hang" });
+    await s.msg(CONN_B, "turn.submit", { requestId: "r-1", text: "嗨" });
+    expect(s.d.current).toBeDefined();
+    hold = false;
+    held?.(0);
+    const re = await asked;
+    expect((reply(s, CONN_A, re)?.p as WireStatus | undefined)?.turnRunning).toBe(true);
+    await until(() => s.d.current?.frontend.turnId !== undefined);
+    await s.d.stop(5000);
   });
 
   test("SIGINT's stop aborts the turn and waits for its cleanup", async () => {
@@ -3076,39 +3110,56 @@ describe("T114 serve 的時間", () => {
   });
 });
 
-describe("voice.transcribe", () => {
-  const KEY = "key-now";
-  const AUDIO = Buffer.alloc(1_500, 7).toString("base64");
+describe("voice", () => {
+  const KEY = "AIzaFakeKey0123456789abcdefghij";
+  const CHUNK = Buffer.alloc((VOICE_SAMPLE_RATE * 2) / 10, 1).toString("base64");
+  const RESERVE = 10 * VOICE_USD_PER_MINUTE;
   const ON = CONFIG_TEMPLATE.replace(
-    "[providers.openrouter]\nenabled = false",
-    "[providers.openrouter]\nenabled = true",
+    "[providers.gemini]\nenabled = false",
+    "[providers.gemini]\nenabled = true",
   );
-  const stts: FakeStt[] = [];
+  const fakes: FakeLive[] = [];
   afterEach(() => {
-    for (const f of stts.splice(0)) f.stop();
+    for (const f of fakes.splice(0)) f.stop();
   });
 
   async function voiceSetup(opts: { key?: boolean; config?: string } = {}) {
     const s = await setup({
       config: opts.config ?? ON,
-      ...(opts.key === false ? {} : { extraSecrets: { "llm:openrouter": KEY } }),
+      ...(opts.key === false ? {} : { extraSecrets: { "llm:gemini": KEY } }),
     });
-    const stt = startFakeStt();
-    stts.push(stt);
-    s.env.TARS_E2E_OPENROUTER_BASE_URL = stt.url;
+    const fake = startFakeLive();
+    fakes.push(fake);
+    s.env[E2E_GEMINI_LIVE_VAR] = fake.url;
     await s.ready(CONN_A);
-    return { s, stt };
+    return { s, fake };
   }
   const voiceOf = async (s: Setup) => {
     const m = reply(s, CONN_A, await s.msg(CONN_A, "status.get", {}));
     return (m?.p as WireStatus | undefined)?.voice;
   };
-  const result = (s: Setup, re: string) =>
-    s.hub.to(CONN_A, "voice.result").find((m) => m.re === re)?.p;
-  const transcribe = (s: Setup, extra: Record<string, unknown> = {}) =>
-    s.msg(CONN_A, "voice.transcribe", { audio: AUDIO, format: "webm", durationMs: 4000 }, extra);
+  type Voiced = Extract<ServerMessage, { kind: "voice.ready" | "voice.text" | "voice.end" }>;
+  const answers = (s: Setup, conn: string, re: string) =>
+    s.hub
+      .to(conn)
+      .filter((m): m is Voiced => m.kind.startsWith("voice.") && m.re === re)
+      .map((m) => ({ kind: m.kind, p: m.p }));
+  const ended = (s: Setup, conn: string, re: string) =>
+    s.hub
+      .to(conn)
+      .find(
+        (m): m is Extract<ServerMessage, { kind: "voice.end" }> =>
+          m.kind === "voice.end" && m.re === re,
+      )?.p;
+  async function started(s: Setup, fake: FakeLive, conn = CONN_A, extra = {}) {
+    const id = await s.msg(conn, "voice.start", { mode: "SMART" }, extra);
+    await until(() => s.hub.to(conn, "voice.ready").some((m) => m.re === id));
+    const gemini = fake.conns.at(-1);
+    if (gemini === undefined) throw new Error("no connection");
+    return { id, gemini };
+  }
 
-  test("status says voice is ready with OpenRouter on and its key; else why not", async () => {
+  test("status says voice is ready with Gemini on and its key; else why not", async () => {
     expect(await voiceOf((await voiceSetup()).s)).toEqual({ ready: true });
     expect(await voiceOf((await voiceSetup({ key: false })).s)).toEqual({
       ready: false,
@@ -3120,77 +3171,133 @@ describe("voice.transcribe", () => {
     });
   });
 
-  test("the text comes back to the page that asked, booked to its conversation; every page's spend moves", async () => {
-    const { s, stt } = await voiceSetup();
+  test("start, audio, text, stop: only to the page that started it, booked to its conversation; every page's spend moves", async () => {
+    const { s, fake } = await voiceSetup();
     await s.ready(CONN_B);
-    stt.reply(sttText("打開 README.md", 0.0625));
-    const id = await transcribe(s, { conv: "conv-x" });
-    await until(() => result(s, id) !== undefined);
-    expect(result(s, id)).toEqual({ state: "ok", text: "打開 README.md", costUsd: 0.0625 });
-    expect(s.hub.to(CONN_B, "voice.result")).toEqual([]);
+    const { id, gemini } = await started(s, fake, CONN_A, { conv: "conv-x" });
+    for (let i = 0; i < 3; i++) await s.msg(CONN_A, "voice.audio", { session: id, data: CHUNK });
+    await until(() => gemini.audio().length === 3);
+    gemini.send(live.interim("打开"));
+    gemini.send(live.final("打开文件"));
+    await until(() => s.hub.to(CONN_A, "voice.text").length === 2);
+    await s.msg(CONN_A, "voice.stop", { session: id });
+    await until(() => ended(s, CONN_A, id) !== undefined);
+    const usd = (0.3 / 60) * VOICE_USD_PER_MINUTE;
+    expect(answers(s, CONN_A, id)).toEqual([
+      { kind: "voice.ready", p: {} },
+      { kind: "voice.text", p: { text: "開啟" } },
+      { kind: "voice.text", p: { text: "開啟檔案" } },
+      { kind: "voice.end", p: { state: "done", text: "開啟檔案", costUsd: usd } },
+    ]);
+    expect(gemini.ended()).toBe(true);
+    expect(s.hub.to(CONN_B).filter((m) => m.kind.startsWith("voice."))).toEqual([]);
     expect(
-      s.db
-        .query("SELECT conv_id, turn_id, cost_usd FROM usage WHERE provider = 'openrouter'")
-        .all(),
-    ).toEqual([{ conv_id: "conv-x", turn_id: null, cost_usd: 0.0625 }]);
-    // The web page's cost figures: the status every page gets after it.
-    await until(() => s.reconciled.includes("openrouter"));
-    const last = s.hub.to(CONN_B, "status").at(-1)?.p as WireStatus;
-    expect(last.providers.find((p) => p.name === "openrouter")?.spentUsd).toBe(0.0625);
-    allValid(s);
-  });
-
-  test("a failure says why, and nothing is reconciled when nothing was spent", async () => {
-    const { s, stt } = await voiceSetup();
-    stt.reply({ status: 402, body: { error: { code: 402, message: "Insufficient credits" } } });
-    const id = await transcribe(s);
-    await until(() => result(s, id) !== undefined);
-    expect(result(s, id)).toEqual({ state: "failed", reason: "credits", costUsd: 0 });
+      s.db.query("SELECT conv_id, turn_id, cost_usd FROM usage WHERE provider = 'gemini'").all(),
+    ).toEqual([{ conv_id: "conv-x", turn_id: null, cost_usd: usd }]);
+    await until(() =>
+      s.hub
+        .to(CONN_B, "status")
+        .some((m) =>
+          (m.p as WireStatus).providers.some((p) => p.name === "gemini" && p.spentUsd === usd),
+        ),
+    );
     expect(s.reconciled).toEqual([]);
     allValid(s);
   });
 
-  test("no key: failed no_key, nothing sent", async () => {
-    const { s, stt } = await voiceSetup({ key: false });
-    const id = await transcribe(s);
-    await until(() => result(s, id) !== undefined);
-    expect(result(s, id)).toEqual({ state: "failed", reason: "no_key" });
-    expect(stt.requests).toEqual([]);
+  test("audio skips the connection's queue: a page whose requests pile up is not dropped as a flood", async () => {
+    const { s, fake } = await voiceSetup();
+    const { id, gemini } = await started(s, fake);
+    const sent = Array.from({ length: 100 }, () =>
+      s.d.onFrame({
+        t: "msg",
+        conn: CONN_A,
+        m: {
+          v: PROTOCOL_VERSION,
+          id: `a-${++ids}`,
+          kind: "voice.audio",
+          p: { session: id, data: CHUNK },
+        },
+      }),
+    );
+    await Promise.all(sent);
+    await until(() => gemini.audio().length === 100);
+    expect(s.frames.filter((f) => f.t === "drop")).toEqual([]);
+    expect(s.hub.to(CONN_A).filter((m) => m.re?.startsWith("a-") === true)).toEqual([]);
+  });
+
+  test("audio for another session, or before it is live, goes nowhere; bad audio is bad_message", async () => {
+    const { s, fake } = await voiceSetup();
+    const { id, gemini } = await started(s, fake);
+    await s.msg(CONN_A, "voice.audio", { session: "other", data: CHUNK });
+    const bad = await s.msg(CONN_A, "voice.audio", { session: id, data: "not base64!" });
+    expect(reason(reply(s, CONN_A, bad))).toBe("bad_message");
+    await Bun.sleep(30);
+    expect(gemini.audio()).toEqual([]);
+  });
+
+  test("no key: voice.end failed no_key, nothing sent", async () => {
+    const { s, fake } = await voiceSetup({ key: false });
+    const id = await s.msg(CONN_A, "voice.start", { mode: "SMART" });
+    await until(() => ended(s, CONN_A, id) !== undefined);
+    expect(answers(s, CONN_A, id)).toEqual([
+      { kind: "voice.end", p: { state: "failed", reason: "no_key" } },
+    ]);
+    expect(fake.conns).toEqual([]);
   });
 
   test("a login run out gets auth_expired: nothing sent, nothing booked", async () => {
-    const { s, stt } = await voiceSetup();
+    const { s, fake } = await voiceSetup();
     spyOn(s.hub.registry, "valid").mockReturnValueOnce(false);
-    const id = await transcribe(s);
+    const id = await s.msg(CONN_A, "voice.start", { mode: "SMART" });
     expect(reason(reply(s, CONN_A, id))).toBe("auth_expired");
     await Bun.sleep(50);
-    expect(stt.requests).toEqual([]);
-    expect(result(s, id)).toBeUndefined();
+    expect(fake.conns).toEqual([]);
     expect(s.db.query("SELECT COUNT(*) AS n FROM usage").get()).toEqual({ n: 0 });
   });
 
-  test("T130(f) one at a time per connection; the connection's other requests do not wait for it", async () => {
-    const { s, stt } = await voiceSetup();
-    stt.reply({ hang: true }, sttText("另一頁", 0.001));
-    const first = await transcribe(s);
-    await until(() => stt.requests.length === 1);
-    const second = await transcribe(s);
+  test("T130(f) one session per connection: the second is busy; another page's is its own", async () => {
+    const { s, fake } = await voiceSetup();
+    const first = await started(s, fake);
+    const second = await s.msg(CONN_A, "voice.start", { mode: "SMART" });
     expect(reason(reply(s, CONN_A, second))).toBe("busy");
-    // Another page's connection is not held by this one.
     await s.ready(CONN_B);
-    const other = await s.msg(CONN_B, "voice.transcribe", {
-      audio: AUDIO,
-      format: "webm",
-      durationMs: 4000,
-    });
-    await until(() => s.hub.to(CONN_B, "voice.result").some((m) => m.re === other));
-    expect(s.hub.to(CONN_B, "voice.result")[0]?.p).toMatchObject({ state: "ok", text: "另一頁" });
-    // Answered while the transcription still waits.
+    const other = await started(s, fake, CONN_B);
+    expect(other.gemini).not.toBe(first.gemini);
     const st = await s.msg(CONN_A, "status.get", {});
     expect(reply(s, CONN_A, st)?.kind).toBe("status");
-    expect(result(s, first)).toBeUndefined();
-    // The page goes away: the request is given up and booked as may-have-run.
+    await s.msg(CONN_A, "voice.stop", { session: first.id });
+    await until(() => ended(s, CONN_A, first.id) !== undefined);
+    await started(s, fake);
+  });
+
+  test("the page goes away, or the link resets: Gemini's socket is closed and the session booked", async () => {
+    const { s, fake } = await voiceSetup();
+    const a = await started(s, fake);
+    await s.msg(CONN_A, "voice.audio", { session: a.id, data: CHUNK });
+    await until(() => a.gemini.audio().length === 1);
     await s.d.onFrame({ t: "close", conn: CONN_A });
+    await until(() => a.gemini.closed !== undefined);
+    expect(a.gemini.ended()).toBe(false);
+    await until(
+      () =>
+        (s.db.query("SELECT state FROM usage").get() as { state: string } | null)?.state ===
+        "estimated",
+    );
+    await s.ready(CONN_B);
+    const b = await started(s, fake, CONN_B);
+    s.d.reset();
+    await until(() => b.gemini.closed !== undefined);
+  });
+
+  test("a page dropped as a flood (4005): Gemini's socket is closed and the session booked", async () => {
+    const { s, fake } = await voiceSetup();
+    const { id, gemini } = await started(s, fake);
+    await s.msg(CONN_A, "voice.audio", { session: id, data: CHUNK });
+    await until(() => gemini.audio().length === 1);
+    await Promise.all(Array.from({ length: 33 }, () => s.msg(CONN_A, "status.get", {})));
+    expect(s.frames).toContainEqual({ t: "drop", conn: CONN_A, code: DROP.flood });
+    await until(() => gemini.closed !== undefined);
     await until(
       () =>
         (s.db.query("SELECT state FROM usage").get() as { state: string } | null)?.state ===
@@ -3198,60 +3305,34 @@ describe("voice.transcribe", () => {
     );
   });
 
-  test("T130(j) two pages at once with room for one reservation: one row, one request", async () => {
-    // Spend that leaves room under the nearer cap for one 4-second reservation, not two.
-    const reserveUsd = (4_000 / 60_000) * VOICE_RESERVE_USD_PER_MINUTE;
-    const { s, stt } = await voiceSetup();
-    const cfg = (await loadConfig(s.h.paths)).config.providers.openrouter as ProviderConfig;
+  test("T130(j) two pages at once with room for one reservation: one row, one connection", async () => {
+    const { s, fake } = await voiceSetup();
+    const cfg = (await loadConfig(s.h.paths)).config.providers.gemini as ProviderConfig;
     const room = Math.min(cfg.quota_usd * cfg.stop_ratio, cfg.daily_cap_usd);
     const day = utcDay(s.h.clock.now());
     s.db.run(
       `INSERT INTO usage (turn_id, conv_id, step, attempt, provider, model, state, reserved_usd,
          max_tokens, cost_usd, cost_source, price, at, day, month)
-       VALUES (NULL, '', 0, 1, 'openrouter', 'v', 'final', 0, 0, ?, 'provider', '{}', ?, ?, ?)`,
-      [room - reserveUsd * 1.5, s.h.clock.now().getTime(), day, day.slice(0, 7)],
+       VALUES (NULL, '', 0, 1, 'gemini', 'v', 'final', 0, 0, ?, 'provider', '{}', ?, ?, ?)`,
+      [room - RESERVE * 1.5, s.h.clock.now().getTime(), day, day.slice(0, 7)],
     );
-    let release = () => undefined as void;
-    stt.reply({ until: new Promise<void>((r) => (release = r)), next: sttText("好", 0.001) });
     await s.ready(CONN_B);
-    const body = { audio: AUDIO, format: "webm", durationMs: 4000 };
     const [a, b] = await Promise.all([
-      s.msg(CONN_A, "voice.transcribe", body),
-      s.msg(CONN_B, "voice.transcribe", body),
+      s.msg(CONN_A, "voice.start", { mode: "SMART" }),
+      s.msg(CONN_B, "voice.start", { mode: "SMART" }),
     ]);
-    const answer = (conn: string, re: string) =>
-      s.hub.to(conn, "voice.result").find((m) => m.re === re)?.p as
-        | Extract<ServerMessage, { kind: "voice.result" }>["p"]
-        | undefined;
-    await until(
-      () => stt.requests.length === 1 && (answer(CONN_A, a) ?? answer(CONN_B, b)) !== undefined,
-    );
-    const refused = answer(CONN_A, a) ?? answer(CONN_B, b);
-    expect(["daily_cap", "budget_stopped"]).toContain(refused?.reason ?? "");
+    const refused = () => ended(s, CONN_A, a) ?? ended(s, CONN_B, b);
+    await until(() => refused() !== undefined && fake.conns.length === 1);
+    expect(["daily_cap", "budget_stopped"]).toContain(refused()?.reason ?? "");
     expect(s.db.query("SELECT COUNT(*) AS n FROM usage WHERE state = 'reserved'").get()).toEqual({
       n: 1,
     });
-    release();
-    await until(() => answer(CONN_A, a) !== undefined && answer(CONN_B, b) !== undefined);
-    expect(stt.requests).toHaveLength(1);
-    expect(
-      s.db.query("SELECT state FROM usage WHERE turn_id IS NULL AND model != 'v'").all(),
-    ).toEqual([{ state: "final" }]);
   });
 
-  test("audio that is not base64, or too long, is bad_message", async () => {
-    const { s } = await voiceSetup();
-    const bad = await s.msg(CONN_A, "voice.transcribe", {
-      audio: "not base64!",
-      format: "webm",
-      durationMs: 4000,
-    });
+  test("a mode the protocol does not know is bad_message", async () => {
+    const { s, fake } = await voiceSetup();
+    const bad = await s.msg(CONN_A, "voice.start", { mode: "LOUD" });
     expect(reason(reply(s, CONN_A, bad))).toBe("bad_message");
-    const long = await s.msg(CONN_A, "voice.transcribe", {
-      audio: AUDIO,
-      format: "webm",
-      durationMs: 60_000,
-    });
-    expect(reason(reply(s, CONN_A, long))).toBe("bad_message");
+    expect(fake.conns).toEqual([]);
   });
 });
