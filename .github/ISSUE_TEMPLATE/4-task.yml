@@ -1,0 +1,37 @@
+name: 🛠 工程任務與維護 (Task / Chore)
+description: 追蹤重構、技術債清理、CI 維護或分階段的待辦清單
+title: "[Task]: "
+body:
+  - type: markdown
+    attributes:
+      value: |
+        > 💡 **快速提示**：用於追蹤重構、基礎設施調整或分階段待辦（可用 `- [ ]` 建立子任務）。
+
+  - type: textarea
+    id: goal
+    attributes:
+      label: 任務目標與背景 (Task Goal & Context)
+      description: 這項任務要達成什麼目標？範圍與背景動機是什麼？
+      placeholder: "把 out-read-only 的真沙盒測試改成不受 repo 位置影響..."
+    validations:
+      required: true
+
+  - type: textarea
+    id: acceptance-criteria
+    attributes:
+      label: 交付項目與驗收條件 (Deliverables & Acceptance Criteria)
+      description: 列出具體步驟或完成判準（可用 `- [ ]` 建立核取清單）。
+      placeholder: |
+        - [ ] 測試在 repo 內外的工作樹都通過
+        - [ ] `bun run check` 全部通過
+    validations:
+      required: true
+
+  - type: textarea
+    id: notes
+    attributes:
+      label: 技術備註與相依項目 (Technical Notes & Dependencies)
+      description: 相關的 Issue／PR 編號、潛在風險或參考資料。
+      placeholder: "前置依賴：#12"
+    validations:
+      required: false

@@ -1,0 +1,25 @@
+name: 📖 文件缺漏與修正 (Documentation)
+description: 回報 README、skill、playbook 或程式註解的錯誤或不清楚之處
+title: "[Docs]: "
+labels: ["documentation"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        > 💡 **快速提示**：單純的錯字或小段範例更新，歡迎直接提交 Pull Request。
+
+  - type: textarea
+    id: doc-issue
+    attributes:
+      label: 文件問題描述 (Issue Description)
+      description: 哪一份文件、哪個章節有錯誤、缺漏或容易誤解？請附上檔案路徑或連結。
+    validations:
+      required: true
+
+  - type: textarea
+    id: suggestion
+    attributes:
+      label: 建議修正內容 (Suggested Improvement)
+      description: 請提供更正確、更清楚的說明或範例。
+    validations:
+      required: false

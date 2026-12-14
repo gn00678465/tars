@@ -1,0 +1,48 @@
+name: ✨ 功能與強化提案 (Feature Request)
+description: 提出新功能構想、使用體驗改良或效能強化建議
+title: "[Feat]: "
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        > 💡 **快速提示**：好的提案從清楚的「使用痛點」開始。若已有類似提案，對該 Issue 按 👍 比重複開單更能加速排程。
+
+  - type: textarea
+    id: problem
+    attributes:
+      label: 使用情境與目前痛點 (Use Case & Current Friction)
+      description: 這項功能要解決什麼實際情境的問題？目前的限制或不便是什麼？
+      placeholder: "目前每次記帳都要手動輸入帳戶名稱，常常打錯..."
+    validations:
+      required: true
+
+  - type: textarea
+    id: proposal
+    attributes:
+      label: 期望的解決方案 (Proposed Solution)
+      description: 希望新增什麼功能、指令、設定選項或操作方式？
+      placeholder: "希望 tars 能依最近的交易建議帳戶名稱..."
+    validations:
+      required: true
+
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: 替代方案與現有解法 (Alternatives & Workarounds)
+      description: 目前有沒有暫時的繞道做法？其他工具有沒有可參考的設計？
+    validations:
+      required: false
+
+  - type: dropdown
+    id: contribution
+    attributes:
+      label: 貢獻意願 (Willingness to Contribute)
+      description: 若維護者認可這個方向，是否願意協助提交 Pull Request？
+      options:
+        - 需要維護者或社群協助實作
+        - 願意在維護者指引下嘗試提交 PR
+        - 已準備好實作並可立即提交 PR
+      default: 0
+    validations:
+      required: false
