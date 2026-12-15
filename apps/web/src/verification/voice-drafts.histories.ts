@@ -446,6 +446,20 @@ export const histories = {
         { k: "tick" },
       ],
     },
+    {
+      name: "甲 archived while on screen and 乙 opened in one update: the focus goes to 乙's thread",
+      history: [
+        { k: "open", pick: 1 },
+        {
+          k: "batch",
+          acts: [
+            { k: "archive", pick: 0 },
+            { k: "open", pick: 1 },
+          ],
+        },
+        { k: "reply", how: "ack", reason: 0 },
+      ],
+    },
   ] as { name: string; history: Action[] }[],
   states: STATES,
   constructed: constructed.map(({ name, core }) => ({
