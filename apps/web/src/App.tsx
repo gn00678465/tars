@@ -325,8 +325,10 @@ export function App({
     if (state.archiveNote !== undefined) socket.send("conv.list");
   }, [state.archiveNote, socket]);
   // The page was taken out of a conversation that was archived: it starts a new one, forgetting
-  // the model and the level picked for the old one.
+  // the model and the level picked for the old one. A conversation opened in the same update is
+  // on screen by now, and its thread keeps the focus (V7).
   const { left } = state;
+  const onNew = state.conv === undefined;
   useEffect(() => {
     if (left === undefined) return;
     setNext(undefined);
@@ -335,7 +337,9 @@ export function App({
     setEffortOpen(false);
     setModelOpen(false);
     setDrawer(false);
-    setStarted((n) => n + 1);
+    if (onNew) setStarted((n) => n + 1);
+    // Only a new `left` acts: where the page is now is read, not watched.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [left]);
   // A message to an archived conversation was refused: the list is asked for again.
   useEffect(() => {
