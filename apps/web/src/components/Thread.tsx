@@ -300,8 +300,8 @@ function Reply({
 }: {
   item: Extract<WireItem, { kind: "assistant" }>;
   reply: string;
-  /** Its step's usage lines, drawn above the buttons so the last one closes the reply. */
-  usage: readonly Extract<WireItem, { kind: "usage" }>[];
+  /** Its turn's usage, drawn above the buttons so it closes the turn's last reply. */
+  usage: TurnUsage | undefined;
   ctx: Ctx;
 }) {
   const { copied, copy } = useCopy();
@@ -315,9 +315,7 @@ function Reply({
           <p className="t-dim">{`${cut(item.truncated)}${ASSISTANT_STATE[item.state] ?? ""}`}</p>
         ) : null}
       </div>
-      {usage.map((u) => (
-        <Usage key={u.seq} item={u} />
-      ))}
+      {usage === undefined ? null : <Usage item={usage} />}
       <div className="acts">
         <button
           type="button"
@@ -368,12 +366,39 @@ function tokens(v: number): string {
   return `${(v / d).toFixed(1).replace(/\.0$/, "")}${unit}`;
 }
 
+type UsageItem = Extract<WireItem, { kind: "usage" }>;
+
+/** A turn's usage items added up: `steps` is how many model calls wrote them. */
+type TurnUsage = Omit<UsageItem, "seq" | "kind"> & { steps: number };
+
+/** A field an older local end does not send stays absent in the sum, never a made-up 0. */
+const sumOf = (us: readonly UsageItem[], pick: (u: UsageItem) => number | undefined) =>
+  us.some((u) => pick(u) !== undefined) ? us.reduce((a, u) => a + (pick(u) ?? 0), 0) : undefined;
+
+function addUp(us: readonly UsageItem[]): TurnUsage {
+  const last = us[us.length - 1] as UsageItem;
+  const cacheReadTokens = sumOf(us, (u) => u.cacheReadTokens);
+  const thinkingTokens = sumOf(us, (u) => u.thinkingTokens);
+  return {
+    turn: last.turn,
+    inputTokens: us.reduce((a, u) => a + u.inputTokens, 0),
+    outputTokens: us.reduce((a, u) => a + u.outputTokens, 0),
+    costUsd: us.reduce((a, u) => a + u.costUsd, 0),
+    // Exact only when the provider reported every step's cost.
+    costSource: us.find((u) => u.costSource !== "provider")?.costSource ?? "provider",
+    ...(cacheReadTokens === undefined ? {} : { cacheReadTokens }),
+    ...(thinkingTokens === undefined ? {} : { thinkingTokens }),
+    ...(last.effort === undefined ? {} : { effort: last.effort }),
+    steps: us.length,
+  };
+}
+
 /**
  * The usage line (mobile-01), opening to the figures as A1 wrote them: inputTokens counts cache
  * reads too, so there they are taken out of 輸入 and said apart. Fields an older local end does
  * not send are left out, never shown as 0. Only a cost the provider reported is exact.
  */
-function Usage({ item }: { item: Extract<WireItem, { kind: "usage" }> }) {
+function Usage({ item }: { item: TurnUsage }) {
   const [open, setOpen] = useState(false);
   const body = useId();
   const read = item.cacheReadTokens;
@@ -402,6 +427,7 @@ function Usage({ item }: { item: Extract<WireItem, { kind: "usage" }> }) {
             {item.thinkingTokens === undefined ? "" : `（含思考 ${n(item.thinkingTokens)}）`}
           </span>
           {item.effort === undefined ? null : <span>推理：{effortName(item.effort)}</span>}
+          {item.steps > 1 ? <span>模型呼叫 {item.steps} 次</span> : null}
           <span>
             {item.costUsd.toFixed(3)} USD{est}
           </span>
@@ -419,25 +445,24 @@ function Usage({ item }: { item: Extract<WireItem, { kind: "usage" }> }) {
 const replyId = (items: readonly WireItem[], turn: string, before = Infinity) =>
   `${turn}:${items.filter((x) => x.kind === "assistant" && x.turn === turn && x.seq < before).length}`;
 
-type Usages = ReadonlyMap<number, readonly Extract<WireItem, { kind: "usage" }>[]>;
+/** Each turn's usage line, by the seq of the item it is drawn at. */
+type Usages = ReadonlyMap<number, TurnUsage>;
 
 /**
- * Each readable reply's usage lines, by the reply's seq. The local end writes a step's usage after
- * its reply and tool calls and before the next step's reply; a tool-only step's stay where they came.
+ * One usage line a turn: a line for each model call told the owner nothing, as it could not be
+ * matched to the tool calls the timeline draws apart. It closes the turn's last reply, unless the turn
+ * went on calling tools after it; then it is drawn where the turn's last usage came.
  */
-function replyUsages(rest: readonly WireItem[]): Usages {
-  const out = new Map<number, Extract<WireItem, { kind: "usage" }>[]>();
-  let reply: Extract<WireItem, { kind: "assistant" }> | undefined;
-  for (const item of rest) {
-    if (item.kind === "assistant" || item.kind === "user")
-      reply = item.kind === "assistant" ? item : undefined;
-    else if (
-      item.kind === "usage" &&
-      reply !== undefined &&
-      reply.turn === item.turn &&
-      readable(reply)
-    )
-      out.set(reply.seq, [...(out.get(reply.seq) ?? []), item]);
+function turnUsages(rest: readonly WireItem[]): Usages {
+  const out = new Map<number, TurnUsage>();
+  for (const turn of new Set(rest.map((i) => i.turn))) {
+    const own = rest.filter((i) => i.turn === turn);
+    const us = own.filter((i): i is UsageItem => i.kind === "usage");
+    if (us.length === 0) continue;
+    const at = own.findLast(
+      (i) => i.kind === "tool_call" || (i.kind === "assistant" && readable(i)),
+    );
+    out.set(at?.kind === "assistant" ? at.seq : (us[us.length - 1] as UsageItem).seq, addUp(us));
   }
   return out;
 }
@@ -470,7 +495,7 @@ function One({
         <Reply
           item={item}
           reply={replyId(rest, item.turn, item.seq)}
-          usage={usages.get(item.seq) ?? []}
+          usage={usages.get(item.seq)}
           ctx={ctx}
         />
       ) : null;
@@ -490,8 +515,10 @@ function One({
         />
       );
     }
-    case "usage":
-      return [...usages.values()].some((us) => us.includes(item)) ? null : <Usage item={item} />;
+    case "usage": {
+      const sum = usages.get(item.seq);
+      return sum === undefined ? null : <Usage item={sum} />;
+    }
     case "error":
       return (
         <ErrorCard
@@ -634,7 +661,7 @@ function TurnView({
   const lines = (seq: number) =>
     ctx.records.get(seq)?.map((line) => <Record key={line.key} line={line} ctx={ctx} />);
   const unsure = status === "interrupted" ? uncertainCalls(rest) : [];
-  const usages = replyUsages(rest);
+  const usages = turnUsages(rest);
   return (
     <>
       {status === undefined ? null : (
