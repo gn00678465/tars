@@ -1,5 +1,6 @@
 import type { ClientKind } from "@tars/protocol";
-import { useEffect, useRef } from "react";
+import { useEffect } from "react";
+import { useForgetAfter } from "../forget-after.ts";
 import { type Asked, searching, type WikiEvent, type WikiState } from "./state.ts";
 
 /** Typing stops this long before a search goes (邊打邊查, one request at a time). */
@@ -71,30 +72,5 @@ export function useWikiRequests(
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [live, ref, socket]);
 
-  // One timer per request, from when it went: later requests do not put it off.
-  const timers = useRef(new Map<string, ReturnType<typeof setTimeout>>());
-  const forget = useRef(dispatch);
-  forget.current = dispatch;
-  const ids = Object.keys(wiki.pending).join(" ");
-  useEffect(() => {
-    const now = new Set(ids === "" ? [] : ids.split(" "));
-    for (const [id, t] of timers.current)
-      if (!now.has(id)) {
-        clearTimeout(t);
-        timers.current.delete(id);
-      }
-    for (const id of now)
-      if (!timers.current.has(id))
-        timers.current.set(
-          id,
-          setTimeout(() => {
-            timers.current.delete(id);
-            forget.current({ type: "forget", id });
-          }, ANSWER_WITHIN_MS),
-        );
-  }, [ids]);
-  useEffect(() => {
-    const all = timers.current;
-    return () => all.forEach(clearTimeout);
-  }, []);
+  useForgetAfter(wiki.pending, ANSWER_WITHIN_MS, (id) => dispatch({ type: "forget", id }));
 }

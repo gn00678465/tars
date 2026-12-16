@@ -291,7 +291,7 @@ async function inner(): Promise<number> {
       `adjust exit ${adjusted.exitCode} missed ${adjusted.missed}; stopped ${brief(stopped)}; gemini ${brief(goes)}`,
     );
 
-    // --- 7. A model gone upstream: retired, its conversation refused, continued on Gemini.
+    // --- 7. A model gone upstream: retired, its conversation refused, forked onto Gemini.
     openrouter.reply(compatText("OLD-MODEL-REPLY", { cost: 0.001 }));
     const onGone = await run(
       "on-gone-model",
@@ -307,28 +307,32 @@ async function inner(): Promise<number> {
     const refused = await run("resume-retired", `tars chat --resume ${goneConv} --message again`);
     const gBefore = gemini.chats().length;
     gemini.reply(compatText("CONTINUED"));
-    const continued = await run(
-      "continue-on-gemini",
-      `tars chat --continue ${goneConv.slice(-8)} --model gemini/${GEMINI_MODEL} --message "繼續剛才的整理"`,
+    const forked = await run(
+      "fork-on-gemini",
+      `tars chat --fork ${goneConv.slice(-8)} --model gemini/${GEMINI_MODEL} --message "繼續剛才的整理"`,
     );
-    const contReq = gemini.chats()[gBefore];
-    const firstUser = contentText(messagesOf(contReq?.body).find((m) => m.role === "user"));
-    const child = query<{ parent_id: string | null }>(
-      "SELECT parent_id FROM conversations ORDER BY rowid DESC LIMIT 1",
+    const forkReq = gemini.chats()[gBefore];
+    const forkMessages = messagesOf(forkReq?.body).filter((m) => m.role !== "system");
+    const child = query<{ fork_of: string | null; fork_entry: number | null }>(
+      "SELECT fork_of, fork_entry FROM conversations ORDER BY rowid DESC LIMIT 1",
     )[0];
     check(
-      "retired-continue",
-      "refresh retires the model gone upstream; its conversation is refused; --continue on Gemini carries its text",
+      "retired-fork",
+      "refresh retires the model gone upstream; its conversation is refused; --fork onto Gemini sends its messages as they were, then the new one",
       onGone.exitCode === 0 &&
         refreshed.exitCode === 0 &&
         goneEntry?.status === "retired" &&
         refused.exitCode === 1 &&
-        continued.exitCode === 0 &&
-        continued.stdout === "CONTINUED\n" &&
-        firstUser.includes("<previous-conversation>") &&
-        firstUser.includes("記下台北的天氣") &&
-        child?.parent_id === goneConv,
-      `gone ${brief(onGone)}; entry ${JSON.stringify(goneEntry)}; refused ${brief(refused)}; continued ${brief(continued)}; first ${firstUser.slice(0, 200)}`,
+        forked.exitCode === 0 &&
+        forked.stdout === "CONTINUED\n" &&
+        JSON.stringify(forkMessages.map((m) => m.role)) ===
+          JSON.stringify(["user", "assistant", "user"]) &&
+        contentText(forkMessages[0]).includes("記下台北的天氣") &&
+        contentText(forkMessages[1]).includes("OLD-MODEL-REPLY") &&
+        contentText(forkMessages[2]).includes("繼續剛才的整理") &&
+        child?.fork_of === goneConv &&
+        child.fork_entry !== null,
+      `gone ${brief(onGone)}; entry ${JSON.stringify(goneEntry)}; refused ${brief(refused)}; forked ${brief(forked)}; messages ${JSON.stringify(forkMessages).slice(0, 600)}; child ${JSON.stringify(child)}`,
     );
 
     // --- 8. After an OpenRouter turn, /key once: a higher amount raises the books, a lower one does not.

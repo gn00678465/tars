@@ -1,0 +1,17 @@
+--- a/apps/web/src/state.ts
++++ b/apps/web/src/state.ts
+@@ -628,6 +628,14 @@
+         ...s,
+         listed: true,
+         convs: [...m.p.convs].sort((a, b) => b.updatedAt - a.updatedAt),
++        drafts: {
++          ...s.drafts,
++          texts: new Map(
++            [...s.drafts.texts].filter(
++              ([k]) => k === "new" || k === s.conv || m.p.convs.some((c) => c.id === k),
++            ),
++          ),
++        },
+       };
+     case "conv.snapshot": {
+       if (!here) return s;

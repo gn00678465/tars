@@ -16,6 +16,7 @@ import { estimateInput, insertReserved, reconcileLedger, reserve } from "../agen
 import type { AdapterFor } from "../agent/provider.ts";
 import {
   consume,
+  contextOverflowed,
   errorText,
   failureOf,
   prepareModel,
@@ -961,8 +962,11 @@ async function runModel(
 
   type JobOutcome =
     | { kind: "ok"; jobId: string; value: Record<string, unknown> }
-    | { kind: "too_large" }
-    | { kind: "failed"; jobId: string; reason: "truncated" | "bad_json" | "bad_request" }
+    | {
+        kind: "failed";
+        jobId: string;
+        reason: "too_large" | "truncated" | "bad_json" | "bad_request";
+      }
     | { kind: "halt"; halt: Halt };
 
   const endJob = (id: string, state: string, reason?: string) =>
@@ -1000,8 +1004,6 @@ async function runModel(
         provider: setup.cfg,
         limits: setup.limits,
         model: setup.model,
-        conv: undefined,
-        prefixKey: "",
         estInput,
         turnId: undefined,
         turnKind: "sync",
@@ -1014,10 +1016,7 @@ async function runModel(
         ],
         exactOutput: true,
       });
-      if (!r.ok) {
-        if (r.reason === "conv_too_long") return { kind: "too_large" };
-        return halt({ state: "stopped", reason: r.reason });
-      }
+      if (!r.ok) return halt({ state: "stopped", reason: r.reason });
       const usageId = wiki.transaction(() => {
         if (jobId === undefined) {
           jobId = newId();
@@ -1069,11 +1068,17 @@ async function runModel(
         }
         const reason = failureOf(got.error);
         if (reason === "aborted") return halt({ state: "aborted" }, "aborted");
-        if (reason === "bad_request") return { kind: "failed", jobId: id, reason };
+        // Sent whatever its size: only the provider's overflow makes a batch too large to split.
+        if (reason === "bad_request")
+          return {
+            kind: "failed",
+            jobId: id,
+            reason: contextOverflowed(got.error.detail) ? "too_large" : reason,
+          };
         return halt({ state: "failed", reason });
       }
       const end = got.end as NonNullable<typeof got.end>;
-      if (settleEnd(wiki, usageId, got, { turnKind: "sync", prefixKey: "" }).usage === undefined)
+      if (settleEnd(wiki, usageId, got, { turnKind: "sync" }).usage === undefined)
         count.usageMissing++;
       if (end.stop === "max_tokens") return { kind: "failed", jobId: id, reason: "truncated" };
       const value = parseJsonObject(got.text);
@@ -1113,14 +1118,13 @@ async function runModel(
     );
     const out = await requestJson("extract", EXTRACT_SYSTEM, message);
     if (out.kind === "halt") return out.halt;
-    if (out.kind === "too_large" || (out.kind === "failed" && out.reason === "truncated")) {
-      const reason = out.kind === "too_large" ? "too_large" : "truncated";
+    if (out.kind === "failed" && (out.reason === "too_large" || out.reason === "truncated")) {
       if (batch.length > 1) {
-        if (out.kind === "failed") endJob(out.jobId, "failed", "split");
+        endJob(out.jobId, "failed", "split");
         return halves(batch);
       }
-      if (out.kind === "failed") endJob(out.jobId, "failed", reason);
-      bumpSources(batch, reason);
+      endJob(out.jobId, "failed", out.reason);
+      bumpSources(batch, out.reason);
       return [];
     }
     const parsed = out.kind === "ok" ? parseExtract(out.value) : undefined;
@@ -1326,14 +1330,14 @@ async function runModel(
       const out = await requestJson("consolidate", CONSOLIDATE_SYSTEM, message);
       if (out.kind === "halt") return out.halt;
       let reason: string;
-      if (out.kind === "too_large" || (out.kind === "failed" && out.reason === "truncated")) {
-        reason = out.kind === "too_large" ? "too_large" : "truncated";
+      if (out.kind === "failed" && (out.reason === "too_large" || out.reason === "truncated")) {
+        reason = out.reason;
         if (groups.length > 1) {
-          if (out.kind === "failed") endJob(out.jobId, "failed", "split");
+          endJob(out.jobId, "failed", "split");
           queue.unshift(...halves(groups));
           continue;
         }
-        if (out.kind === "failed") endJob(out.jobId, "failed", reason);
+        endJob(out.jobId, "failed", reason);
       } else {
         const patch = out.kind === "ok" ? parsePatch(out.value) : undefined;
         const result =

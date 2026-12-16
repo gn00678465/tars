@@ -12,6 +12,10 @@ export interface ToolOutcome {
   readonly text: string;
   readonly truncated: boolean;
   readonly exit?: number;
+  /** 行程輸出碰到 `OUTPUT_LIMIT` 擷取上限，原始長度不明。 */
+  readonly captured?: true;
+  /** readPaged 讀到的整份檔案；分頁只是給模型的版本。 */
+  readonly whole?: string;
 }
 
 const DEFAULT_LIMIT = 400;
@@ -111,7 +115,9 @@ export async function readPaged(
   const info = await stat(real);
   if (!info.isFile()) return failed(`${path} 不是一般檔案`);
   if (info.size > OUTPUT_LIMIT)
-    return failed(`${path} 有 ${info.size} 位元組，超過 ${OUTPUT_LIMIT}`);
+    return failed(
+      `${path} 有 ${info.size} 位元組，超過 ${OUTPUT_LIMIT}；要用其中的資料，改用腳本查詢縮小範圍`,
+    );
   const bytes = await readFile(real);
   if (bytes.includes(0)) return failed(`${path} 是二進位檔`);
   const text = bytes.toString("utf8");
@@ -143,5 +149,5 @@ export async function readPaged(
     `${path} 第 ${first}–${last} 行，共 ${total} 行` +
     (cut ? `；第 ${first} 行太長，只有前段` : "") +
     (more ? `；下一頁 offset=${last + 1}` : "");
-  return { status: "done", text: `${header}\n${taken.join("\n")}`, truncated: cut };
+  return { status: "done", text: `${header}\n${taken.join("\n")}`, truncated: cut, whole: text };
 }

@@ -6,8 +6,11 @@
 //   (b) scrolled up 200 px mid-stream it is left there for 2 s, 捲到最新訊息 shows inside the
 //       thread and clear of the composer, and takes it back to following; and so when scrolled up
 //       with no wheel, touch or key (scrollTop -= 300, as the scrollbar or find in page do);
-//   a card that comes while scrolled up takes the focus on its deny, in view and not under the
-//   button;
+//   a card that comes while scrolled up lands in the dock above the composer (M5's Dock Rule),
+//   not the thread: its 拒絕（預設） takes the focus, in view and not under the button, and the
+//   thread stays where it was read;
+//   a tool step that comes mid-stream: the turn's timeline (its process line), the step and its
+//   long output opened by Enter, each at once (no height animation), the end followed through;
 //   (c) older groups loaded do not move the row being read (its top before and after), the page
 //       cut inside a group as the local end cuts by count, with the browser's scroll anchoring and
 //       without it (overflow-anchor: none, as Safari has none); and so in a compacted
@@ -15,14 +18,14 @@
 //       cut at a group's start and inside one.
 // Then how long 200 groups take to draw, against main (its tree with these scenes).
 // It fails on any CSP violation or page error (zod's eval probe left out, as csp.ts).
-//   node tools/visual/scroll.ts [--base <ref>]
+//   node tools/visual/scroll.ts [--base <ref>] [--width desktop|phone] [--no-timing]
 // Needs Chromium (CHROMIUM, default /usr/bin/chromium). Writes to .visual/scroll/.
 import { execFileSync } from "node:child_process";
 import { copyFileSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { type Browser, chromium, type Page } from "playwright-core";
-import { WIDTHS } from "./overlays.ts";
+import { conv, drawer, WIDTHS } from "./overlays.ts";
 import { buildTree, COLLECT, serve, type Violation, zodProbe } from "./page.ts";
 import { approval, SCENES, STREAM_TURN } from "./scenes.ts";
 
@@ -79,8 +82,8 @@ async function opened(
   page.setDefaultTimeout(10_000);
   page.on("pageerror", (e) => failures.push(`${width}: page error: ${e.message}`));
   await page.goto(`${url}/?scene=${scene}`, { waitUntil: "load" });
-  if (width === "phone") await page.locator('[aria-label="展開對話列表"]').click();
-  await page.locator(`.conv-list >> text=${title}`).first().click();
+  if (width === "phone") await page.locator(drawer).click();
+  await page.locator(conv(title)).first().click();
   return { context, page };
 }
 
@@ -457,8 +460,10 @@ async function streaming(width: keyof typeof WIDTHS) {
     },
   );
   await page.waitForTimeout(800);
+  // M5's Dock Rule: the card is in the dock above the composer, not in the thread; the thread
+  // stays where it was read.
   const card = await page.evaluate(() => {
-    const deny = document.querySelector(".thread-scroll .approval-card .sg-btn-danger");
+    const deny = document.querySelector<HTMLElement>(".composer-dock .dock button.deny");
     const r = deny?.getBoundingClientRect();
     const at =
       r === undefined
@@ -466,24 +471,31 @@ async function streaming(width: keyof typeof WIDTHS) {
         : document.elementFromPoint((r.left + r.right) / 2, (r.top + r.bottom) / 2);
     return {
       focused: deny !== null && document.activeElement === deny,
+      text: deny?.textContent ?? "",
       deny: r === undefined ? null : { top: r.top, bottom: r.bottom, left: r.left, right: r.right },
-      onTop: deny !== null && at !== null && deny.contains(at),
+      screen: { top: 0, bottom: innerHeight, left: 0, right: innerWidth },
+      inThread: deny?.closest(".thread-scroll") != null,
+      onTop: deny != null && at !== null && deny.contains(at),
       alert: document.querySelector('[role="alert"][aria-live="assertive"]')?.textContent ?? "",
     };
   });
-  const view = await rect(page, ".thread-scroll");
   const shownNow = await rect(page, button);
   const clear =
     card.deny !== null &&
-    view !== null &&
-    inside(card.deny, view) &&
+    !card.inThread &&
+    inside(card.deny, card.screen) &&
     card.onTop &&
     (shownNow === null ||
       apart(card.deny, shownNow) ||
       (await page.locator(button).getAttribute("data-active")) === "false");
+  const still = await top(page);
   check(
-    card.focused && clear && card.alert.includes("需要核准"),
-    `${where} 往上捲時來了核准卡：公告「${card.alert.slice(0, 12)}…」，焦點在拒絕${card.focused ? "" : "（沒有）"}，拒絕鈕${clear ? "在畫面內、沒被蓋住" : "不在畫面內或被蓋住"}；scrollTop ${round(kept)} → ${round(await top(page))}`,
+    card.focused &&
+      card.text === "拒絕（預設）" &&
+      clear &&
+      card.alert.includes("需要核准") &&
+      Math.abs(still - kept) <= 1,
+    `${where} 往上捲時來了核准卡：公告「${card.alert.slice(0, 12)}…」，焦點在${card.focused ? `「${card.text}」` : "別處"}，拒絕鈕${clear ? "在輸入列上方的 Dock、畫面內、沒被蓋住" : "不在 Dock 的可見處或被蓋住"}；scrollTop ${round(kept)} → ${round(still)}`,
   );
   await page.screenshot({ path: join(dir, `${width}-card.png`) });
   await page.waitForTimeout(500);
@@ -505,9 +517,10 @@ async function streaming(width: keyof typeof WIDTHS) {
 }
 
 /**
- * M4-P3b: while the reply streams, a tool step comes and is opened (by its key: Enter on the
- * focused line), then its long output in full. Trace opens by height over 200 ms; the thread
- * stays at the end through it, and a drag up after it is still not taken back.
+ * M4-P3b, on M5's thread: while the reply streams, a tool step comes; the turn's timeline is
+ * opened from its process line, then the step (each by its key: Enter on the focused line), then
+ * its long output in full. Each opens at once, with no height animation; the thread stays at the
+ * end through them, and a drag up after them is still not taken back.
  */
 async function toolOpened(width: keyof typeof WIDTHS) {
   const { context, page } = await opened(browser, width, head.url, STREAM);
@@ -541,15 +554,22 @@ async function toolOpened(width: keyof typeof WIDTHS) {
       durationMs: 900,
     }),
   );
-  const line = page.locator('.tool-step:has-text("nas-log") .tool-step-summary');
-  await line.waitFor();
+  // M5 folds a turn's steps under its process line (正在處理：…): opened first, by its key.
+  const summary = page.locator(".thread .msg-group").last().locator("button.proc.summary");
+  await summary.waitFor();
   await page.waitForTimeout(300);
   // At the end before the press, by time as judge() reads the end: the reply streams on, and a
   // single read could fall on the frame between its growth and the follow (33 px, then 0).
   const before = Math.min(...(await frames(page, AWAY_MS)).fs.map((f) => f.gap));
-  // Two windows: the line opening, then the rest of the output at once.
+  // Three windows: the timeline opening, the line opening, then the rest of the output at once.
   let watching = frames(page, 1_200);
-  await line.focus();
+  await summary.evaluate((b) => (b as HTMLElement).focus({ preventScroll: true }));
+  await page.keyboard.press("Enter");
+  const timeline = await watching;
+  const line = page.locator('.tool-step:has-text("nas-log") .tool-step-summary');
+  await line.waitFor();
+  watching = frames(page, 1_200);
+  await line.evaluate((b) => (b as HTMLElement).focus({ preventScroll: true }));
   await page.keyboard.press("Enter");
   const opening = await watching;
   watching = frames(page, 1_200);
@@ -563,21 +583,37 @@ async function toolOpened(width: keyof typeof WIDTHS) {
   const rest = await watching;
   const expanded = await line.getAttribute("aria-expanded");
   const lines = await page
-    .locator('.tool-step:has-text("nas-log") [data-slot=code-block-code]')
+    .locator('.tool-step:has-text("nas-log") pre.step-pre')
     .nth(1)
     .evaluate((e) => e.textContent?.split("\n").length ?? 0);
-  // In the thread a step opens at once (app.css). Its 200 ms height slid the end up to 126 px
-  // for 117–150 ms, which AWAY_MS lets by: this holds the choice itself.
+  // In the thread a timeline and a step open at once: a height animation (M4's Trace slid 200 ms)
+  // moves the end for longer than AWAY_MS lets by unseen, so this holds the choice itself.
   const slide = await page
-    .locator('.tool-step:has-text("nas-log") [data-slot=trace-collapsible-content]')
-    .evaluate((e) => getComputedStyle(e).transitionDuration);
-  check(slide === "0s", `${where} 對話串裡的工具列展開不做高度動畫：transition-duration ${slide}`);
+    .locator('.thread .steps, .tool-step:has-text("nas-log") .tool-step-body')
+    .evaluateAll((es) =>
+      es.map((e) => {
+        const c = getComputedStyle(e);
+        return `${c.transitionDuration}/${c.animationName}`;
+      }),
+    );
+  check(
+    slide.length >= 2 && slide.every((t) => /^0s(, 0s)*\/none$/.test(t)),
+    `${where} 對話串裡的時間線與工具列展開不做高度動畫：transition-duration／animation ${slide.join("、")}`,
+  );
+  const tj = judge(timeline.fs);
+  checkHeld(
+    before <= END_PX && held(tj),
+    `${width} timeline open`,
+    `${where} 串流中來了工具列，按 Enter 展開時間線（按之前 ${AWAY_MS} ms 內離底最少 ${round(before)} px）：${told(tj)}`,
+    timeline.fs,
+    tj,
+  );
   const oj = judge(opening.fs);
   const rj = judge(rest.fs);
   checkHeld(
-    expanded === "true" && before <= END_PX && held(oj),
+    expanded === "true" && held(oj),
     `${width} tool open`,
-    `${where} 串流中來了工具列，按 Enter 展開（aria-expanded=${expanded}，按之前 ${AWAY_MS} ms 內離底最少 ${round(before)} px）：${told(oj)}`,
+    `${where} 再按 Enter 展開工具列（aria-expanded=${expanded}）：${told(oj)}`,
     opening.fs,
     oj,
   );
@@ -710,7 +746,7 @@ if (!args["no-timing"]) {
         const context = await browser.newContext({ ...WIDTHS[width], locale: "zh-TW" });
         const page = await context.newPage();
         await page.goto(`${url}/?scene=${BIG}`, { waitUntil: "load" });
-        if (width === "phone") await page.locator('[aria-label="展開對話列表"]').click();
+        if (width === "phone") await page.locator(drawer).click();
         await page.waitForTimeout(300);
         // A phone is slower than this machine: its CPU, a quarter.
         const cdp = await context.newCDPSession(page);
@@ -732,7 +768,7 @@ if (!args["no-timing"]) {
             seen.observe(document.body, { childList: true, subtree: true });
           });
         });
-        await page.locator(".conv-list >> text=兩百組").first().click();
+        await page.locator(conv("兩百組")).first().click();
         runs.push(
           (await page.evaluate(() =>
             Promise.race([

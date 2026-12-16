@@ -1,0 +1,53 @@
+.halo-canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  z-index: 40;
+  pointer-events: none;
+}
+
+[data-halo-palette="aurora"] {
+  --halo-ring-rgb: 180 130 255;
+}
+[data-halo-palette="halo"] {
+  --halo-ring-rgb: 255 175 60;
+}
+[data-halo-palette="frost"] {
+  --halo-ring-rgb: 50 170 210;
+}
+[data-halo-palette="spark"] {
+  --halo-ring-rgb: 185 125 245;
+}
+.dark [data-halo-palette="aurora"] {
+  --halo-ring-rgb: 160 110 255;
+}
+.dark [data-halo-palette="halo"] {
+  --halo-ring-rgb: 255 190 70;
+}
+.dark [data-halo-palette="frost"] {
+  --halo-ring-rgb: 70 195 225;
+}
+.dark [data-halo-palette="spark"] {
+  --halo-ring-rgb: 200 130 255;
+}
+
+/*
+ * The engine sets --halo-glint (0–1) on each [data-halo-border] element. One whose border is not
+ * --line sets --halo-base-border.
+ */
+.halo-active {
+  --halo-glint-factor: 0.3;
+}
+.dark .halo-active {
+  --halo-glint-factor: 0.14;
+}
+.halo-active [data-halo-border] {
+  border-color: color-mix(
+    in srgb,
+    var(--halo-base-border, var(--line)),
+    color-mix(in srgb, rgb(var(--halo-ring-rgb)), white 20%)
+      calc(var(--halo-glint, 0) * var(--halo-glint-factor) * 100%)
+  ) !important;
+  transition: border-color 80ms linear;
+}

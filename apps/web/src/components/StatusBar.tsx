@@ -1,18 +1,18 @@
 import type { WireStatus } from "@tars/protocol";
-import type { Ref } from "react";
+import { useId } from "react";
 import { about, contextPct, type State, versionText } from "../state.ts";
-import { ContextRing } from "./ContextSheet.tsx";
-import { PriceNotices, PriceTable, priceButtonText, updatedText } from "./Prices.tsx";
+import { PriceNotices, PriceTable, priceButtonText } from "./Prices.tsx";
 import { Icon } from "./Icon.tsx";
 import { Panel } from "./Panel.tsx";
-import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { timeText } from "./time.ts";
+import "./shell.css";
 
 type Provider = WireStatus["providers"][number];
 
 const LABEL: Record<string, string> = {
   anthropic: "Anthropic",
   gemini: "Gemini",
+  openai: "OpenAI",
   openrouter: "OpenRouter",
 };
 export const providerName = (name: string) => LABEL[name] ?? name;
@@ -50,6 +50,42 @@ export function providerSpend(
     };
   return { text: spendFigure(p), stopped: false };
 }
+
+const usd = (n: number) => `$${Number.isInteger(n) ? n : n.toFixed(2)}`;
+
+/**
+ * The sidebar's 本月花費 ／ 預算 (mobile-10): the providers status counts per month, summed. A
+ * provider counted since the start, or by a local end that does not say, is not this month's, so
+ * with no monthly one there is no line.
+ */
+export function monthSpendText(status: WireStatus | undefined): string | undefined {
+  const month = status?.providers.filter((p) => p.period === "month") ?? [];
+  if (month.length === 0) return undefined;
+  const spent = month.reduce((n, p) => n + p.spentUsd, 0);
+  const budget = month.reduce((n, p) => n + p.quotaUsd, 0);
+  return `本月花費 $${spent.toFixed(2)} ／ 預算 ${usd(budget)}`;
+}
+
+/** Whether the local end can be reached, for the status dot and the sidebar's foot. */
+export type Reach = "online" | "connecting" | "offline";
+
+/**
+ * Online only once the local end is there. The first connect is not yet offline: a grey dot, not
+ * a warning on every load. Anything else, a reconnect included, is offline.
+ */
+export function reach(state: Pick<State, "connection" | "reconnect" | "relay">): Reach {
+  if (state.connection === "open" && state.relay.online) return "online";
+  if (state.connection === "connecting" && state.reconnect === undefined) return "connecting";
+  return "offline";
+}
+
+export const REACH_TEXT: Record<Reach, string> = {
+  online: "本機在線",
+  connecting: "連線中",
+  offline: "本機離線",
+};
+export const reachDot = (r: Reach) =>
+  r === "online" ? "dot" : r === "connecting" ? "dot idle" : "dot off";
 
 /**
  * ui_spec 5.2's connection pill, as the prototype's scene 5: the dot's tone, the pill's class
@@ -102,129 +138,91 @@ export function certTag(
 }
 
 /**
- * The catalog button: 花費與模型 with the list's last update, or the provider past a threshold,
- * or the model whose price needs confirming. Stopping wins over warning.
+ * What in the status sheet needs the owner's eye: a provider past a threshold, a price to
+ * confirm, the certificate. Stopping wins over warning. ⋯ carries it as a warn dot.
  */
-function spendButton(state: State): {
-  tone?: string;
-  text: string;
-  date?: string;
-  /** At phone width, where a model's name would push the button past the edge. */
-  short?: string;
-} {
+function sheetWarning(state: State): string | undefined {
   const { status, catalog } = state;
   const providers = status?.providers ?? [];
   const stopped = providers.find((p) => level(p) === "error");
-  if (stopped !== undefined) return { tone: "error", text: `${label(stopped)} 已達停用門檻` };
+  if (stopped !== undefined) return `${label(stopped)} 已達停用門檻`;
   const warned = providers.find((p) => level(p) === "warn");
   if (warned !== undefined)
-    return {
-      tone: "warn",
-      text: `${label(warned)} 已用 ${Math.round((warned.spentUsd / warned.quotaUsd) * 100)}%`,
-    };
-  if (status?.pricesWarn === true)
-    return {
-      tone: "warn",
-      text: priceButtonText(status, catalog) ?? "價目表過期",
-      short: "價目待確認",
-    };
+    return `${label(warned)} 已用 ${Math.round((warned.spentUsd / warned.quotaUsd) * 100)}%`;
+  if (status?.pricesWarn === true) return priceButtonText(status, catalog) ?? "價目表過期";
   const cert = certTag(status);
-  if (cert !== undefined && cert.tone !== "") return cert;
-  const date = updatedText(catalog);
-  return { text: "花費與模型", ...(date === undefined ? {} : { date }) };
+  return cert === undefined || cert.tone === "" ? undefined : cert.text;
 }
 
+/**
+ * The top bar (mobile-01, desktop-01): ☰ while the sidebar is not shown, the conversation's name
+ * (from 768px up over its model and effort), and ⋯ for the status and spending sheet. The dot goes
+ * with ☰: where the sidebar shows, its foot says the same.
+ */
 export function TopBar(props: {
   state: State;
-  onMenu: () => void;
-  menuHidden: boolean;
+  /** The conversation's name, or the screen's. */
+  title: string;
+  /** `<model> · <effort>`, under the name from 768px up; absent, one line. */
+  sub?: string;
+  /** Shown while the sidebar is not (its drawer, or the folded column): opens it. */
+  onMenu?: () => void;
   /** A phone reading a page of the knowledge base: back to where it was opened from. */
   onBack?: () => void;
-  onSheet: () => void;
-  /** Opens the context sheet; absent when the page has no context to show. */
-  onContext?: () => void;
-  /** Whether the context sheet is open. */
-  contextOpen: boolean;
-  /** The context ring, which the context sheet drops from. */
-  ringRef?: Ref<HTMLButtonElement>;
+  /** ⋯: opens the status and spending sheet. */
+  onMore: () => void;
+  /** Whether that sheet is open. */
+  moreOpen: boolean;
 }) {
-  const c = connection(props.state);
-  const spend = spendButton(props.state);
-  const warn = c.tone !== "ok" || spend.tone !== undefined;
+  const r = reach(props.state);
+  const warning = sheetWarning(props.state);
+  const warningId = useId();
+  const { connection, need } = props.state;
   return (
-    <header className="topbar" data-pull-edge="">
-      <div className="topbar-left">
-        {props.onBack === undefined ? null : (
-          <button
-            className="sg-icon-btn topbar-back"
-            type="button"
-            aria-label="返回"
-            onClick={props.onBack}
-          >
-            <Icon name="back" size={19} />
-          </button>
-        )}
-        {/* The button's name, shown on hover and on focus as its title was. */}
-        <Tooltip>
-          <TooltipTrigger
-            className={
-              props.menuHidden ? "sg-icon-btn btn-open-sidebar-desktop-hidden" : "sg-icon-btn"
-            }
-            aria-label="展開對話列表"
-            onClick={props.onMenu}
-          >
-            <Icon name="menu" size={17} />
-          </TooltipTrigger>
-          <TooltipContent side="bottom">展開對話列表</TooltipContent>
-        </Tooltip>
-        <div className={`conn-pill ${c.pill}`} role="status">
-          <span className={`status-dot ${c.tone}`} />
-          <span>{c.text}</span>
-          {/* Hidden from screen readers: the pill is a status region, and a figure changing every
-              half minute would be read out each time. The sheet says it too. */}
-          {c.tone === "ok" && props.state.rtt !== undefined ? (
-            <span className="mono conn-latency" aria-hidden="true">
-              {Math.round(props.state.rtt)} ms
-            </span>
-          ) : null}
-          {props.state.connection === "auth_expired" ||
-          (props.state.connection === "version" && props.state.need !== "local") ? (
-            <button className="sg-btn sg-btn-sm" type="button" onClick={() => location.reload()}>
-              {props.state.connection === "auth_expired" ? "重新登入" : "重新載入"}
-            </button>
-          ) : null}
-        </div>
-      </div>
-      <div className="topbar-right">
-        <button className="sg-btn desktop-only" type="button" onClick={props.onSheet}>
-          {spend.tone === undefined ? null : <span className={`status-dot ${spend.tone}`} />}
-          <span>{spend.text}</span>
-          {spend.date === undefined ? null : (
-            <span className="mono conn-latency" aria-label={`模型清單 ${spend.date} 更新`}>
-              {spend.date}
-            </span>
+    <header className="top-bar" data-pull-edge="">
+      {props.onBack === undefined ? null : (
+        <button className="icon-btn" type="button" aria-label="返回" onClick={props.onBack}>
+          <Icon name="back" size={20} />
+        </button>
+      )}
+      {props.onMenu === undefined ? null : (
+        <button className="icon-btn" type="button" aria-label="展開對話列表" onClick={props.onMenu}>
+          <Icon name="menu" size={20} />
+        </button>
+      )}
+      <div className="title">
+        <span className="line">
+          {props.onMenu === undefined ? null : (
+            <span className={reachDot(r)} role="img" aria-label={REACH_TEXT[r]} />
           )}
-        </button>
-        {props.state.context === undefined || props.onContext === undefined ? null : (
-          <ContextRing
-            context={props.state.context}
-            onOpen={props.onContext}
-            open={props.contextOpen}
-            ref={props.ringRef}
-          />
-        )}
-        <button
-          className="sg-btn mobile-only"
-          type="button"
-          aria-label="開啟系統狀態與花費面板"
-          onClick={props.onSheet}
-        >
-          <span className={`status-dot ${warn ? "warn" : "ok"}`} />
-          {/* The pill beside it already says the connection; a second copy pushed this one past
-              the edge at 375px. */}
-          <span>{spend.tone === undefined ? "狀態" : (spend.short ?? spend.text)}</span>
-        </button>
+          <b>{props.title}</b>
+        </span>
+        {props.sub === undefined ? null : <span className="sub">{props.sub}</span>}
       </div>
+      {connection === "auth_expired" || (connection === "version" && need !== "local") ? (
+        <button className="btn slim" type="button" onClick={() => location.reload()}>
+          {connection === "auth_expired" ? "重新登入" : "重新載入"}
+        </button>
+      ) : null}
+      <button
+        className="icon-btn more"
+        type="button"
+        aria-label="開啟系統狀態與花費面板"
+        aria-haspopup="dialog"
+        aria-expanded={props.moreOpen}
+        {...(warning === undefined ? {} : { "aria-describedby": warningId })}
+        onClick={props.onMore}
+      >
+        <Icon name="more" size={20} />
+        {warning === undefined ? null : (
+          <>
+            <span className="dot off" aria-hidden="true" />
+            <span className="sr-only" id={warningId}>
+              {warning}
+            </span>
+          </>
+        )}
+      </button>
     </header>
   );
 }

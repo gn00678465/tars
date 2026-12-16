@@ -223,14 +223,15 @@ test("the account field writes no style; the styles there are Base UI's and A2UI
   expect(styled.filter((e) => !theirs(e)).map((e) => e.outerHTML)).toEqual([]);
 });
 
-test("the page names every component's catalog, over any catalogId the form holds", () => {
-  // uiFormProblem refuses a model's catalogId first; this is the page's own guard behind it.
+test("the page names every component's catalog, over any catalog the form holds", () => {
+  // uiFormProblem refuses a model's catalog first; this is the page's own guard behind it.
   const wrong = {
     ...spec,
     components: spec.components.map((c) => {
       const id = (c as { id: string }).id;
       if (id === "title") return { ...(c as object), catalogId: "urn:tars:a2ui:catalog:v1" };
       if (id === "target") return { ...(c as object), catalogId: "urn:other" };
+      if (id === "amount") return { ...(c as object), "@catalogId": "urn:other" };
       return c;
     }),
   };

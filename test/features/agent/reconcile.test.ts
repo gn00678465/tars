@@ -2,18 +2,17 @@ import type { Database } from "bun:sqlite";
 import { describe, expect, test } from "bun:test";
 import { processStartTime } from "../../../src/core/spawn.ts";
 import { insertReserved, recordStart } from "../../../src/features/agent/ledger.ts";
-import { reconcile, reconcileSummary } from "../../../src/features/agent/reconcile.ts";
 import {
-  finishToolCall,
-  readItems,
-  recordToolCalls,
-  setToolCallState,
-} from "../../../src/features/agent/store.ts";
+  reconcileRows,
+  reconcileSummary,
+  writeMissingTurnErrors,
+  type ReconcileReport,
+} from "../../../src/features/agent/reconcile.ts";
+import { readItems, setToolCallState } from "../../../src/features/agent/store.ts";
 import type { ToolCallState } from "../../../src/features/agent/types.ts";
-import { agentDb, MODEL, NOW, seedTurn } from "./db-fixture.ts";
+import { agentDb, insertToolCalls, MODEL, NOW, seedTurn } from "./db-fixture.ts";
 
 const LATER = new Date(NOW.getTime() + 60_000);
-const INTERRUPTED = "中斷，結果不明。這個動作可能已經執行，沒有自動重跑";
 const TURN_ERROR = {
   kind: "error" as const,
   body: { code: "interrupted", message: "程式在回合進行中結束，這個回合中斷，沒有自動重跑" },
@@ -26,7 +25,7 @@ function addCall(
   state: ToolCallState,
   child: { childPid?: number; childStart?: string } = {},
 ) {
-  recordToolCalls(db, [
+  insertToolCalls(db, [
     { id, ...turn, step: 1, providerCallId: `tu_${id}`, name: "tars", input: { argv: [] } },
   ]);
   if (state !== "received") setToolCallState(db, id, state, child);
@@ -43,13 +42,25 @@ const noKill = () => {
   throw new Error("kill must not be called");
 };
 
+/** What start() does to tars's rows (contract 8): settle them, then the error rows. */
+function reconcile(
+  db: Database,
+  now: Date,
+  kill: (pid: number, signal: NodeJS.Signals) => void,
+): ReconcileReport {
+  const report = reconcileRows(db, now, kill);
+  writeMissingTurnErrors(db, { except: new Set() }, now.getTime());
+  return report;
+}
+
 describe("reconcile", () => {
+  // The result the model reads is Pi's to write when start() aborts the task (contract 8).
   test.each([
-    ["received", "skipped", "程式中斷，這個動作沒有執行"],
-    ["pending_approval", "expired", "等待核准時程式中斷，沒有執行"],
-    ["approved", "skipped", "核准後程式中斷，沒有執行"],
-    ["running", "interrupted", INTERRUPTED],
-  ] as const)("a %s call becomes %s with its result", async (from, to, text) => {
+    ["received", "skipped"],
+    ["pending_approval", "expired"],
+    ["approved", "skipped"],
+    ["running", "interrupted"],
+  ] as const)("a %s call becomes %s; only the turn's error row is written", async (from, to) => {
     const { db } = await agentDb();
     const turn = seedTurn(db);
     addCall(db, turn, "c1", from);
@@ -57,7 +68,6 @@ describe("reconcile", () => {
     expect(report.toolCalls).toBe(1);
     expect(callState(db, "c1")).toEqual({ state: to, child_pid: null, ended_at: LATER.getTime() });
     expect(readItems(db, turn.convId).map((i) => ({ kind: i.kind, body: i.body }))).toEqual([
-      { kind: "tool_result", body: { callId: "c1", status: to, text, truncated: false } },
       TURN_ERROR,
     ]);
   });
@@ -98,33 +108,9 @@ describe("reconcile", () => {
     const { db } = await agentDb();
     const turn = seedTurn(db);
     addCall(db, turn, "c1", "received");
-    finishToolCall(
-      db,
-      { id: "c1", ...turn, step: 1 },
-      { status: "done", text: "ok", truncated: false },
-      NOW.getTime(),
-    );
+    db.run("UPDATE tool_calls SET state = 'done', ended_at = ? WHERE id = 'c1'", [NOW.getTime()]);
     expect(reconcile(db, LATER, noKill).toolCalls).toBe(0);
     expect(callState(db, "c1").state).toBe("done");
-  });
-
-  test("a call that already has its result only changes state", async () => {
-    const { db } = await agentDb();
-    const turn = seedTurn(db);
-    addCall(db, turn, "c1", "running");
-    // A crash between the result item and the state change cannot happen (one transaction),
-    // but a result written by an earlier run must still never be written twice.
-    db.run(
-      "INSERT INTO items (conv_id, seq, turn_id, step, kind, body, created_at) VALUES (?, 1, ?, 1, 'tool_result', ?, 0)",
-      [
-        turn.convId,
-        turn.turnId,
-        JSON.stringify({ callId: "c1", status: "done", text: "ok", truncated: false }),
-      ],
-    );
-    reconcile(db, LATER, noKill);
-    expect(readItems(db, turn.convId).map((i) => i.kind)).toEqual(["tool_result", "error"]);
-    expect(callState(db, "c1").state).toBe("interrupted");
   });
 
   test("pending approvals expire; decided ones stay", async () => {
@@ -141,10 +127,10 @@ describe("reconcile", () => {
     approval("a1", "c1", "pending");
     approval("a2", "c2", "denied");
     expect(reconcile(db, LATER, noKill).approvals).toBe(1);
-    const states = db.query("SELECT id, state FROM approvals ORDER BY id").all();
+    const states = db.query("SELECT id, state, decided_via FROM approvals ORDER BY id").all();
     expect(states).toEqual([
-      { id: "a1", state: "expired" },
-      { id: "a2", state: "denied" },
+      { id: "a1", state: "expired", decided_via: "restart" },
+      { id: "a2", state: "denied", decided_via: null },
     ]);
   });
 

@@ -10,7 +10,7 @@ import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { chromium, type Browser, type Page } from "playwright-core";
-import { buildTree, CSP_LISTENER, serve, watch } from "./page.ts";
+import { buildTree, CSP_LISTENER, serve, takeStep, watch } from "./page.ts";
 import { NOW, SCENES, type Step } from "./scenes.ts";
 
 /** Over this share of differing pixels, a person looks (5.2). */
@@ -56,11 +56,7 @@ const commits = `base ${args.base} (${short(args.base)}), head ${args.control ? 
 async function take(page: Page, steps: readonly Step[], problems: string[]) {
   for (const s of steps) {
     try {
-      if ("click" in s) await page.locator(s.click).first().click({ timeout: 5_000 });
-      else if ("fill" in s) await page.locator(s.fill).first().fill(s.text, { timeout: 5_000 });
-      else if ("top" in s)
-        await page.locator(".thread-scroll").evaluate((e) => e.scrollTo({ top: 0 }));
-      else await page.waitForTimeout(s.wait);
+      await takeStep(page, s);
     } catch {
       problems.push(`step failed: ${JSON.stringify(s)}`);
       break;

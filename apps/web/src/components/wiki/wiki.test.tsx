@@ -1,4 +1,6 @@
 // @vitest-environment jsdom
+import { readdirSync, readFileSync } from "node:fs";
+import { join } from "node:path";
 import { act, useState } from "react";
 import { afterEach, expect, test, vi } from "vite-plus/test";
 import { button, buttons, render } from "../../render.ts";
@@ -194,14 +196,14 @@ test("no query, no tracks; with one, both tracks and the phone's two tabs", asyn
 
   const { root, events, jumps } = await workspace({ ...open, query: "備份", search: SEARCH });
   expect([...root.querySelectorAll(".mobile-track-tab")].map((t) => t.textContent)).toEqual([
-    "Wiki 頁（1）",
-    "原始對話（2）",
+    "知識庫頁面（1）",
+    "對話紀錄（2）",
   ]);
   const panels = [...root.querySelectorAll(".track-panel")];
   expect(panels.map((p) => p.classList.contains("mobile-track-hidden"))).toEqual([false, true]);
   expect(panels.map((p) => p.querySelector(".track-title")?.textContent)).toEqual([
-    "軌道 A：Wiki 結構化頁面（1）",
-    "軌道 B：原始對話紀錄（2）",
+    "知識庫頁面（1）",
+    "對話紀錄（2）",
   ]);
   expect(root.querySelector(".wiki-search-engine-note .mono")?.textContent).toBe(
     "直查索引（不經模型、不花費）· FTS5 + CJK 雙字元比對「備份」",
@@ -213,8 +215,59 @@ test("no query, no tracks; with one, both tracks and the phone's two tabs", asyn
   expect(raw.querySelector("button.track-result-btn .mono")?.textContent).toMatch(/· 第 2 回合$/);
   await act(async () => (raw.querySelector("button.track-result-btn") as HTMLElement).click());
   expect(jumps).toEqual(["0a1b2c3d-0000-4000-8000-000000000001"]);
-  await act(async () => button(root, "原始對話（2）").click());
+  await act(async () => button(root, "對話紀錄（2）").click());
   expect(events).toEqual([{ type: "track", track: "raw" }]);
+});
+
+test("T125 (c) the results are two sections named 知識庫頁面（n） and 對話紀錄（n）, as their titles", async () => {
+  const { root } = await workspace({ ...open, query: "備份", search: SEARCH });
+  const sections = [...root.querySelectorAll(".dual-track-grid > section")];
+  expect(sections.map((x) => x.getAttribute("aria-label"))).toEqual([
+    "知識庫頁面（1）",
+    "對話紀錄（2）",
+  ]);
+  expect(sections.map((x) => x.querySelector("h3")?.textContent)).toEqual([
+    "知識庫頁面（1）",
+    "對話紀錄（2）",
+  ]);
+  // Neither holds the other: one landmark each.
+  expect(sections[0]?.contains(sections[1] as Node)).toBe(false);
+  expect(root.querySelector(".dual-track-grid")?.tagName).not.toBe("SECTION");
+  // Nothing found yet: each says how many it has, and that it is still searching.
+  const none = await workspace({ ...open, query: "備份", search: undefined });
+  expect(
+    [...none.root.querySelectorAll(".dual-track-grid > section")].map((x) => [
+      x.getAttribute("aria-label"),
+      x.getAttribute("aria-busy"),
+    ]),
+  ).toEqual([
+    ["知識庫頁面（0）", "true"],
+    ["對話紀錄（0）", "true"],
+  ]);
+});
+
+test("T125 (d) the page's sections are 事實, 未決, 相關, 異動紀錄; the last one's note is a line under it", async () => {
+  const { root } = await workspace({ ...open, query: "備份", search: SEARCH });
+  expect([...root.querySelectorAll(".wiki-section-title")].map((h) => h.textContent)).toEqual([
+    "事實",
+    "未決",
+    "相關",
+    "異動紀錄",
+  ]);
+  const log = root.querySelector(".wiki-changelog-list")?.closest(".wiki-section");
+  expect(log?.lastElementChild?.textContent).toBe("由程式自動寫入");
+  expect(log?.lastElementChild?.className).toBe("wiki-section-note");
+  expect(root.textContent).not.toMatch(/軌道|Change Log/);
+});
+
+test("T125 (d) no source file of the web says 軌道 or Change Log", () => {
+  const src = join(import.meta.dirname, "../..");
+  const files = readdirSync(src, { recursive: true, encoding: "utf8" }).filter(
+    (f) => /\.tsx?$/.test(f) && !/\.test\.tsx?$/.test(f),
+  );
+  expect(files).toContain(join("components", "wiki", "WikiWorkspace.tsx"));
+  const said = files.filter((f) => /軌道|Change Log/.test(readFileSync(join(src, f), "utf8")));
+  expect(said).toEqual([]);
 });
 
 test("the source overlay: the turn, its quotes, and the way to it", async () => {

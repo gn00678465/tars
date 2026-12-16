@@ -5,11 +5,22 @@
 //   bun test/features/agent/delete-archived.mutants.ts A E F3   only these
 //
 // Each patch replaces text that must occur exactly once; a patch that no longer applies is
-// reported as stale, not as caught. The files are restored after each version, also on Ctrl-C.
+// reported as stale, not as caught; mutant-kit.ts judges the counts. The files are restored after
+// each version, also on Ctrl-C.
 // It refuses to run with uncommitted changes in a file it patches.
+//
+// Upgrade checklist for Pi's rows (P1-P20; tars deletes them by SQL, for one checked release):
+// - On every Pi upgrade, rerun the real-Pi part of T31 (pi-delete.test.ts) and update the three
+//   constants: VERIFIED_PI_VERSION, PI_SCHEMA_VERSION (pi-version.ts) and PI_FINGERPRINT (store.ts).
+// - When Pi ships a deletion API, use it instead of the SQL and keep the fork block. The order is
+//   then: a tars transaction settles the list; holding the lock, open the Harness and call the API;
+//   another tars transaction writes the marks and the deletions row. After a crash in between, a
+//   run that sees harness.conversation(id) return undefined does only the tars step.
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { baseLine, baseProblem, bunTest, mutantLine, summaryLine, verdict } from "./mutant-kit.ts";
 
+const RUNNER = "delete-archived";
 const REPO = join(import.meta.dirname, "../../..");
 const STORE = "src/features/agent/store.ts";
 const COMMAND = "src/features/agent/delete-command.ts";
@@ -19,6 +30,7 @@ const TESTS = [
   "test/features/agent/delete-archived.test.ts",
   "test/features/agent/archive.test.ts",
   "test/features/agent/db.test.ts",
+  "test/features/agent/pi-delete.test.ts",
 ];
 
 interface Mutant {
@@ -48,7 +60,7 @@ const MUTANTS: readonly Mutant[] = [
     id: "M2",
     name: "有未封存子對話的父對話照刪",
     file: STORE,
-    patch: [['      (child.get(conv.id) !== null ? "child" : undefined) ??\n', ""]],
+    patch: [[' ?? (child.get(conv.id) !== null ? "child" : undefined);', ";"]],
   },
   {
     id: "M3",
@@ -185,7 +197,7 @@ const MUTANTS: readonly Mutant[] = [
     id: "A",
     name: "不檢查進行中的回合與待核准",
     file: STORE,
-    patch: [["      archiveBlocker(db, conv.id) ??\n      (child", "      (child"]],
+    patch: [["archiveBlocker(db, conv.id) ?? (child", "(child"]],
   },
   {
     id: "B1",
@@ -228,7 +240,10 @@ const MUTANTS: readonly Mutant[] = [
     name: "交易內不重算名單（用確認時的名單）",
     file: COMMAND,
     patch: [
-      ["store.deleteArchivedContent(db, plan(db), ", "store.deleteArchivedContent(db, () => p, "],
+      [
+        "        plan(db),\n        ctx.now().getTime(),",
+        "        () => p,\n        ctx.now().getTime(),",
+      ],
     ],
   },
   {
@@ -338,12 +353,7 @@ const MUTANTS: readonly Mutant[] = [
     id: "F1",
     name: "交易內不取與確認名單的交集",
     file: STORE,
-    patch: [
-      [
-        "        take: now.take.filter((t) => confirmed.has(t.conv.id)),",
-        "        take: now.take,",
-      ],
-    ],
+    patch: [["      const mine = plan(confirmed);", "      const mine = plan();"]],
   },
   {
     id: "F2",
@@ -386,15 +396,194 @@ const MUTANTS: readonly Mutant[] = [
     patch: [["    ...(deleted ? { deleted: true } : {}),\n", ""]],
     tests: ["test/features/serve/wiki.test.ts"],
   },
+
+  // Pi's rows in the deletion (契約 13), each caught by a T31 or T37(a) case.
+  {
+    id: "P1",
+    name: "不呼叫 piGuard",
+    file: STORE,
+    patch: [["  const pi = piGuard(db, check);", "  const pi = hasPiTables(db);"]],
+  },
+  {
+    id: "P2",
+    name: "piGuard 不看 schema 版本",
+    file: STORE,
+    patch: [["  if (v !== check.schemaVersion) throw refuse(", "  if (false) throw refuse("]],
+  },
+  {
+    id: "P3",
+    name: "piGuard 不看指紋",
+    file: STORE,
+    patch: [["  if (fp !== PI_FINGERPRINT) throw refuse(", "  if (false) throw refuse("]],
+  },
+  {
+    id: "P4",
+    name: "拿掉 fork 擋下",
+    file: STORE,
+    patch: [
+      [
+        '      if ((piForks.all(ids(set)) as { id: number }[]).some((r) => !going.has(r.id))) return "fork";\n',
+        "",
+      ],
+      [
+        '    if ((tarsForks?.all(id) as { id: string }[] | undefined)?.some((r) => !take.has(r.id)))\n      return "fork";\n',
+        "",
+      ],
+    ],
+  },
+  {
+    id: "P5",
+    name: "fork 只看未封存的分叉",
+    file: STORE,
+    patch: [
+      [
+        '"SELECT id FROM conversations WHERE fork_of = ? AND content_deleted_at IS NULL"',
+        '"SELECT id FROM conversations WHERE fork_of = ? AND content_deleted_at IS NULL AND archived_at IS NULL"',
+      ],
+      [
+        ".some((r) => !going.has(r.id))) return",
+        ".some((r) => !going.has(r.id) && !linked.has(r.id))) return",
+      ],
+    ],
+  },
+  {
+    id: "P6",
+    name: "拿掉 pi_live 擋下",
+    file: STORE,
+    patch: [['      return "pi_live";', "      return undefined;"]],
+  },
+  {
+    id: "P7",
+    name: "漏刪 pi_tasks",
+    file: STORE,
+    patch: [["  db.run(`DELETE FROM pi_tasks WHERE conversation_id IN ${IN}`, [s]);\n", ""]],
+  },
+  {
+    id: "P8",
+    name: "漏刪 pi_document_revisions",
+    file: STORE,
+    patch: [
+      [
+        "  db.run(`DELETE FROM pi_document_revisions WHERE document_id IN (${PI_DOCS})`, [s, s]);\n",
+        "",
+      ],
+    ],
+  },
+  {
+    id: "P9",
+    name: "漏刪任務範圍的 pi_documents",
+    file: STORE,
+    patch: [
+      [
+        "  db.run(`DELETE FROM pi_documents WHERE id IN (${PI_DOCS})`, [s, s]);",
+        "  db.run(`DELETE FROM pi_documents WHERE scope_kind = 'conversation' AND owner_id IN ${IN}`, [s]);",
+      ],
+    ],
+  },
+  {
+    id: "P10",
+    name: "DELETE FROM pi_entries 不限定對話",
+    file: STORE,
+    patch: [
+      [
+        "  db.run(`DELETE FROM pi_entries WHERE conversation_id IN ${IN}`, [s]);",
+        '  db.run("DELETE FROM pi_entries");',
+      ],
+    ],
+  },
+  {
+    id: "P11",
+    name: "Pi 的刪除搬到交易外",
+    file: STORE,
+    patch: [
+      [
+        "      const piDeleted = piSet.length === 0 ? 0 : deletePiRows(db, piSet);",
+        '      db.exec("COMMIT");\n      const piDeleted = piSet.length === 0 ? 0 : deletePiRows(db, piSet);\n      db.exec("BEGIN IMMEDIATE");',
+      ],
+    ],
+  },
+  {
+    id: "P12",
+    name: "拿掉提交前抽查",
+    file: STORE,
+    patch: [["      if (hasPiTables(db)) auditPi(db, piDeleted, piSet.length);\n", ""]],
+  },
+  {
+    id: "P13",
+    name: "不收 owner_conversation_id 的子對話",
+    file: STORE,
+    patch: [["      ...(owned.all(ids(set)) as { id: number }[]),\n", ""]],
+  },
+  {
+    id: "P14",
+    name: "bytes 不含 Pi",
+    file: STORE,
+    patch: [
+      [" + Buffer.byteLength(conv.title) + piRows.bytes,", " + Buffer.byteLength(conv.title),"],
+    ],
+  },
+  {
+    id: "P15",
+    name: "拿掉雙來源比對",
+    file: STORE,
+    patch: [["  if (pi) checkForks(db, linked);\n", ""]],
+  },
+  {
+    id: "P16",
+    name: "pi_live 只看候選自己的 Pi 對話",
+    file: STORE,
+    patch: [
+      ["(live.get(ids(set), ids(set))", "(live.get(ids(set.slice(0, 1)), ids(set.slice(0, 1)))"],
+    ],
+  },
+  {
+    id: "P17",
+    name: "不把孤兒分叉加進集合",
+    file: STORE,
+    patch: [
+      [
+        "      ...(forks.all(ids(set)) as { id: number }[]).filter((r) => !linked.has(r.id)),\n",
+        "",
+      ],
+    ],
+  },
+  {
+    id: "P18",
+    name: "預覽拿掉寫入時複製的檔案系統那句",
+    file: COMMAND,
+    patch: [["      COPIES_KEPT,\n", ""]],
+  },
+  {
+    id: "P19",
+    name: "雙來源比對不排除 content_deleted_at 有值的對話",
+    file: STORE,
+    patch: [
+      [
+        "       WHERE pi_conv_id IS NOT NULL AND content_deleted_at IS NULL`,",
+        "       WHERE pi_conv_id IS NOT NULL`,",
+      ],
+    ],
+  },
+  {
+    id: "P20",
+    name: "展開只做一輪",
+    file: STORE,
+    patch: [
+      [
+        "  for (let grew = true; grew;) {\n    grew = false;",
+        "  for (let grew = true, round = 0; grew && round < 1; round++) {\n    grew = false;",
+      ],
+    ],
+  },
 ];
 
-function sh(cmd: readonly string[]): { code: number; out: string } {
-  const p = Bun.spawnSync([...cmd], { cwd: REPO, stdout: "pipe", stderr: "pipe" });
-  return { code: p.exitCode, out: p.stdout.toString() + p.stderr.toString() };
-}
+const runTests = (m: Pick<Mutant, "tests">) => bunTest(REPO, [...TESTS, ...(m.tests ?? [])]);
 
-const files = [...new Set(MUTANTS.map((m) => m.file))];
-const dirty = sh(["git", "status", "--porcelain", "--", ...files]).out.trim();
+const only = process.argv.slice(2);
+const chosen = MUTANTS.filter((m) => only.length === 0 || only.includes(m.id));
+const files = [...new Set(chosen.map((m) => m.file))];
+const git = Bun.spawnSync(["git", "status", "--porcelain", "--", ...files], { cwd: REPO });
+const dirty = git.stdout.toString().trim();
 if (dirty !== "") {
   console.error(`先提交或還原這些檔案再跑（跑完會還原成提交的內容）：\n${dirty}`);
   process.exit(2);
@@ -406,45 +595,43 @@ process.on("SIGINT", () => {
   process.exit(130);
 });
 
-const base = sh(["bun", "test", ...TESTS]);
-if (base.code !== 0) {
-  console.error("沒改過的程式測試就沒過，先修好：\n" + base.out.slice(-2000));
-  process.exit(1);
+// Every set of test files must load and pass on the committed code.
+let broken = false;
+for (const key of new Set(chosen.map((m) => (m.tests ?? []).join("\0")))) {
+  const tests = key === "" ? [] : key.split("\0");
+  const r = runTests({ tests });
+  console.log(baseLine(RUNNER, ["tests", ...tests].join("+"), r));
+  const problem = baseProblem(r);
+  if (problem !== undefined) {
+    console.error(
+      `沒改過的程式上 ${[...TESTS, ...tests].join(" ")}：${problem}\n${r.out.slice(-2000)}`,
+    );
+    broken = true;
+  }
 }
 
-const only = process.argv.slice(2);
-const rows: string[] = [];
-let missed = 0;
-for (const m of MUTANTS.filter((x) => only.length === 0 || only.includes(x.id))) {
-  const text = original.get(m.file) as string;
-  let patched = text;
+let ok = 0;
+for (const m of broken ? [] : chosen) {
+  let patched = original.get(m.file) as string;
   let stale = "";
   for (const [from, to] of m.patch) {
     const n = patched.split(from).length - 1;
     if (n !== 1) stale = `patch 對到 ${n} 處`;
     else patched = patched.replace(from, () => to);
   }
-  let result: string;
-  if (stale !== "") result = `STALE（${stale}）`;
-  else {
-    try {
-      writeFileSync(join(REPO, m.file), patched);
-      const r = sh(["bun", "test", ...TESTS, ...(m.tests ?? [])]);
-      const failed = r.out.split("\n").filter((l) => l.startsWith("(fail)"));
-      result =
-        r.code !== 0
-          ? `抓到（${failed.length} 條：${failed[0]?.replace(/^\(fail\) /, "").slice(0, 70) ?? "不是測試失敗，結束碼 " + r.code}）`
-          : m.accepted !== undefined
-            ? `沒抓到，可接受：${m.accepted}`
-            : "沒抓到";
-    } finally {
-      restore();
-    }
+  if (stale !== "") {
+    console.log(`${mutantLine(RUNNER, m.id, "stale")} (${stale})`);
+    continue;
   }
-  if (result === "沒抓到" || result.startsWith("STALE")) missed += 1;
-  rows.push(`| ${m.id} | ${m.name} | ${result} |`);
-  console.log(rows.at(-1));
+  try {
+    writeFileSync(join(REPO, m.file), patched);
+    const r = runTests(m);
+    const v = verdict(r, undefined, m.accepted);
+    if (v === "killed" || v === "accepted") ok += 1;
+    console.log(mutantLine(RUNNER, m.id, v, r));
+  } finally {
+    restore();
+  }
 }
-console.log(`\n| 代號 | 壞版本 | 結果 |\n|---|---|---|\n${rows.join("\n")}`);
-console.log(`\n${missed === 0 ? "每個該抓的都抓到了" : `${missed} 個該抓的沒抓到或 patch 過期`}`);
-process.exitCode = missed === 0 ? 0 : 1;
+if (!broken) console.log(summaryLine(RUNNER, chosen.length, ok));
+process.exitCode = !broken && ok === chosen.length ? 0 : 1;

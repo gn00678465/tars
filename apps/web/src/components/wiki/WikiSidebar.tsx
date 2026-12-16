@@ -2,6 +2,7 @@ import { WIKI_CATEGORIES } from "@tars/protocol";
 import type { KeyboardEvent } from "react";
 import { CATEGORY_LABEL, categoryOf, type WikiEvent, type WikiState } from "../../wiki/state.ts";
 import { dateText } from "../../wiki/time.ts";
+import "./wiki.css";
 
 /** The prototype's 「對話／知識庫 N」 above the list (15-01). */
 export function WikiTabs(props: { wiki: WikiState; dispatch: (e: WikiEvent) => void }) {

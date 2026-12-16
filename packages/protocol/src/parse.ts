@@ -1,6 +1,7 @@
-import type { z } from "zod";
+import { z } from "zod";
 import { withinBytes } from "./bytes.ts";
 import { clientMessage, type ClientMessage } from "./client.ts";
+import { id } from "./envelope.ts";
 import { frameToLocal, frameToRelay, type FrameToLocal, type FrameToRelay } from "./frame.ts";
 import { FRAME_BYTES, MESSAGE_BYTES, PROTOCOL_VERSION, TEXT_BYTES } from "./limits.ts";
 import { serverMessage, type ServerMessage } from "./server.ts";
@@ -64,4 +65,30 @@ export function checkClient(m: unknown): Parsed<ClientMessage> {
     return { ok: false, reason: "bad_message" };
   }
   return raw === undefined ? { ok: false, reason: "bad_message" } : parseClient(raw);
+}
+
+/**
+ * A hello refused as another version, in whatever version its local end speaks: the one message
+ * every version reads, so a page tells which side to update instead of dropping the refusal.
+ */
+const versionNack = z.object({
+  v: z.number().int(),
+  id,
+  kind: z.literal("nack"),
+  re: id,
+  p: z.object({ reason: z.literal("version"), need: z.enum(["client", "local"]).optional() }),
+});
+
+export function parseVersionNack(
+  raw: string,
+): { readonly re: string; readonly need: "client" | "local" } | undefined {
+  if (typeof raw !== "string" || !withinBytes(raw, MESSAGE_BYTES)) return undefined;
+  let json: unknown;
+  try {
+    json = JSON.parse(raw);
+  } catch {
+    return undefined;
+  }
+  const r = versionNack.safeParse(json);
+  return r.success ? { re: r.data.re, need: r.data.p.need ?? "client" } : undefined;
 }

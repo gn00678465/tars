@@ -4,6 +4,7 @@ import { parseLock, type PackageName, type Pin } from "./lock.ts";
 import { lookup, type Hosts } from "./hosts.ts";
 import { domainText, type Domain } from "./metadata.ts";
 import {
+  ownEvidencePath,
   readEvidence,
   type Evidence,
   type Review,
@@ -76,6 +77,9 @@ export function renderDossier(dossier: Dossier, now: Date, hosts?: Hosts): strin
     `call:     tars script run ${inline(meta.name)} -- ${inline(meta.args)}`,
     `outputs:  ${inline(meta.outputs)}`,
     `effects:  ${meta.effects}`,
+    meta.dangerous.length === 0
+      ? "dangerous: (none)"
+      : `dangerous: ${inline(meta.dangerous.join(", "))} (always asks, even in full access)`,
     `secret:   ${inline(meta.secret ?? "(none)")}`,
     `domains:  ${inline(meta.domains.map(domain).join(", ")) || "(no network)"}`,
     `python:   ${inline(meta.requiresPython ?? "(any)")}`,
@@ -102,6 +106,7 @@ export function renderDossier(dossier: Dossier, now: Date, hosts?: Hosts): strin
     "",
     "== trials (gate 2) ==",
     ...(evidence.trials.length === 0 ? ["!! no trial ran this script.py"] : []),
+    ...(writesOut(meta) ? readOnlyWarning(evidence.trials, submission.name) : []),
     ...(evidence.ignoredTrials === 0
       ? []
       : [
@@ -264,9 +269,51 @@ function trialLines(trial: TrialRecord, index: number): string[] {
   return [
     `trial ${index + 1}: ${visible(trial.time)}  exit ${trial.exit}  ${trial.ms} ms${trial.truncated ? "  (output truncated)" : ""}`,
     `  args: ${visible(JSON.stringify(trial.args))}`,
+    outLine(trial),
     ...stream("stdout", trial.stdout),
     ...stream("stderr", trial.stderr),
   ];
+}
+
+/** A script that may write --out: local-write, or a call that names --out. */
+const writesOut = (meta: Submission["meta"]) =>
+  meta.effects === "local-write" || /--out(?![\w-])/.test(meta.args);
+
+/**
+ * A record alone proves nothing, nor does exit 0: when the writable trial could make no data (no
+ * key, no host:), a reader fails or exits 0 on what is there. Only exit 0 on a directory tars saw
+ * holding something counts, and in the script's own .evidence only after a writable trial that
+ * exited 0: the same script wrote it, and may leave a file before failing for want of a key. Not
+ * every read-only trial must pass, since one that runs a writing subcommand is expected to fail.
+ */
+function readOnlyWarning(trials: readonly TrialRecord[], name: string): string[] {
+  const readOnly = trials.filter((t) => t.outReadOnly);
+  if (readOnly.length === 0)
+    return [
+      "!! no read-only trial: this script writes --out, and tars chat runs a listed subcommand with --out mounted read-only; a writable trial cannot show what fails only then",
+    ];
+  const readData = (t: TrialRecord) =>
+    t.exit === 0 &&
+    t.outEmpty === false &&
+    (t.outPath !== ownEvidencePath(name) || t.writerExit === 0);
+  if (!readOnly.some(readData))
+    return [
+      "!! read-only trials read no data: none exited 0 on a non-empty workspace/out directory, or on this script's .evidence after a writable trial that exited 0, mounted read-only as tars chat mounts it; a subcommand that only writes is expected to fail there, one that reads needs data made before",
+    ];
+  return [];
+}
+
+function outLine(trial: TrialRecord): string {
+  if (!trial.outReadOnly) return "  out: writable evidence directory";
+  if (trial.outPath === undefined) return "  out: read-only, directory not recorded";
+  const empty = trial.outEmpty === true ? ", empty when the trial started" : "";
+  const writer =
+    trial.writerExit === undefined
+      ? ""
+      : trial.writerExit === null
+        ? ", no writable trial before it"
+        : `, written by a trial that exited ${trial.writerExit}`;
+  return `  out: read-only workspace/${inline(trial.outPath)}${empty}${writer}, mounted as tars chat mounts a listed subcommand's --out`;
 }
 
 function reviewLines(review: Review): string[] {

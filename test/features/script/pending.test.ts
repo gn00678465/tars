@@ -208,7 +208,7 @@ describe("gate 2 evidence", () => {
   test("a trial of this script.py counts; one for other bytes or of the wrong shape is only counted as ignored", async () => {
     const scripts = tempHome();
     const made = await submitted(scripts, V1);
-    await recordTrial(made, ["a", ""], RESULT, new Date("2026-11-16T03:00:00Z"));
+    await recordTrial(made, { args: ["a", ""] }, RESULT, new Date("2026-11-16T03:00:00Z"));
     writeFileSync(
       join(made.dir, "trials", "old.json"),
       JSON.stringify({
@@ -221,7 +221,13 @@ describe("gate 2 evidence", () => {
     writeFileSync(join(made.dir, "trials", "junk.json"), "{");
     const evidence = await readEvidence(made);
     expect(evidence.trials).toEqual([
-      { time: "2026-11-16T03:00:00.000Z", script: sha256(V1), args: ["a", ""], ...RESULT },
+      {
+        time: "2026-11-16T03:00:00.000Z",
+        script: sha256(V1),
+        args: ["a", ""],
+        outReadOnly: false,
+        ...RESULT,
+      },
     ]);
     expect(evidence.ignoredTrials).toBe(2);
   });
@@ -259,7 +265,9 @@ describe("gate 2 evidence", () => {
     const scripts = tempHome();
     const old = await submitted(scripts, V1);
     await submitted(scripts, V2);
-    expect(await refusal(recordTrial(old, [], RESULT, new Date()))).toContain("submitted again");
+    expect(await refusal(recordTrial(old, { args: [] }, RESULT, new Date()))).toContain(
+      "submitted again",
+    );
     expect(await refusal(attachReview(old, "r\n", new Date()))).toContain("submitted again");
     expect(existsSync(old.dir)).toBe(false);
   });

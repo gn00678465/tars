@@ -4,9 +4,9 @@ import type { TarsPaths } from "../../../src/core/paths.ts";
 import { insertReserved, recordFailure } from "../../../src/features/agent/ledger.ts";
 import { openWikiDb } from "../../../src/features/wiki/db.ts";
 import { renderIndexFile } from "../../../src/features/wiki/index-file.ts";
-import { appendItems, endTurn } from "../../../src/features/agent/store.ts";
+import { finishTurn } from "../../../src/features/agent/store.ts";
 import type { NewItem } from "../../../src/features/agent/types.ts";
-import { MODEL, NOW, seedTurn } from "../agent/db-fixture.ts";
+import { insertItems, MODEL, NOW, seedTurn } from "../agent/db-fixture.ts";
 
 let step = 0;
 /** A sync job's request in wiki.db worth `usd` at `at`; settled unless `reserved`. */
@@ -83,9 +83,9 @@ export function chatTurn(
   }
   for (const text of spec.assistant ?? [])
     items.push({ kind: "assistant", step: 2, body: { text, state: "complete", native: null } });
-  appendItems(db, t.convId, t.turnId, items, now.getTime());
+  insertItems(db, t.convId, t.turnId, items, now.getTime());
   const state = spec.state ?? "completed";
-  if (state !== "running") endTurn(db, { ...t, id: t.turnId, state, now: now.getTime() });
+  if (state !== "running") finishTurn(db, { ...t, id: t.turnId, state, now: now.getTime() });
   return t;
 }
 

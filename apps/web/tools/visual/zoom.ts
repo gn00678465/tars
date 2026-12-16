@@ -1,15 +1,15 @@
 // iOS Safari zooms the page when a form control under 16px gets focus, and the page then stays
-// wider than the screen (the send button goes off it). This opens every scene at the phone's
-// width, as a touch device, takes the scene's steps, and lists each visible input, textarea,
+// wider than the screen (the send button goes off it). This opens every phone scene (mobile-*)
+// at the phone's width, as a touch device, takes the scene's steps, and lists each visible input, textarea,
 // select or editable element whose font size is under 16px, and each tool step under 44px
 // tall. It fails when there is one.
-//   node tools/visual/zoom.ts [--only <scene>]
+//   node tools/visual/zoom.ts [--only <scene's number or name>]
 // Needs Chromium (CHROMIUM, default /usr/bin/chromium). Writes to .visual/zoom/.
 import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { chromium } from "playwright-core";
-import { buildTree, serve } from "./page.ts";
-import { NOW, SCENES } from "./scenes.ts";
+import { buildTree, serve, takeStep } from "./page.ts";
+import { M5_SCENES, NOW } from "./scenes.ts";
 
 const { values: args } = parseArgs({ options: { only: { type: "string" } } });
 const web = resolve(import.meta.dirname, "../..");
@@ -73,9 +73,15 @@ const SMALL = () => {
 
 const bad: string[] = [];
 let checked = 0;
-for (const [i, s] of SCENES.entries()) {
+for (const [i, s] of M5_SCENES.entries()) {
   const n = i + 1;
-  if (s.measure === true || (args.only !== undefined && String(n) !== args.only)) continue;
+  // The desktop screens have desktop steps (the side panel is not a drawer there).
+  if (
+    s.measure === true ||
+    s.name.startsWith("desktop-") ||
+    (args.only !== undefined && String(n) !== args.only && s.name !== args.only)
+  )
+    continue;
   const page = await context.newPage();
   await page.clock.setFixedTime(NOW);
   // A scene that only adds steps draws another's data, as run.ts opens it.
@@ -83,12 +89,7 @@ for (const [i, s] of SCENES.entries()) {
   await page.waitForTimeout(400);
   for (const step of s.phone ?? s.steps ?? []) {
     try {
-      if ("click" in step) await page.locator(step.click).first().click({ timeout: 5_000 });
-      else if ("fill" in step)
-        await page.locator(step.fill).first().fill(step.text, { timeout: 5_000 });
-      else if ("top" in step)
-        await page.locator(".thread-scroll").evaluate((e) => e.scrollTo({ top: 0 }));
-      else await page.waitForTimeout(step.wait);
+      await takeStep(page, step);
     } catch {
       bad.push(`scene ${n} ${s.name}: step failed ${JSON.stringify(step)}`);
       break;

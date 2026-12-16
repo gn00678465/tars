@@ -1,18 +1,22 @@
-// The dock of other conversations' approvals (其他對話的核准) is there only while one of them
-// waits (owner's report, 2026-11-26). The owner's steps, at a desktop's and a phone's width, on
-// the scene "核准卡：等待中，寫外部加任意主機" (a card in its own conversation's thread):
-// - approve it there, the result comes, then a new conversation, or another one: no dock, not
-//   even for a frame;
-// - a card from another conversation comes: the dock, with the one decided before as context;
-// - that one decided: the dock stays while it waits for its result, and goes with it;
-// - back in the first conversation, its card in the thread says it was approved.
+// The M5 dock above the composer (D14, The Dock Rule) is there only while something waits for the
+// owner (owner's report, 2026-11-26, kept through M5): every approval of any conversation, and the
+// open conversation's questions. Decided, a card leaves the dock once its result comes; the thread
+// keeps a record line. The owner's steps, at a desktop's and a phone's width, on the scene
+// "核准卡：等待中，寫外部加任意主機" (the club conversation's own card, in the dock):
+// - approve it there, the result comes: no dock; then a new conversation, or another one: no
+//   dock, not even for a frame;
+// - a card from another conversation comes: the dock with that one card, no pager, saying where
+//   it is from (待核准，來自「…」) with 跳至該對話. Before M5 the dock kept the card decided before
+//   as context (2/2); now a decided card is not in the dock;
+// - that one decided: the dock stays, the card saying 等待結果…, until its result, and goes with it;
+// - back in the first conversation, its record line in the thread says it was approved.
 //   node tools/visual/dock.ts      (runs alone; exit 0 = every check passed, 1 = one failed)
 // Needs Chromium (CHROMIUM, default /usr/bin/chromium). Writes to .visual/dock/.
 import { mkdirSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { chromium, type Page } from "playwright-core";
-import { buildTree, COLLECT, serve, type Violation, zodProbe } from "./page.ts";
-import { approval, NOW, SCENES } from "./scenes.ts";
+import { buildTree, COLLECT, serve, takeStep, type Violation, zodProbe } from "./page.ts";
+import { approval, convIn, DRAWER, NOW, SCENES } from "./scenes.ts";
 
 const web = resolve(import.meta.dirname, "../..");
 const dir = join(web, ".visual", "dock");
@@ -23,6 +27,12 @@ const { url, server } = await serve(join(dir, "build"));
 const { isProbe } = zodProbe(join(dir, "build"), url);
 const scene = SCENES.findIndex((s) => s.name === "核准卡：等待中，寫外部加任意主機") + 1;
 if (scene === 0) throw new Error("no scene 核准卡：等待中，寫外部加任意主機");
+const ownCard = (SCENES[scene - 1]?.pushes?.[0]?.p as { approval?: { approvalId: string } })
+  ?.approval;
+if (ownCard === undefined) throw new Error("the scene pushes no card");
+/** The scene's conversation, and the one gone to (a conversation with no card). */
+const OWN = "讀書會十二月選書";
+const ANOTHER = "咖啡烘焙紀錄整理";
 
 const browser = await chromium.launch({
   executablePath: process.env.CHROMIUM ?? "/usr/bin/chromium",
@@ -32,7 +42,8 @@ const WIDTHS = [
   { name: "desktop", viewport: { width: 1280, height: 800 }, isMobile: false, hasTouch: false },
   { name: "phone", viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true },
 ] as const;
-const DOCK = ".pinned-approvals";
+const DOCK = "section.dock";
+const APPROVE = `${DOCK} .split .act`;
 
 const bad: string[] = [];
 let checks = 0;
@@ -55,16 +66,15 @@ const decideId = (page: Page, approvalId: string) =>
         .at(-1)?.id,
     approvalId,
   );
-/** Its ack, then its result, as the local end sends them. */
+/** Its result, as the local end sends it after the ack (the scene's fake end acks by itself). */
 const settle = async (page: Page, approvalId: string, before?: () => Promise<void>) => {
-  const re = await decideId(page, approvalId);
-  if (re === undefined) throw new Error(`no approval.decide for ${approvalId}`);
-  await push(page, { kind: "ack", re, p: {} });
+  if ((await decideId(page, approvalId)) === undefined)
+    throw new Error(`no approval.decide for ${approvalId}`);
   await page.clock.runFor(200);
   await before?.();
   await push(page, {
     kind: "approval.resolved",
-    p: { approvalId, state: "approved", via: "remote" },
+    p: { approvalId, state: "approved", via: "remote", at: NOW },
   });
   await page.clock.runFor(300);
 };
@@ -88,8 +98,22 @@ const violations = async (page: Page) =>
   )
     .filter((v) => !isProbe(v))
     .map((v) => `CSP: ${v.directive} ${v.blocked}`);
+/** A click in the side panel: on a phone, its drawer first. */
+const side = async (page: Page, touch: boolean, click: string) => {
+  if (touch) {
+    await takeStep(page, { click: DRAWER });
+    await page.clock.runFor(400);
+  }
+  await takeStep(page, { click });
+};
 
-const OTHER = { ...approval("c-ledger"), effects: "read", domains: [], secret: null };
+/** A card from another conversation that only reads. */
+const other = (conv: string) => ({
+  ...approval(conv),
+  effects: "read",
+  domains: [],
+  secret: null,
+});
 
 for (const w of WIDTHS)
   for (const to of ["新對話", "另一個對話"] as const) {
@@ -110,78 +134,85 @@ for (const w of WIDTHS)
     await page.goto(`${url}/?scene=${scene}`, { waitUntil: "load" });
     await page.clock.runFor(400);
     const steps = SCENES[scene - 1];
-    for (const step of (w.hasTouch ? steps?.phone : undefined) ?? steps?.steps ?? [])
-      if ("click" in step) {
-        await page.click(step.click);
-        await page.clock.runFor(400);
-      }
-    // The card in its own thread: approved there, then its ack and result.
-    const own = approval("c-backup", "call-1").approvalId;
-    await page.locator(".thread-scroll .approval-card .approval-actions button").nth(1).click();
+    for (const step of (w.hasTouch ? steps?.phone : undefined) ?? steps?.steps ?? []) {
+      await takeStep(page, step);
+      await page.clock.runFor(400);
+    }
+    // The card of its own conversation, in the dock (no 來自): approved there, then its result.
+    const before = {
+      dock: await count(page),
+      from: await page.locator(`${DOCK} .label.from`).count(),
+    };
+    check(
+      `${name}: its own card in the dock, not said to be from elsewhere`,
+      before.dock === 1 && before.from === 0,
+      before,
+    );
+    await page.locator(APPROVE).click();
     await page.clock.runFor(100);
-    await settle(page, own);
+    await settle(page, ownCard.approvalId);
     check(`${name}: decided in its own conversation, no dock`, (await count(page)) === 0, {
       dock: await count(page),
     });
-    // Away from it: the decided card is from another conversation now.
+    // Away from it: nothing waits anywhere.
     await watch(page);
-    if (w.hasTouch) {
-      await page.click('[aria-label="展開對話列表"]');
-      await page.clock.runFor(400);
-    }
-    await page.click(
-      to === "新對話" ? 'button:has-text("新對話")' : ".conv-list >> text=記一筆晚餐",
-    );
+    await side(page, w.hasTouch, to === "新對話" ? 'button:has-text("新對話")' : convIn(ANOTHER));
     for (let i = 0; i < 5; i++) await page.clock.runFor(100);
     await page.screenshot({ path: join(shots, `${w.name}-${to}-nothing-waits.png`) });
     check(`${name}: nothing waits, no dock, not even for a frame`, !(await seen(page)), {
       dock: await count(page),
       seen: await seen(page),
     });
-    // One from another conversation comes: the dock, the one decided before beside it.
-    const from = to === "新對話" ? OTHER : { ...OTHER, conv: "c-fts", approvalId: "ap-c-fts" };
+    // One from another conversation comes: the dock, that card alone, saying where it is from.
+    const from = other(to === "新對話" ? "c-garden" : "c-cal");
+    const title = to === "新對話" ? "陽台菜園澆水排程" : "家人行事曆同步";
     await push(page, { kind: "approval.request", conv: from.conv, p: { approval: from } });
     await page.clock.runFor(300);
-    const head = await page.locator(`${DOCK} .pinned-head`).textContent();
+    const origin = await page.locator(`${DOCK} .label.from`).textContent();
+    const pager = await page.locator(`${DOCK} .pager .num`).count();
+    const jump = await page.locator(`${DOCK} button:has-text("跳至該對話")`).count();
     await page.screenshot({ path: join(shots, `${w.name}-${to}-one-waits.png`) });
     check(
-      `${name}: one waits, the dock with the decided one as context`,
-      (await count(page)) === 1,
-      {
-        head,
-      },
+      `${name}: one waits, the dock with that card alone (no pager)`,
+      (await count(page)) === 1 &&
+        (await page.locator(`${DOCK} .dock-page`).count()) === 1 &&
+        pager === 0,
+      { dock: await count(page), pager },
     );
-    check(`${name}: the head counts the one waiting`, head?.includes("共 1 張待核准") === true, {
-      head,
-    });
-    // Decided: it stays while its result is awaited, and goes with it.
-    // Behind the pager, the one shown is the one to decide.
-    const meta = await page.locator(".pager-meta").textContent();
-    check(`${name}: the pager shows the one waiting`, meta?.includes("2/2· 待核准") === true, {
-      meta,
-    });
-    await page.locator(`${DOCK} .approval-card .approval-actions button`).nth(1).click();
+    check(
+      `${name}: it says where it is from, with 跳至該對話`,
+      origin === `待核准，來自「${title}」` && jump === 1,
+      { origin, jump },
+    );
+    // Decided after reading it: it stays while its result is awaited, and goes with it.
+    await page.clock.runFor(1_000);
+    await page.locator(APPROVE).click();
     await page.clock.runFor(100);
-    let waited = -1;
+    let waited: { dock: number; status: string | null } = { dock: -1, status: null };
     await settle(page, from.approvalId, async () => {
-      waited = await count(page);
+      waited = {
+        dock: await count(page),
+        status: await page.locator(`${DOCK} .tags .tag`).textContent(),
+      };
     });
-    check(`${name}: decided, the dock stays until its result`, waited === 1, { dock: waited });
+    check(
+      `${name}: decided, the dock stays until its result, saying 等待結果…`,
+      waited.dock === 1 && waited.status === "等待結果…",
+      waited,
+    );
     await page.screenshot({ path: join(shots, `${w.name}-${to}-decided.png`) });
     check(`${name}: its result in, nothing waits, no dock`, (await count(page)) === 0, {
       dock: await count(page),
     });
-    // Back in the first conversation, its card in the thread still says what was decided.
-    if (w.hasTouch) {
-      await page.click('[aria-label="展開對話列表"]');
-      await page.clock.runFor(400);
-    }
-    await page.click(".conv-list >> text=整理 NAS 備份腳本");
+    // Back in the first conversation, its record line in the thread says it was approved.
+    await side(page, w.hasTouch, convIn(OWN));
     await page.clock.runFor(400);
-    const there = await page.locator(".thread-scroll .approval-card").first().textContent();
-    check(`${name}: back there, its card says 已核准`, there?.includes("已核准") === true, {
-      card: there?.slice(0, 40),
-    });
+    const records = await page.locator(".record").allTextContents();
+    check(
+      `${name}: back there, its record line says 已核准`,
+      records.some((r) => r.includes("已核准並放行執行 · club-notify")),
+      records,
+    );
     for (const p of [...problems, ...(await violations(page))]) bad.push(`${name}: ${p}`);
     await context.close();
   }

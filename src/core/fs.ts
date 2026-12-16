@@ -41,10 +41,14 @@ export async function ensureSymlink(target: string, path: string): Promise<void>
  * Creates path with data unless it exists; returns false when it did. link() fails on an existing
  * target, so this never overwrites, even under a race.
  */
-export async function createExclusive(path: string, data: string | Uint8Array): Promise<boolean> {
+export async function createExclusive(
+  path: string,
+  data: string | Uint8Array,
+  mode = 0o666,
+): Promise<boolean> {
   const tmp = uniqueTemp(path);
   try {
-    await writeFile(tmp, data);
+    await writeFile(tmp, data, { mode });
     await link(tmp, path);
     return true;
   } catch (err) {

@@ -6,6 +6,8 @@ import {
   useContext,
   useState,
 } from "react";
+import { useCopy } from "./copy.ts";
+import { Icon } from "./Icon.tsx";
 
 /**
  * The model's Markdown as React nodes: headings, emphasis, code, lists, quotes, links, simple
@@ -27,7 +29,7 @@ export const TableSorts = createContext<Map<string, Sort> | undefined>(undefined
 /** The reply being drawn (its id, if it has one) and how many tables came before. */
 type Ctx = { id: string | undefined; tables: number };
 
-const FENCE = /^ {0,3}(```|~~~)/;
+const FENCE = /^ {0,3}(```|~~~)\s*([^\s`]*)/;
 const HEADING = /^ {0,3}(#{1,6})\s+(.*?)\s*#*\s*$/;
 const RULE = /^ {0,3}([-*_])(\s*\1){2,}\s*$/;
 const QUOTE = /^ {0,3}>\s?/;
@@ -71,11 +73,7 @@ function blocks(lines: readonly string[], ctx: Ctx): ReactNode[] {
       while (i < lines.length && !(lines[i] as string).trimStart().startsWith(fence[1] as string))
         body.push(lines[i++] as string);
       i += 1;
-      out.push(
-        <pre key={key} className="tool-code-box">
-          <code>{body.join("\n")}</code>
-        </pre>,
-      );
+      out.push(<CodeBlock key={key} lang={fence[2] ?? ""} code={body.join("\n")} />);
       continue;
     }
     const heading = HEADING.exec(line);
@@ -137,6 +135,43 @@ function blocks(lines: readonly string[], ctx: Ctx): ReactNode[] {
     out.push(<p key={key}>{inline(para.join("\n"))}</p>);
   }
   return out;
+}
+
+/**
+ * A fenced block with its toolbar (mobile-01): the language the reply named, wrapping on or off,
+ * and a copy of the code as written. Unwrapped it scrolls sideways, so it takes the focus that
+ * lets a keyboard scroll it.
+ */
+function CodeBlock({ lang, code }: { lang: string; code: string }) {
+  const [wrap, setWrap] = useState(false);
+  const { copied, copy } = useCopy();
+  return (
+    <div className="code">
+      <div className="bar">
+        <span className="lang">{lang}</span>
+        <button
+          type="button"
+          className="icon-btn"
+          aria-label="切換自動換行"
+          aria-pressed={wrap}
+          onClick={() => setWrap(!wrap)}
+        >
+          <Icon name="wrap" />
+        </button>
+        <button
+          type="button"
+          className="icon-btn"
+          aria-label="複製程式碼"
+          onClick={() => copy(code)}
+        >
+          <Icon name={copied ? "check" : "copy"} />
+        </button>
+      </div>
+      <pre className={wrap ? "wrap" : undefined} {...(wrap ? {} : { tabIndex: 0 })}>
+        <code>{code}</code>
+      </pre>
+    </div>
+  );
 }
 
 const EMPTY = new Set(["", "-", "—"]);
@@ -209,6 +244,12 @@ function Table({
   const [sort, setSort] = useState(() => (id === undefined ? undefined : kept?.get(id)));
   const sortable = head.some((c) => c !== "");
   const order = sort === undefined ? rows.map((_, k) => k) : sortOrder(rows, sort);
+  // A column of figures is set to the right, as the prototype's table.
+  const figures = head.map((_, j) => {
+    const text = rows.map((r) => shown(inline(r[j] ?? "")).trim()).filter((t) => !EMPTY.has(t));
+    return text.length > 0 && text.every((t) => numeric(t) !== undefined);
+  });
+  const n = (j: number) => (figures[j] === true ? "n" : undefined);
   const click = (col: number) => {
     const next: Sort = sort?.col === col ? { col, dir: sort.dir === 1 ? -1 : 1 } : { col, dir: 1 };
     if (id !== undefined) kept?.set(id, next);
@@ -220,7 +261,12 @@ function Table({
         <thead>
           <tr>
             {head.map((c, j) => {
-              if (!sortable) return <th key={j}>{inline(c)}</th>;
+              if (!sortable)
+                return (
+                  <th key={j} className={n(j)}>
+                    {inline(c)}
+                  </th>
+                );
               const dir = sort?.col === j ? sort.dir : undefined;
               const label = inline(c);
               // A link is not put in the button (no control inside a control); an empty heading
@@ -231,7 +277,9 @@ function Table({
                 <th
                   key={j}
                   scope="col"
-                  className={linked ? "md-sort-linked" : undefined}
+                  className={
+                    [linked ? "md-sort-linked" : "", n(j) ?? ""].join(" ").trim() || undefined
+                  }
                   {...(dir === undefined
                     ? {}
                     : { "aria-sort": dir === 1 ? "ascending" : "descending" })}
@@ -255,7 +303,9 @@ function Table({
           {order.map((k) => (
             <tr key={k}>
               {head.map((_, j) => (
-                <td key={j}>{inline(rows[k]?.[j] ?? "")}</td>
+                <td key={j} className={n(j)}>
+                  {inline(rows[k]?.[j] ?? "")}
+                </td>
               ))}
             </tr>
           ))}

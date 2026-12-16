@@ -1,11 +1,12 @@
 import { EventEmitter } from "node:events";
-import { mkdtempSync, writeFileSync } from "node:fs";
+import { mkdtempSync, realpathSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { TarsError } from "../src/core/exit.ts";
 import type { Io } from "../src/core/io.ts";
 import type { SecretName, SecretStore } from "../src/core/secrets.ts";
 import type { Terminal } from "../src/core/terminal.ts";
+import type { ApprovalFields, ScriptApprovalFields } from "../src/features/agent/types.ts";
 import type { Deps } from "../src/main.ts";
 
 export interface CapturedIo extends Io {
@@ -27,7 +28,9 @@ export function captureIo(): CapturedIo {
 }
 
 export function tempHome(): string {
-  return mkdtempSync(join(tmpdir(), "tars-test-"));
+  // macOS's tmpdir is under /var, a symlink to /private/var; tars resolves paths it checks, so a
+  // home named through the symlink would never equal what tars reports.
+  return realpathSync(mkdtempSync(join(tmpdir(), "tars-test-")));
 }
 
 /** A shell script standing in for the compiled tars binary that install copies. */
@@ -122,4 +125,10 @@ export function scriptedTerminal(answers: readonly Answer[]): ScriptedTerminal {
       closed = true;
     },
   };
+}
+
+/** A script card's fields; an MCP card here is the test's mistake. */
+export function scriptFields(f: ApprovalFields | undefined): ScriptApprovalFields {
+  if (f?.action !== "run_script") throw new Error(`not a script card: ${JSON.stringify(f)}`);
+  return f;
 }

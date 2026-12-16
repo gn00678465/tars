@@ -1,5 +1,7 @@
-// The run setup's cards and sheets, opened once after a reload with the menus' chunk already
-// fetched: from its first frame each is whole and where it stays, with no growth nor jump after
+// The run setup's cards and sheets (M5: the model popover and sheet with its effort slider, the
+// approval mode's popover and sheet, /effort's sheet), opened once after a reload with the
+// menus' chunk already fetched: from its first frame each is whole and where it stays, with no
+// growth nor jump after
 // (the desktop model card once showed only its note for ~330 ms, then the list at the wrong place,
 // then moved). Each frame of the first 1.2 s is kept: the popup's place, height and rows.
 //   node tools/visual/flash.ts [--out <dir>]
@@ -10,7 +12,7 @@ import { parseArgs } from "node:util";
 import { chromium, type Page } from "playwright-core";
 import { conv, drawer, sceneOf, WIDTHS } from "./overlays.ts";
 import { buildTree, serve } from "./page.ts";
-import { MODE_BUTTON, MODEL_BUTTON, NOW } from "./scenes.ts";
+import { COMPOSER, MODE_BUTTON, MODEL_BUTTON, NOW } from "./scenes.ts";
 
 const { values: args } = parseArgs({ options: { out: { type: "string" } } });
 const web = resolve(import.meta.dirname, "../..");
@@ -37,6 +39,10 @@ interface Case {
   popup: string;
   rows: string;
 }
+/** The M5 menus' rows: the model menu's models and effort slider, the mode menu's modes. */
+const MODEL_ROWS = ".model-menu .item, .effort";
+const MODE_ROWS = '.mode-menu [role="radio"]';
+const CAMP = "秋季露營裝備清單";
 const CASES: Case[] = [
   {
     name: "桌面模型卡",
@@ -45,16 +51,16 @@ const CASES: Case[] = [
     before: ['button:has-text("新對話")'],
     open: (p) => p.locator(MODEL_BUTTON).click(),
     popup: '[data-slot="popover-content"]',
-    rows: ".model-menu-option, .effort-slider",
+    rows: MODEL_ROWS,
   },
   {
     name: "桌面核准模式選單",
     look: "desktop",
     scene: "核准模式 Manual：選單",
-    before: [conv("整理 NAS 備份腳本")],
+    before: [conv(CAMP)],
     open: (p) => p.locator(MODE_BUTTON).click(),
-    popup: '[data-slot="dropdown-menu-content"]',
-    rows: '[role="menuitemradio"]',
+    popup: '[data-slot="popover-content"]',
+    rows: MODE_ROWS,
   },
   {
     name: "手機模型 sheet",
@@ -63,31 +69,31 @@ const CASES: Case[] = [
     before: [],
     open: (p) => p.locator(MODEL_BUTTON).click(),
     popup: '[data-slot="drawer-popup"]',
-    rows: ".model-option, .effort-slider",
+    rows: MODEL_ROWS,
   },
   {
     name: "手機核准模式 sheet",
     look: "phone",
     scene: "核准模式 Manual：選單",
-    before: [drawer, conv("整理 NAS 備份腳本")],
+    before: [drawer, conv(CAMP)],
     open: (p) => p.locator(MODE_BUTTON).click(),
     popup: '[data-slot="drawer-popup"]',
-    rows: ".model-option",
+    rows: MODE_ROWS,
   },
   {
     name: "手機推理強度 sheet（/effort）",
     look: "phone",
     scene: "核准模式 Manual：選單",
-    before: [drawer, conv("整理 NAS 備份腳本")],
+    before: [drawer, conv(CAMP)],
     open: async (p) => {
       // The slash menu closed first: Enter then sends the bare command, which opens the sheet.
-      const input = p.locator(".composer-input");
+      const input = p.locator(COMPOSER);
       await input.fill("/effort ");
       await input.press("Escape");
       await input.press("Enter");
     },
     popup: '[data-slot="drawer-popup"]',
-    rows: ".effort-slider",
+    rows: ".effort",
   },
 ];
 

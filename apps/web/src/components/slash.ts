@@ -14,7 +14,7 @@ const BUILTINS = [
     args: "[焦點]",
   },
   { name: "wiki", description: "唯讀瀏覽個人知識庫與雙軌搜尋原始對話", args: "[關鍵字]" },
-  { name: "model", description: "以另一個模型接續目前對話（開新對話）" },
+  { name: "model", description: "選擇模型與推理強度" },
   { name: "effort", description: "切換推理強度或展開選單（預設中）", args: "<等級>" },
   { name: "new", description: "開啟新對話（模型與推理強度在輸入框選）" },
   { name: "cost", description: "檢視三家 Provider 花費與模型清單狀態" },

@@ -71,10 +71,17 @@ describe("Notifier", () => {
     expect(runs).toEqual([]);
   });
 
-  test("a failing script is logged, never thrown", async () => {
-    const { n, log } = notifier({ run: async () => Promise.reject(new Error("boom")) });
-    await n.approval(approvalRecord());
+  test("a failing script is logged; an approval's rejects for the engine to send again, and the queue goes on", async () => {
+    let exit = 1;
+    const { n, log } = notifier({
+      run: async () => (exit === -1 ? Promise.reject(new Error("boom")) : exit),
+    });
+    exit = -1;
+    await expect(n.approval(approvalRecord())).rejects.toThrow("notify approval failed");
     expect(log.lines.at(-1)).toMatchObject({ fields: { state: "failed", exit: -1 } });
+    exit = 0;
+    await n.approval(approvalRecord());
+    expect(log.lines.at(-1)).toMatchObject({ fields: { state: "ok", exit: 0 } });
   });
 
   test("one child at a time, in order", async () => {

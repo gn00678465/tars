@@ -1,0 +1,23 @@
+--- a/apps/web/src/voice/useVoice.ts
++++ b/apps/web/src/voice/useVoice.ts
+@@ -106,10 +106,10 @@
+     () =>
+       latest.current.subscribe((m) => {
+         if (m !== undefined) c.message(m);
+-        c.sync();
+       }),
+     [c],
+   );
++  useLayoutEffect(() => c.sync());
+   useEffect(() => {
+     // To the background while listening (iOS stops the microphone there): what was said stays.
+     const hidden = () => {
+--- a/apps/web/src/voice/useVoice.ts
++++ b/apps/web/src/voice/useVoice.ts
+@@ -1,5 +1,5 @@
+ import { type ServerMessage, VOICE_SESSION_MS, type VoiceMode } from "@tars/protocol";
+-import { useEffect, useRef, useState } from "react";
++import { useEffect, useLayoutEffect, useRef, useState } from "react";
+ import type * as CaptureModule from "./capture.ts";
+ import {
+   CONNECTION_LOST,

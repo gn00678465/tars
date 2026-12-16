@@ -12,7 +12,8 @@ export type FakeBlock =
       readonly name: string;
       readonly input: unknown;
     }
-  | { readonly type: "thinking"; readonly thinking: string; readonly signature: string };
+  /** Without a signature the fake signs it (signatureFor) and checks it when it comes back. */
+  | { readonly type: "thinking"; readonly thinking: string; readonly signature?: string };
 
 export interface FakeUsage {
   readonly input?: number;
@@ -71,6 +72,11 @@ export interface FakeAnthropic {
   reply(...replies: FakeReply[]): void;
   /** Answers once the queue is empty; without one an empty queue is a 500. */
   handler?: (body: Record<string, unknown>) => FakeReply;
+  /**
+   * On: a message reply over the request's max_tokens, counted as tars counts (UTF-8 bytes / 2),
+   * stops there with stop_reason max_tokens, as the API does: the block it reached comes cut.
+   */
+  keepMaxTokens?: boolean;
   models: FakeModel[];
   stop(): Promise<void>;
 }
@@ -104,8 +110,95 @@ function usageJson(u: FakeUsage = {}) {
   };
 }
 
+const SIGNED = "fake-sig:";
+
+/**
+ * What the real API binds a thinking block to besides the messages before it: the model, the
+ * system and the tools. A block sent back under other ones is refused, as the API does.
+ */
+export function signatureFor(body: Record<string, unknown>): string {
+  const system = body.system;
+  const systemText =
+    typeof system === "string"
+      ? system
+      : Array.isArray(system)
+        ? system.map((b) => String((b as { text?: unknown }).text ?? "")).join("")
+        : "";
+  const tools = (
+    (body.tools as
+      | { name?: unknown; description?: unknown; input_schema?: unknown }[]
+      | undefined) ?? []
+  ).map((t) => ({ name: t.name, description: t.description, input_schema: t.input_schema }));
+  const hash = new Bun.CryptoHasher("sha256")
+    .update(String(body.model) + systemText + JSON.stringify(tools))
+    .digest("hex");
+  return `${SIGNED}${hash}`;
+}
+
+/** A thinking block signed by this fake under another model, system or tools. */
+function badSignature(body: Record<string, unknown>): boolean {
+  const want = signatureFor(body);
+  const messages = (body.messages as { role?: string; content?: unknown }[] | undefined) ?? [];
+  return messages.some(
+    (m) =>
+      m.role === "assistant" &&
+      Array.isArray(m.content) &&
+      m.content.some((b: { type?: string; signature?: string }) => {
+        const sig = b.type === "thinking" ? b.signature : undefined;
+        return sig !== undefined && sig.startsWith(SIGNED) && sig !== want;
+      }),
+  );
+}
+
+/** What a block streams as its output: its text, thinking, or the tool input's JSON. */
+const blockOutput = (b: FakeBlock) =>
+  b.type === "text" ? b.text : b.type === "thinking" ? b.thinking : JSON.stringify(b.input);
+
+/** A reply's output in tokens, as tars estimates them (bytes.ts): UTF-8 bytes halved. */
+export const outputTokens = (blocks: readonly FakeBlock[]) =>
+  Math.ceil(blocks.reduce((n, b) => n + encoder.encode(blockOutput(b)).length, 0) / 2);
+
+/**
+ * The blocks as far as `tokens` reaches: the first one past it comes with its output cut, a tool
+ * call's JSON left unfinished. Thinking is never cut: its signature covers the whole text.
+ */
+function cutBlocks(blocks: readonly FakeBlock[], tokens: number, signature: string): Uint8Array[] {
+  let room = tokens * 2;
+  let index = 0;
+  for (const b of blocks) {
+    const size = encoder.encode(blockOutput(b)).length;
+    if (size > room && b.type !== "thinking") break;
+    room -= size;
+    index++;
+  }
+  const whole = blockEvents(blocks.slice(0, index), signature);
+  const block = blocks[index];
+  if (block === undefined || block.type === "thinking") return whole;
+  const part = new TextDecoder().decode(encoder.encode(blockOutput(block)).subarray(0, room));
+  return [
+    ...whole,
+    sse("content_block_start", {
+      type: "content_block_start",
+      index,
+      content_block:
+        block.type === "text"
+          ? { type: "text", text: "" }
+          : { type: "tool_use", id: block.id, name: block.name, input: {} },
+    }),
+    sse("content_block_delta", {
+      type: "content_block_delta",
+      index,
+      delta:
+        block.type === "text"
+          ? { type: "text_delta", text: part }
+          : { type: "input_json_delta", partial_json: part },
+    }),
+    sse("content_block_stop", { type: "content_block_stop", index }),
+  ];
+}
+
 /** The SSE events for each block, in order. */
-function blockEvents(blocks: readonly FakeBlock[]): Uint8Array[] {
+function blockEvents(blocks: readonly FakeBlock[], signature = ""): Uint8Array[] {
   return blocks.flatMap((block, index) => {
     if (block.type === "text")
       return [
@@ -144,7 +237,7 @@ function blockEvents(blocks: readonly FakeBlock[]): Uint8Array[] {
         sse("content_block_delta", {
           type: "content_block_delta",
           index,
-          delta: { type: "signature_delta", signature: block.signature },
+          delta: { type: "signature_delta", signature: block.signature ?? signature },
         }),
         sse("content_block_stop", { type: "content_block_stop", index }),
       ];
@@ -181,7 +274,13 @@ function messageStart(model: string, u?: FakeUsage) {
   });
 }
 
-function streamReply(reply: FakeReply, model: string, signal: AbortSignal): Response {
+function streamReply(
+  reply: FakeReply,
+  model: string,
+  signal: AbortSignal,
+  signature: string,
+  maxTokens?: number,
+): Response {
   if (reply.kind === "http_error") {
     const error = {
       type: reply.type,
@@ -206,18 +305,26 @@ function streamReply(reply: FakeReply, model: string, signal: AbortSignal): Resp
         await new Promise<void>((resolve) => signal.addEventListener("abort", () => resolve()));
         return controller.close();
       }
+      const over =
+        reply.kind === "message" &&
+        maxTokens !== undefined &&
+        outputTokens(reply.blocks) > maxTokens;
       send([
         messageStart(model, reply.kind === "message" ? reply.usage : undefined),
-        ...blockEvents(reply.blocks),
+        ...(over
+          ? cutBlocks(reply.blocks, maxTokens, signature)
+          : blockEvents(reply.blocks, signature)),
       ]);
       if (reply.kind === "stream_error") {
         send([sse("error", { type: "error", error: { type: reply.type, message: reply.type } })]);
         return controller.close();
       }
       if (reply.kind === "disconnect") return controller.close();
-      const stop =
-        reply.stop ?? (reply.blocks.some((b) => b.type === "tool_use") ? "tool_use" : "end_turn");
-      const usage = usageJson(reply.usage);
+      const stop = over
+        ? "max_tokens"
+        : (reply.stop ??
+          (reply.blocks.some((b) => b.type === "tool_use") ? "tool_use" : "end_turn"));
+      const usage = usageJson(over ? { ...reply.usage, output: maxTokens } : reply.usage);
       send([
         sse("message_delta", {
           type: "message_delta",
@@ -314,13 +421,31 @@ export function startFakeAnthropic(): FakeAnthropic {
         return modelsPage(fake.models, url);
       if (req.method !== "POST" || url.pathname !== "/v1/messages")
         return new Response("not found", { status: 404 });
+      if (badSignature(body))
+        return Response.json(
+          {
+            type: "error",
+            error: {
+              type: "invalid_request_error",
+              message: "Invalid signature in thinking block",
+            },
+          },
+          { status: 400 },
+        );
       const reply = queue.shift() ?? fake.handler?.(body);
       if (reply === undefined)
         return Response.json(
           { type: "error", error: { type: "api_error", message: "fake: no reply queued" } },
           { status: 500 },
         );
-      return streamReply(reply, String(body.model), req.signal);
+      const max = typeof body.max_tokens === "number" ? body.max_tokens : undefined;
+      return streamReply(
+        reply,
+        String(body.model),
+        req.signal,
+        signatureFor(body),
+        fake.keepMaxTokens === true ? max : undefined,
+      );
     },
   });
   return Object.assign(fake, { url: `http://127.0.0.1:${server.port}` });

@@ -11,7 +11,9 @@ import { adapterFor, type AdapterFor } from "./features/agent/provider.ts";
 import { registerSetupCommands } from "./features/agent/setup-command.ts";
 import { skillsFromBundle } from "./features/install/embedded.ts";
 import { registerInstall, type InstallDeps } from "./features/install/install.ts";
+import { registerMcpCommands } from "./features/mcp/command.ts";
 import { registerMemoryCommands } from "./features/memory/command.ts";
+import { registerPluginCommands } from "./features/plugin/command.ts";
 import { registerScriptCommands } from "./features/script/command.ts";
 import { registerSecretCommands } from "./features/script/secret.ts";
 import { scriptRuntime } from "./features/script/runtime.ts";
@@ -19,6 +21,7 @@ import { launch } from "./features/session/launch.ts";
 import { registerSessions, type SessionDeps } from "./features/session/session.ts";
 import { registerServe } from "./features/serve/command.ts";
 import { registerLink } from "./features/serve/link-command.ts";
+import { registerTransferCommands } from "./features/transfer/command.ts";
 import { registerWikiCommands } from "./features/wiki/command.ts";
 
 export type Deps = InstallDeps &
@@ -117,6 +120,9 @@ Examples:
   registerServe(program, chat, exitWith);
   registerLink(program, chat, exitWith);
   registerWikiCommands(program, { ...agent, signals: deps.signals }, exitWith);
+  registerPluginCommands(program, agent);
+  registerMcpCommands(program, agent);
+  registerTransferCommands(program, agent);
   return program;
 }
 

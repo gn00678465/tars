@@ -3,14 +3,14 @@ import type { Database } from "bun:sqlite";
 import {
   approvalHash,
   cancel,
-  canonicalJson,
   create,
   decide,
   expire,
 } from "../../../src/features/agent/approvals.ts";
-import { newId, recordToolCalls } from "../../../src/features/agent/store.ts";
+import { canonicalJson } from "../../../src/core/canonical-json.ts";
+import { newId } from "../../../src/features/agent/store.ts";
 import type { ScriptFields } from "../../../src/features/agent/tars-tool.ts";
-import { agentDb, NOW, seedTurn } from "./db-fixture.ts";
+import { agentDb, insertToolCalls, NOW, seedTurn } from "./db-fixture.ts";
 
 const FIELDS: ScriptFields = {
   action: "run_script",
@@ -38,7 +38,7 @@ async function pending(timeoutS = 600) {
   const { db } = await agentDb();
   const { convId, turnId } = seedTurn(db);
   const toolCallId = newId();
-  recordToolCalls(db, [
+  insertToolCalls(db, [
     { id: toolCallId, turnId, convId, step: 1, providerCallId: "tu_1", name: "tars", input: {} },
   ]);
   const record = create(db, { toolCallId, convId, fields: FIELDS, now: T0, timeoutS });
@@ -84,7 +84,7 @@ describe("create", () => {
     const { db } = await agentDb();
     const { convId, turnId } = seedTurn(db);
     const toolCallId = newId();
-    recordToolCalls(db, [
+    insertToolCalls(db, [
       { id: toolCallId, turnId, convId, step: 1, providerCallId: "tu_1", name: "tars", input: {} },
     ]);
     db.run(
@@ -175,6 +175,12 @@ describe("cancel and expire", () => {
 });
 
 describe("canonicalJson and approvalHash", () => {
+  test("T66(c) the script approvalHash is the value it had before canonicalJson moved", () => {
+    expect(approvalHash(base)).toBe(
+      "275cf6f5a198cbcc521b15335454f59906f5e9f0dec56f202d35be9820c5b8be",
+    );
+  });
+
   const base = {
     approvalId: "a",
     convId: "c",

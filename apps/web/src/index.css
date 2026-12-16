@@ -32,55 +32,40 @@
 @custom-variant dark (&:is(.dark *));
 
 /*
- * shadcn's names for the prototype's colors (5.4): styles.css's :root keeps the values, so the
- * new components take the signed-off palette. The prototype's own status colors, edge and inset
- * are registered too (text-wait, border-warn…).
+ * shadcn's names on DESIGN.md's tokens (styles.css :root, M5-D13): grey steps for every surface,
+ * and only warn and ok in colour (the State-Only Color Rule). wait and error are warn: a decision
+ * waiting and a failure are both something to look at.
  */
 @theme inline {
-  --color-background: var(--background);
-  --color-foreground: var(--foreground);
-  --color-card: var(--card);
-  --color-card-foreground: var(--card-foreground);
-  --color-popover: var(--popover);
-  --color-popover-foreground: var(--popover-foreground);
-  --color-primary: var(--primary);
-  --color-primary-foreground: var(--primary-foreground);
-  --color-secondary: var(--secondary);
-  --color-secondary-foreground: var(--secondary-foreground);
-  --color-muted: var(--muted);
-  --color-muted-foreground: var(--muted-foreground);
-  --color-accent: var(--accent);
-  --color-accent-foreground: var(--accent-foreground);
-  --color-destructive: var(--destructive);
-  --color-border: var(--border);
-  --color-input: var(--input);
-  --color-ring: var(--ring);
-  --color-ok: var(--status-ok);
-  --color-active: var(--status-active);
-  --color-wait: var(--status-wait);
-  --color-warn: var(--status-warn);
-  --color-error: var(--status-error);
-  --color-glass-edge: var(--glass-edge);
-  --color-surface-inset: var(--surface-inset);
-  --radius-sm: calc(var(--radius) - 4px);
-  --radius-md: calc(var(--radius) - 2px);
-  --radius-lg: var(--radius);
-  --radius-xl: calc(var(--radius) + 4px);
-}
-
-/* The names shadcn's components use that the prototype has no variable for, from its own. */
-:root {
-  --card-foreground: var(--foreground);
-  --popover-foreground: var(--foreground);
-  --secondary: var(--glass-control);
-  --secondary-foreground: var(--foreground);
-  --accent: var(--hover);
-  --accent-foreground: var(--foreground);
-  --destructive: var(--status-error);
-  --border: var(--glass-edge);
-  --input: var(--field-edge);
-  --ring: var(--focus-line);
-  --radius: var(--radius-control);
+  --color-background: var(--bg);
+  --color-foreground: var(--fg);
+  --color-card: var(--raised);
+  --color-card-foreground: var(--fg);
+  --color-popover: var(--raised);
+  --color-popover-foreground: var(--fg);
+  --color-primary: var(--fg);
+  --color-primary-foreground: var(--ink);
+  --color-secondary: var(--raised-2);
+  --color-secondary-foreground: var(--fg);
+  --color-muted: var(--raised-2);
+  --color-muted-foreground: var(--fg-2);
+  --color-accent: var(--raised-2);
+  --color-accent-foreground: var(--fg);
+  --color-destructive: var(--warn);
+  --color-border: var(--line);
+  --color-input: var(--line-strong);
+  --color-ring: var(--fg);
+  --color-ok: var(--ok);
+  --color-active: var(--fg-2);
+  --color-wait: var(--warn);
+  --color-warn: var(--warn);
+  --color-error: var(--warn);
+  --color-glass-edge: var(--line);
+  --color-surface-inset: var(--side);
+  --radius-sm: var(--r-sm);
+  --radius-md: var(--r);
+  --radius-lg: var(--r);
+  --radius-xl: var(--r-lg);
 }
 
 /* What Base UI puts in a <style> of its own, which main.tsx's CSPProvider turns off: the CSP

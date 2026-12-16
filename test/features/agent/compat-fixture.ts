@@ -37,6 +37,13 @@ export const OPENROUTER_ENTRY: ModelEntry = {
   lastSeen: "2026-11-19",
 };
 
+/** An OpenRouter anthropic/* model: pi-ai marks its body for the cache (T61). */
+export const OPENROUTER_ANTHROPIC_ENTRY: ModelEntry = {
+  ...OPENROUTER_ENTRY,
+  id: "anthropic/claude-test",
+  label: "Claude Test",
+};
+
 /** A config.toml text with gemini and openrouter enabled. */
 export const enableCompat = (text: string) =>
   text

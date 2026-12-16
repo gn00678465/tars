@@ -1,5 +1,6 @@
 // @vitest-environment node
 import { describe, expect, test } from "vite-plus/test";
+import { PROTOCOL_VERSION } from "@tars/protocol";
 import {
   CLOSE,
   PROBE_MS,
@@ -151,7 +152,7 @@ describe("route: browsers", () => {
         type: "to.browser",
         conn: A,
         message: expect.objectContaining({
-          v: 1,
+          v: PROTOCOL_VERSION,
           kind: "relay.status",
           p: { online: true, localSince: T },
         }),

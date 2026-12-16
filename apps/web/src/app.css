@@ -1,7 +1,4 @@
 /* What the prototype did not need: React's markup around its classes. Static, no inline styles. */
-.approval-card ol.approval-argv {
-  margin: 0;
-}
 
 .approval-card dl,
 .approval-card dd,
@@ -114,61 +111,10 @@
   flex-wrap: wrap;
 }
 
-.approval-origin-text {
-  flex: 1 1 12em;
-  min-width: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-}
-
-.approval-origin-title {
-  font-weight: 500;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.approval-origin-detail {
-  font-size: 11.5px;
-}
-
-.approval-origin-actions {
-  display: flex;
-  gap: 6px;
-}
-
 /* Each argument numbered and ruled off, so a wrapped one is not read as the next. */
-.approval-card ol.approval-argv {
-  list-style: none;
-  counter-reset: argv;
-  padding-left: 2.75em;
-}
-
-.approval-card ol.approval-argv li {
-  position: relative;
-  counter-increment: argv;
-  padding: 4px 0;
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-}
-
-.approval-card ol.approval-argv li + li {
-  border-top: 1px dashed var(--glass-control-rim);
-}
 
 /* The number drawn as an outside marker would be (Chrome's ::marker defaults), because Safari
    before 27.3 takes only color and font-size from ::marker. */
-.approval-card ol.approval-argv li::before {
-  content: counter(argv) ". ";
-  position: absolute;
-  right: 100%;
-  white-space: pre;
-  font-variant-numeric: tabular-nums;
-  unicode-bidi: isolate;
-  color: var(--muted-foreground);
-  font-family: var(--font-mono);
-}
 
 .reconnect-alert {
   margin: 8px 16px 0;
@@ -284,23 +230,8 @@
   border-color: var(--status-warn-border);
 }
 
-.sg-btn.sg-btn-approve:hover:not(:disabled):not([aria-disabled="true"]) {
-  background: var(--status-ok-hover);
-  border-color: var(--status-ok-border);
-}
-
-.approval-actions .sg-btn.sg-btn-approve:hover:not(:disabled):not([aria-disabled="true"]) {
-  background: color-mix(in oklch, var(--foreground) 86%, var(--background));
-  border-color: color-mix(in oklch, var(--foreground) 86%, var(--background));
-}
-
 .approval-actions .sg-btn.sg-btn-danger:hover:not(:disabled):not([aria-disabled="true"]) {
   background: var(--status-error-bg);
-}
-
-.sg-btn.sg-btn-ghost:hover:not(:disabled):not([aria-disabled="true"]) {
-  background: var(--hover);
-  border-color: var(--glass-edge);
 }
 
 /* Under the price table: what its figures are, and when the list was cut. */
@@ -311,12 +242,6 @@
 }
 
 /* A level's name and the check of the one in use sit together at the row's end. */
-.slash-item-end {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  flex-shrink: 0;
-}
 
 /* black-translucent (index.html) puts the page under the iOS status bar; this keeps it clear. */
 .app-viewport {
@@ -335,6 +260,21 @@
   background-repeat: no-repeat;
   background-size: 128px 32px;
   animation: tars-sprite-play 0.667s steps(4) infinite;
+  /* In the owner's own colours (vault 0.0.1/M4/assets) only while the local end is online: colour
+     marks a state (DESIGN.md: The State-Only Color Rule). */
+  filter: grayscale(1);
+}
+/* The sidebar's mark: the idle sprite's first frame, still. */
+.tars-mark {
+  display: inline-block;
+  flex-shrink: 0;
+  width: 24px;
+  height: 24px;
+  background: url("./assets/tars-sprite-idle.svg") no-repeat 0 0 / 96px 24px;
+  filter: grayscale(1);
+}
+[data-reach="online"] :is(.tars-sprite, .tars-mark) {
+  filter: none;
 }
 .tars-sprite.wheel {
   background-image: url("./assets/tars-sprite-wheel.svg");
@@ -342,14 +282,6 @@
 .tars-sprite.idle {
   background-image: url("./assets/tars-sprite-idle.svg");
   animation-duration: 1.333s;
-}
-/* The brand mark in the sidebar header: frame 1 of the idle sprite, not played. */
-.tars-mark {
-  display: inline-block;
-  flex-shrink: 0;
-  width: 24px;
-  height: 24px;
-  background: url("./assets/tars-sprite-idle.svg") no-repeat 0 0 / 96px 24px;
 }
 .empty-state .tars-sprite {
   width: 64px;
@@ -367,9 +299,10 @@
     background-position: -256px 0;
   }
 }
+/* !important: each pose's rule (.idle's duration, .sm, .turn, .empty-state) outranks this one. */
 @media (prefers-reduced-motion: reduce) {
   .tars-sprite {
-    animation: none;
+    animation: none !important;
     background-position: 0 0;
   }
 }
@@ -508,14 +441,94 @@ th[aria-sort="descending"] .md-sort-mark::after {
   margin-bottom: 6px;
 }
 
+.chart-card {
+  margin: 0;
+  border-radius: var(--radius-card);
+  border: 1px solid var(--glass-edge);
+  background: var(--panel-solid);
+  box-shadow: inset 0 1px 0 var(--glass-rim);
+  overflow: hidden;
+}
+
+.chart-head {
+  padding: 9px 14px;
+  border-bottom: 1px solid var(--glass-edge);
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--muted-foreground);
+}
+
+.chart-title {
+  padding: 12px 14px 0;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--foreground);
+  overflow-wrap: anywhere;
+}
+
+.chart-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 6px 16px;
+  padding: 8px 14px 0;
+  font-size: 12.5px;
+  color: var(--muted-foreground);
+}
+
+.chart-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 14px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.chart-legend li {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--foreground);
+}
+
+.chart-unit {
+  margin: 0;
+  font-variant-numeric: tabular-nums;
+}
+
+.chart-plot {
+  padding: 4px 6px 10px 8px;
+}
+
+.chart-plot svg {
+  display: block;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.chart-plot text {
+  fill: var(--muted-foreground);
+}
+
+.chart-grid line {
+  stroke: var(--line);
+  stroke-width: 1;
+}
+
+.chart-zero {
+  stroke: var(--fg-3);
+  stroke-width: 1;
+}
+
 /*
- * The prototype's sheets and menus on shadcn's popups (Panel.tsx, RunSetup.tsx,
- * ConversationList.tsx). The prototype's classes give the look; these undo what the popups' own
- * utilities add on top of it, and size and place them as the prototype's overlay did.
+ * The prototype's sheets and menus on shadcn's popups (Panel.tsx, RunSetup.tsx). The prototype's
+ * classes give the look; these undo what the popups' own utilities add on top of it, and size and
+ * place them as the prototype's overlay did.
  */
-.sheet-panel[data-slot],
-.sidebar[data-slot],
-.model-popover[data-slot] {
+.sheet-panel[data-slot] {
   font-family: inherit;
   font-size: inherit;
   line-height: inherit;
@@ -526,8 +539,7 @@ th[aria-sort="descending"] .md-sort-mark::after {
   font-family: inherit;
   line-height: inherit;
 }
-.sheet-panel[data-slot],
-.sidebar[data-slot] {
+.sheet-panel[data-slot] {
   padding: 0;
   gap: 0;
 }
@@ -565,24 +577,7 @@ th[aria-sort="descending"] .md-sort-mark::after {
   backdrop-filter: none;
 }
 
-/* The drawer below 1024px: open, above its overlay; closed, at styles.css's 30, under the slash
- * menu as before. styles.css slides it by .mobile-open. */
-.sidebar[data-slot][data-open] {
-  z-index: 50;
-}
-/* Closed, Base UI marks it hidden, and Tailwind's preflight hides that with !important in the
- * base layer, which no unlayered rule outranks. It stays drawn off the left edge, as before:
- * its shadow edges the screen, and inert keeps it out of reach (ConversationList.tsx). */
-@layer base {
-  .sidebar[data-slot][hidden] {
-    display: flex !important;
-  }
-}
-
 /* The menus: placed by Base UI, not under their button as the prototype's were. */
-.model-popover[data-slot] {
-  position: static;
-}
 .model-menu-option[data-slot] {
   /* Room for shadcn's check, which sits where the prototype's did. */
   padding-right: 34px;
@@ -597,30 +592,9 @@ th[aria-sort="descending"] .md-sort-mark::after {
   width: 14px;
   height: 14px;
 }
-.model-menu-head[data-slot] {
-  line-height: inherit;
-}
 /* A menu's button carries shadcn's data-slot, which styles.css's disabled look skips. */
-.run-seg:disabled {
-  background: var(--surface-sub);
-  border-color: var(--glass-edge);
-  color: var(--subtle-foreground);
-  box-shadow: none;
-}
 
 /* The context sheet's bar: the ring's track and tones. */
-.context-progress [data-slot="progress-track"] {
-  height: 4px;
-}
-.context-progress [data-slot="progress-indicator"] {
-  background: var(--status-ok);
-}
-.context-progress.warn [data-slot="progress-indicator"] {
-  background: var(--status-warn);
-}
-.context-progress.error [data-slot="progress-indicator"] {
-  background: var(--status-error);
-}
 
 /* A field in a phone's sheet at 16px: under that, iPhone Safari zooms the page in on focus. */
 @media (max-width: 767px) {
@@ -679,6 +653,11 @@ th[aria-sort="descending"] .md-sort-mark::after {
   line-height: 20px;
   white-space: nowrap;
   pointer-events: none;
+}
+/* As wide as six CJK characters: JetBrains Mono's … is narrower than one, and 重新整理中… must
+   not move the centred spinner and text from where 放開重新整理 put them. */
+.pull-indicator .pull-text {
+  min-width: 6em;
 }
 .pull-indicator .pull-mark {
   display: inline-flex;
@@ -766,17 +745,11 @@ th[aria-sort="descending"] .md-sort-mark::after {
 .thread [data-slot="message-content"] {
   overflow-wrap: inherit;
 }
-.msg-user-bubble {
-  max-width: 82%;
-}
 .msg-user {
   max-width: 100%;
   line-height: inherit;
   overflow: visible;
   overflow-wrap: inherit;
-}
-.fork-banner {
-  line-height: inherit;
 }
 .compaction-divider {
   display: block;
@@ -813,15 +786,12 @@ th[aria-sort="descending"] .md-sort-mark::after {
   font-family: var(--font-mono);
   font-size: 12px;
 }
-.tool-step-icon.ok,
 .tool-step-result.ok {
   color: var(--status-ok);
 }
-.tool-step-icon.warn,
 .tool-step-result.warn {
   color: var(--status-warn);
 }
-.tool-step-icon.error,
 .tool-step-result.error {
   color: var(--status-error);
 }
@@ -858,10 +828,6 @@ th[aria-sort="descending"] .md-sort-mark::after {
   to {
     background-position: -64px 0;
   }
-}
-.turn-status-icon {
-  width: 32px;
-  height: 32px;
 }
 /*
  * The thread's notices are shadcn's Item (NoticeItem.tsx) drawn as the prototype's task-notice: its
@@ -957,13 +923,6 @@ th[aria-sort="descending"] .md-sort-mark::after {
 .pager-next {
   grid-area: next;
 }
-.pager-title {
-  grid-area: title;
-  min-width: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-}
 @media (max-width: 767px) {
   .pager {
     grid-template-columns: minmax(0, 1fr) 44px 44px;
@@ -971,20 +930,6 @@ th[aria-sort="descending"] .md-sort-mark::after {
     /* ‹'s badge stands 6 px out at its right: the gap keeps it off ›. */
     gap: 10px;
   }
-}
-.pager-line {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  min-width: 0;
-}
-.pager-name {
-  font-size: 13.5px;
-  font-weight: 600;
-  color: var(--foreground);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 .pager-meta {
   font-size: 12px;
@@ -997,51 +942,9 @@ th[aria-sort="descending"] .md-sort-mark::after {
   padding: 0 6px;
 }
 /* The state gives way before the 寫外部 tag does: cut, it ends in an ellipsis. */
-.pager-state {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
 /* The conversation's time and model, moved here from the card: the first cut when narrow. */
-.pager-detail {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-.pager-arrow {
-  position: relative;
-  width: 44px;
-  height: 44px;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  border: 1px solid var(--glass-edge);
-  border-radius: var(--radius-control);
-  background: transparent;
-  color: var(--foreground);
-  font-size: 22px;
-  line-height: 1;
-  cursor: pointer;
-  transition: background var(--t-fast) var(--ease-out);
-}
-.pager-arrow:hover:not([data-disabled]) {
-  background: var(--glass-state);
-}
 /* Pressed: a deeper fill, nothing moves. */
-.pager-arrow:active:not([data-disabled]) {
-  background: var(--glass-rim);
-}
 /* At the end: still focusable, dimmer and unframed, so it reads as there but not usable. */
-.pager-arrow[data-disabled] {
-  /* Unframed tells it is off; the glyph still reads at 4.5:1 on the dock, as it can be focused. */
-  color: oklch(0.62 0.007 250);
-  border-color: transparent;
-  cursor: default;
-}
-.pager-arrow:focus-visible {
-  outline: 2px solid var(--focus-line);
-  outline-offset: 4px;
-}
 /* How many still wait that way: the cards behind the arrows are not otherwise seen. */
 .pager-badge {
   position: absolute;
@@ -1057,9 +960,6 @@ th[aria-sort="descending"] .md-sort-mark::after {
   font-weight: 600;
   line-height: 18px;
   text-align: center;
-}
-.pinned-head-wait {
-  color: var(--status-wait);
 }
 /* On a phone the script goes to the second line, so the title is not cut for it. */
 .pager-script-sub {
@@ -1092,19 +992,24 @@ th[aria-sort="descending"] .md-sort-mark::after {
   padding-top: 4px;
   padding-bottom: 4px;
 }
-.approval-origin-bar.paged .approval-origin-actions {
-  margin-left: auto;
-}
 /* 關閉 is left of 跳至該對話, its place kept until it is there: deciding moves neither. */
-.approval-origin-actions .origin-close {
-  min-width: 44px;
-  justify-content: center;
-}
-.approval-origin-actions .origin-close.reserved {
-  visibility: hidden;
-}
+
+/*
+ * D11 5: the overlays and the voice halo do not move under reduced motion. The drawer moves its
+ * popup and fades its content; the names are components/ui's (reduced-motion.test.ts).
+ */
 @media (prefers-reduced-motion: reduce) {
-  .pager-arrow {
-    transition: none;
+  [data-slot="drawer-popup"],
+  [data-slot="drawer-content"],
+  [data-slot="drawer-overlay"],
+  [data-slot="dialog-content"],
+  [data-slot="dialog-overlay"],
+  [data-slot="popover-content"],
+  [data-slot="sheet-content"],
+  [data-slot="sheet-overlay"],
+  .voice-halo,
+  .voice-bars i {
+    animation: none !important;
+    transition: none !important;
   }
 }

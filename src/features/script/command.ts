@@ -23,7 +23,13 @@ import type { GoogleEndpoints } from "./google.ts";
 import { domainText, OUTPUT_LIMIT, parseSlug, type ScriptMeta } from "./metadata.ts";
 import type { OsvEndpoint } from "./osv.ts";
 import { listPlaybooks } from "./playbooks.ts";
-import { evidenceDir, prepareOutDir, removeEvidence, type OutDirRules } from "./out-dir.ts";
+import {
+  evidenceDir,
+  prepareOutDir,
+  prepareReadOnlyOut,
+  removeEvidence,
+  type OutDirRules,
+} from "./out-dir.ts";
 import {
   attachReview,
   listSubmissions,
@@ -64,6 +70,7 @@ export interface ScriptCommandContext {
 interface RunOptions {
   timeout: number;
   out?: string;
+  outReadOnly?: boolean;
   expectVersion?: string;
 }
 
@@ -213,6 +220,10 @@ Examples:
       "--expect-version <id>",
       "refuse to run unless the approved version is this one (tars chat pins what was approved)",
     )
+    .option(
+      "--out-read-only",
+      "mount --out read-only: the script reads it and cannot write there (tars chat's listed runs)",
+    )
     .description("Run an approved script in the sandbox, with only the secret it declares.")
     .addHelpText(
       "after",
@@ -251,6 +262,10 @@ Examples:
     });
 
   addRunOptions(script.command("trial"), { out: false })
+    .option(
+      "--read-only-out <dir>",
+      "mount <dir> read-only as TARS_OUT, the way tars chat runs a listed subcommand",
+    )
     .description(
       "Run a submitted script in the sandbox without any secret, to test it before approval.",
     )
@@ -259,23 +274,38 @@ Examples:
       `
 No secret, no "secret:url" or "host:" host, and no network at all for an external-write script, so a
 trial never writes to the outside world. The output is also saved under the submission's
-trials/ for the approver to read. What it writes goes to TARS_OUT, which is always
-<data>/workspace/.evidence/<name> (printed first, on stderr); approve and abandon remove it.
+trials/ for the approver to read, with whether --out was read-only. What it writes goes to
+TARS_OUT, which is <data>/workspace/.evidence/<name> (printed first, on stderr); approve and
+abandon remove it. With --read-only-out, TARS_OUT is that directory instead, and the script
+can read it but write nowhere: use it for a subcommand tars chat runs without asking, against
+the data the script made before. As tars chat reads --out, the directory is relative to
+<data>/workspace and must be an existing subdirectory of <data>/workspace/out, or this
+script's own .evidence/<name>, where an earlier trial without it wrote. There the review
+counts what is read only when the latest trial without it before this one exited 0.
 Exit codes: as tars script run.
 
 Examples:
   tars script trial bark-push -- --title ""
-  tars script trial download -- not-a-url`,
+  tars script trial download -- not-a-url
+  tars script trial finmind-market -- --set price --id 2330
+  tars script trial finmind-market --read-only-out .evidence/finmind-market -- query --dataset price --id 2330
+  tars script trial finmind-market --read-only-out out/market -- query --dataset price --id 2330`,
     )
-    .action(async (name: string, args: string[], opts: RunOptions) => {
+    .action(async (name: string, args: string[], opts: RunOptions & { readOnlyOut?: string }) => {
       const submission = await readSubmission(ctx.scriptsDir(), name);
       const rules = ctx.outDirRules();
-      const outDir = await prepareOutDir(evidenceDir(rules.data, name), rules);
-      ctx.io.err(`evidence: ${outDir}`);
+      const out =
+        opts.readOnlyOut === undefined
+          ? {
+              outDir: await prepareOutDir(evidenceDir(rules.data, name), rules),
+              outReadOnly: false,
+            }
+          : await prepareReadOnlyOut(opts.readOnlyOut, rules, name);
+      ctx.io.err(out.outReadOnly ? `read-only out: ${out.outDir}` : `evidence: ${out.outDir}`);
       const { runTrial } = await import("./execute.ts");
       const outcome = await runTrial(
         submission,
-        { args, timeoutMs: opts.timeout * 1000, outDir },
+        { args, timeoutMs: opts.timeout * 1000, ...out },
         {
           host: await ctx.sandboxHost(),
           toolchain: ctx.toolchain(),
@@ -291,6 +321,7 @@ Examples:
     timeoutMs: opts.timeout * 1000,
     ...(ctx.idempotencyKey() === undefined ? {} : { key: ctx.idempotencyKey() as string }),
     ...(opts.out === undefined ? {} : { outDir: await prepareOutDir(opts.out, ctx.outDirRules()) }),
+    ...(opts.outReadOnly === true ? { outReadOnly: true } : {}),
   });
 
   script

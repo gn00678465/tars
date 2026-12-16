@@ -37,11 +37,20 @@ async function readBootFile(label: BootLabel, path: string): Promise<BootFile> {
   return { label, content, sha256: sha256(bytes) };
 }
 
-const BLOCK_TAG = /<(\s*\/?\s*tars-file)/gi;
+const TARS_TAG = /<(\s*\/?\s*tars-)/gi;
+
+/**
+ * Every <tars-…> in a conversation is one tars made; text from anywhere else (the owner, a tool,
+ * a file) gets its "<" before tars- escaped once, before it is put together, so it cannot close
+ * or forge one. Case and spaces after "<" count too.
+ */
+export function escapeTarsTags(text: string): string {
+  return text.replace(TARS_TAG, "&lt;$1");
+}
 
 /** One boot file as a tagged block; escaping "<" keeps its content from closing the block or opening a forged one. */
 export function composeBootBlock({ label, sha256, content }: BootFile): string {
-  const body = content.replace(BLOCK_TAG, "&lt;$1");
+  const body = escapeTarsTags(content);
   return `<tars-file label="${label}" sha256="${sha256}">\n${body}${body.endsWith("\n") ? "" : "\n"}</tars-file>\n`;
 }
 

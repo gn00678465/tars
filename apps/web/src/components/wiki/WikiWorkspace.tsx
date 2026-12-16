@@ -214,7 +214,7 @@ function SearchCard(props: { wiki: WikiState; dispatch: (e: WikiEvent) => void }
   );
 }
 
-/** 15-07, 15-08, 15-09: the two tracks side by side; two tabs on a phone. */
+/** 15-07, 15-08, 15-09: the two groups of results side by side; two tabs on a phone. */
 function Tracks(props: Props) {
   const { wiki, now, dispatch } = props;
   const r = wiki.search;
@@ -222,6 +222,8 @@ function Tracks(props: Props) {
   const records = r?.records.results ?? [];
   const waiting = r === undefined;
   const indexedAt = r?.records.indexedAt ?? wiki.status?.indexedAt;
+  const pagesName = `知識庫頁面（${pages.length}）`;
+  const recordsName = `對話紀錄（${records.length}）`;
   const tab = (track: "wiki" | "raw", label: string) => (
     <button
       className={wiki.track === track ? "mobile-track-tab active" : "mobile-track-tab"}
@@ -237,14 +239,14 @@ function Tracks(props: Props) {
     wiki.track === track ? "sg-card track-panel" : "sg-card track-panel mobile-track-hidden";
   return (
     <>
-      <div className="mobile-track-tabs" role="tablist" aria-label="雙軌搜尋結果分頁">
-        {tab("wiki", `Wiki 頁（${pages.length}）`)}
-        {tab("raw", `原始對話（${records.length}）`)}
+      <div className="mobile-track-tabs" role="tablist" aria-label="搜尋結果分頁">
+        {tab("wiki", pagesName)}
+        {tab("raw", recordsName)}
       </div>
-      <section className="dual-track-grid" aria-label="雙軌搜尋結果" aria-busy={waiting}>
-        <div className={panel("wiki")}>
+      <div className="dual-track-grid">
+        <section className={panel("wiki")} aria-label={pagesName} aria-busy={waiting}>
           <div className="track-head">
-            <h3 className="track-title">軌道 A：Wiki 結構化頁面（{pages.length}）</h3>
+            <h3 className="track-title">{pagesName}</h3>
             <span className="sg-tag ok">已驗證引用</span>
           </div>
           {waiting ? (
@@ -269,10 +271,10 @@ function Tracks(props: Props) {
               </button>
             ))
           )}
-        </div>
-        <div className={panel("raw")}>
+        </section>
+        <section className={panel("raw")} aria-label={recordsName} aria-busy={waiting}>
           <div className="track-head">
-            <h3 className="track-title">軌道 B：原始對話紀錄（{records.length}）</h3>
+            <h3 className="track-title">{recordsName}</h3>
             <span className="sg-tag">
               {indexedAt === undefined ? "還沒有索引" : `索引到 ${momentText(indexedAt, now)}`}
             </span>
@@ -310,13 +312,13 @@ function Tracks(props: Props) {
               ),
             )
           )}
-        </div>
-      </section>
+        </section>
+      </div>
     </>
   );
 }
 
-/** 15-10, 15-12, 15-13: the entries with their sources, the Change Log, the read-only note. */
+/** 15-10, 15-12, 15-13: the entries with their sources, the change log, the read-only note. */
 function PageCard(props: { wiki: WikiState; dispatch: (e: WikiEvent) => void }) {
   const { wiki, dispatch } = props;
   const page = wiki.page;
@@ -366,7 +368,7 @@ function PageCard(props: { wiki: WikiState; dispatch: (e: WikiEvent) => void }) 
             </section>
           )}
           <section className="wiki-section">
-            <h3 className="wiki-section-title">異動紀錄（由程式自動寫入 Change Log）</h3>
+            <h3 className="wiki-section-title">異動紀錄</h3>
             <div className="wiki-changelog-list">
               {page.changeLog.length === 0 ? (
                 <div className="wiki-changelog-row">還沒有異動紀錄</div>
@@ -379,6 +381,7 @@ function PageCard(props: { wiki: WikiState; dispatch: (e: WikiEvent) => void }) 
                 ))
               )}
             </div>
+            <p className="wiki-section-note">由程式自動寫入</p>
           </section>
         </>
       )}

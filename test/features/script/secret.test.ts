@@ -169,6 +169,7 @@ describe("llm: keys and the link: certificate stay out of reach of scripts", () 
       outputs: "",
       exit: new Map([[0, "done"]]),
       cards: {},
+      dangerous: [],
       dependencies: [],
     };
     const secrets = fakeSecrets({ "llm:anthropic": "sk-real-key" });
@@ -194,6 +195,7 @@ describe("llm: keys and the link: certificate stay out of reach of scripts", () 
       outputs: "",
       exit: new Map([[0, "done"]]),
       cards: {},
+      dangerous: [],
       dependencies: [],
     };
     expect(SLUG.test("link:key")).toBe(false);

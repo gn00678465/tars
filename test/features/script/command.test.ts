@@ -509,6 +509,14 @@ describe("tars script run --expect-version", () => {
     expect(err).not.toContain("tars secret set bark");
   });
 
+  test("--out-read-only is an option of run: it goes on to the same checks", async () => {
+    const deps = approved();
+    const out = join(deps.env.TARS_DATA_DIR as string, "workspace/out/report");
+    const argv = ["--expect-version", "0123456789abcdef", "--out", out, "--out-read-only"];
+    expect(await tars(deps, "run", "bark-push", ...argv)).toBe(1);
+    expect(deps.io.stderr.join("\n")).toContain("tars secret set bark");
+  });
+
   test("another version creates no --out directory", async () => {
     const deps = approved();
     const out = join(deps.env.TARS_DATA_DIR as string, "workspace/out/report");

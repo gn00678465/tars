@@ -36,7 +36,7 @@ test.each<[Notice, string, string, string | undefined]>([
     { code: "compact_skipped" },
     "task-notice warn",
     "上下文接近上限，但沒有可以壓縮的部分",
-    "可以開新對話，或以另一個模型接續。",
+    "可以開新對話，或從回覆分叉改用另一個模型。",
   ],
   [
     { code: "compact_failed", data: { reason: "provider_error" } },
@@ -60,7 +60,7 @@ test.each<[Notice, string, string, string | undefined]>([
     { code: "context_warn", data: { percent: 72, autoCompact: "off" } },
     "task-notice warn",
     "上下文已用 72%",
-    "自動壓縮沒有開啟。用完之前，請開新對話或以另一個模型接續。",
+    "自動壓縮沒有開啟。用完之前，請開新對話，或從回覆分叉改用另一個模型。",
   ],
   [
     { code: "retrying", data: { attempt: 2, waitMs: 4000 } },

@@ -18,3 +18,18 @@ test("a list entry's time: the minute today, 昨天, the date, and the year once
   // Just after midnight, the evening before is 昨天.
   expect(listTime(at(2026, 11, 21, 22), at(2026, 11, 22, 0, 1))).toBe("昨天");
 });
+
+test("T115 a turn's length: seconds, minutes with two-digit seconds, hours with two-digit minutes", async () => {
+  const { duration } = await import("./time.ts");
+  expect(duration(42_000)).toBe("42s");
+  expect(duration(59_999)).toBe("59s");
+  expect(duration(185_000)).toBe("3m 05s");
+  expect(duration(3_720_000)).toBe("1h 02m");
+});
+
+test("T115 HH:MM in the local end's time zone: Asia/Taipei and UTC", async () => {
+  const { hhmm } = await import("./time.ts");
+  const at = Date.UTC(2026, 11, 2, 6, 2);
+  expect(hhmm(at, "Asia/Taipei")).toBe("14:02");
+  expect(hhmm(at, "UTC")).toBe("06:02");
+});

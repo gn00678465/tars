@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { TarsError } from "../../../src/core/exit.ts";
-import { REASON_TEXT } from "../../../src/features/agent/engine.ts";
+import type { DecideInput } from "../../../src/features/agent/core/engine.ts";
+import { REASON_TEXT } from "../../../src/features/agent/request.ts";
 import {
   approvalCard,
   argvText,
@@ -13,6 +14,7 @@ import {
   ZERO_USAGE,
   type ApprovalRecord,
   type Item,
+  type ScriptApprovalFields,
   type UserItem,
 } from "../../../src/features/agent/types.ts";
 import { captureIo, scriptedTerminal } from "../../helpers.ts";
@@ -21,14 +23,32 @@ const noTerminal = () => {
   throw new TarsError("no terminal");
 };
 
-function frontend(openTerminal: () => ReturnType<typeof scriptedTerminal> = noTerminal as never) {
+const noDecide = async () => {};
+
+function frontend(
+  openTerminal: () => ReturnType<typeof scriptedTerminal> = noTerminal as never,
+  decide: (d: DecideInput) => Promise<unknown> = async () => ({ kind: "ok" }),
+) {
   const io = captureIo();
-  return { io, fe: new TtyFrontend(io, openTerminal, (id) => id / 100) };
+  const decisions: DecideInput[] = [];
+  const fe = new TtyFrontend(
+    io,
+    openTerminal,
+    (id) => id / 100,
+    (d) => {
+      decisions.push(d);
+      return decide(d);
+    },
+  );
+  return { io, fe, decisions };
 }
+
+/** Lets the prompt that showApproval started answer and reach decide. */
+const settle = () => new Promise((r) => setTimeout(r, 5));
 
 const item = (i: Omit<Item, "turnId" | "seq">): Item => ({ seq: 1, turnId: "t", ...i }) as Item;
 
-const APPROVAL: ApprovalRecord = {
+const APPROVAL: ApprovalRecord & { readonly fields: ScriptApprovalFields } = {
   id: "01a1f461-1658-7002-a9cf-f903d4f890a4",
   toolCallId: "call-1",
   convId: "conv-1",
@@ -61,7 +81,7 @@ describe("streams", () => {
 
   test("on a terminal, an open reply line ends with a newline before a diagnostic", () => {
     const io = { ...captureIo(), stdoutIsTty: true };
-    const fe = new TtyFrontend(io, noTerminal as never, () => 0);
+    const fe = new TtyFrontend(io, noTerminal as never, () => 0, noDecide);
     fe.emit({ type: "delta", text: "partial" });
     fe.emit({ type: "notice", code: "effort_unsupported" });
     expect(io.stdout).toEqual(["partial", "\n"]);
@@ -284,70 +304,157 @@ describe("items and notices", () => {
   });
 });
 
-describe("askApproval", () => {
-  const signal = () => new AbortController().signal;
+describe("showApproval", () => {
+  const decision = (d: DecideInput["decision"]): DecideInput => ({
+    approvalId: APPROVAL.id,
+    decision: d,
+    hash: APPROVAL.hash,
+    via: "tty",
+  });
 
   test("without a terminal: the approval_no_tty notice and unanswered (recorded as denied)", async () => {
-    const { io, fe } = frontend();
-    expect(await fe.askApproval(APPROVAL, signal())).toBe("unanswered");
+    const { io, fe, decisions } = frontend();
+    await fe.showApproval(APPROVAL);
+    expect(decisions).toEqual([decision("unanswered")]);
     expect(io.stderr).toEqual([noticeText("approval_no_tty")]);
   });
 
   test("the terminal is opened once, on the first approval", async () => {
     let opened = 0;
     const terminal = scriptedTerminal(["yes", "yes"]);
-    const { fe } = frontend(() => {
+    const { fe, decisions } = frontend(() => {
       opened++;
       return terminal;
     });
-    await fe.askApproval(APPROVAL, signal());
-    await fe.askApproval(APPROVAL, signal());
+    await fe.showApproval(APPROVAL);
+    await settle();
+    await fe.showApproval({ ...APPROVAL, id: "second" });
+    await settle();
     expect(opened).toBe(1);
+    expect(decisions).toHaveLength(2);
     fe.close();
     expect(terminal.closed).toBe(true);
   });
 
-  test("yes approves; the card is written to the terminal before the question", async () => {
+  test("yes approves through decide, via tty; the card is written to the terminal before the question", async () => {
     const terminal = scriptedTerminal([" yes "]);
-    const { io, fe } = frontend(() => terminal);
-    expect(await fe.askApproval(APPROVAL, signal())).toBe("approved");
+    const { io, fe, decisions } = frontend(() => terminal);
+    await fe.showApproval(APPROVAL);
+    await settle();
+    expect(decisions).toEqual([decision("approved")]);
     expect(terminal.transcript).toEqual([approvalCard(APPROVAL), "核准？輸入 yes 或 no："]);
     expect(io.stdout).toEqual([]);
   });
 
-  test("any other answer, an empty line or end of input denies", async () => {
+  test("showApproval only shows: it resolves before the owner answers", async () => {
+    const { fe, decisions } = frontend(() => scriptedTerminal([() => new Promise(() => {})]));
+    await fe.showApproval(APPROVAL);
+    await settle();
+    expect(decisions).toEqual([]);
+  });
+
+  test("any other answer, an empty line or end of input denies, via tty", async () => {
     for (const answer of ["no", "y", "", undefined]) {
-      const { fe } = frontend(() => scriptedTerminal([answer]));
-      expect(await fe.askApproval(APPROVAL, signal())).toBe("denied");
+      const { fe, decisions } = frontend(() => scriptedTerminal([answer]));
+      await fe.showApproval(APPROVAL);
+      await settle();
+      expect(decisions).toEqual([decision("denied")]);
     }
   });
 
   // M5 E1: a read that failed is no answer, so it does not end a reused key as the owner's no.
-  test("a cancelled read is cancelled; another terminal error is unanswered", async () => {
+  test("a read that failed is unanswered; a cancelled read sends nothing", async () => {
     const failing = (message: string) =>
       scriptedTerminal([
         () => {
           throw new TarsError(message);
         },
       ]);
-    expect(await frontend(() => failing("cancelled")).fe.askApproval(APPROVAL, signal())).toBe(
-      "cancelled",
-    );
-    expect(
-      await frontend(() => failing("cannot read from the terminal")).fe.askApproval(
-        APPROVAL,
-        signal(),
-      ),
-    ).toBe("unanswered");
+    const failed = frontend(() => failing("cannot read from the terminal"));
+    await failed.fe.showApproval(APPROVAL);
+    await settle();
+    expect(failed.decisions).toEqual([decision("unanswered")]);
+    // Ctrl-C at the prompt aborts the turn, which settles the card as cancelled.
+    const cancelled = frontend(() => failing("cancelled"));
+    await cancelled.fe.showApproval(APPROVAL);
+    await settle();
+    expect(cancelled.decisions).toEqual([]);
   });
 
-  test("an aborted signal while waiting is cancelled", async () => {
-    const controller = new AbortController();
+  test("a decide that throws is reported on stderr", async () => {
+    const { io, fe } = frontend(
+      () => scriptedTerminal(["yes"]),
+      () => Promise.reject(new Error("database is locked")),
+    );
+    await fe.showApproval(APPROVAL);
+    await settle();
+    expect(io.stderr.join("\n")).toContain("核准提示失敗：Error: database is locked");
+  });
+
+  test("T10c the page decides first: the prompt is taken down, the result printed, decide not called", async () => {
+    let asked: Promise<string | undefined> | undefined;
+    // Never answered: only the abort ends this prompt.
     const terminal = scriptedTerminal([() => new Promise(() => {})]);
-    const { fe } = frontend(() => terminal);
-    const answer = fe.askApproval(APPROVAL, controller.signal);
-    controller.abort();
-    expect(await answer).toBe("cancelled");
+    const askAbortable = terminal.askAbortable;
+    terminal.askAbortable = (prompt, signal) => {
+      asked = askAbortable(prompt, signal);
+      return asked;
+    };
+    const { io, fe, decisions } = frontend(() => terminal);
+    await fe.showApproval(APPROVAL);
+    expect(asked).toBeDefined();
+    const resolved = {
+      type: "approval_resolved",
+      approvalId: APPROVAL.id,
+      state: "approved",
+      via: "remote",
+      at: 1,
+    } as const;
+    fe.emit(resolved);
+    await expect(asked).rejects.toThrow("cancelled");
+    await settle();
+    expect(decisions).toEqual([]);
+    expect(io.stderr).toEqual(["這張卡已在其他裝置核准"]);
+    // The same event again, as the bus may resend it, prints nothing more.
+    fe.emit(resolved);
+    expect(io.stderr).toHaveLength(1);
+  });
+
+  test("T10c each settled state taken down by another party prints its own line", async () => {
+    const lines: Record<string, string> = {
+      denied: "這張卡已在其他裝置拒絕",
+      expired: "這張卡已過期，沒有執行",
+      cancelled: "這張卡已取消，沒有執行",
+    };
+    for (const [state, line] of Object.entries(lines)) {
+      const { io, fe, decisions } = frontend(() => scriptedTerminal([() => new Promise(() => {})]));
+      await fe.showApproval(APPROVAL);
+      fe.emit({
+        type: "approval_resolved",
+        approvalId: APPROVAL.id,
+        state: state as "denied",
+        via: state === "denied" ? "remote" : state === "expired" ? "timeout" : "abort",
+        at: 1,
+      });
+      await settle();
+      expect(decisions).toEqual([]);
+      expect(io.stderr).toEqual([line]);
+    }
+  });
+
+  test("after the owner answered here, the resolved event prints nothing", async () => {
+    const { io, fe, decisions } = frontend(() => scriptedTerminal(["yes"]));
+    await fe.showApproval(APPROVAL);
+    await settle();
+    fe.emit({
+      type: "approval_resolved",
+      approvalId: APPROVAL.id,
+      state: "approved",
+      via: "tty",
+      at: 1,
+    });
+    expect(decisions).toEqual([decision("approved")]);
+    expect(io.stderr).toEqual([]);
   });
 
   test("the card holds every field the owner approves", () => {
@@ -442,7 +549,7 @@ describe("what reaches the screen", () => {
     piped.fe.emit({ type: "delta", text });
     expect(piped.io.stdout).toEqual([text]);
     const io = { ...captureIo(), stdoutIsTty: true };
-    new TtyFrontend(io, noTerminal as never, () => 0).emit({ type: "delta", text });
+    new TtyFrontend(io, noTerminal as never, () => 0, noDecide).emit({ type: "delta", text });
     expect(io.stdout).toEqual(["hi\\u{1b}[8m\tthere\n"]);
     expect(visible("a\u2066b")).toBe("a\\u{2066}b");
   });

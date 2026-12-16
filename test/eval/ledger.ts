@@ -1,6 +1,6 @@
 /**
- * A synthetic ledger that answers as the approved fava-ledger script (8800a844f02502a9) prints:
- * the same exit codes and JSON. A 4xx prints status, the server's error code, message, field and
+ * A synthetic ledger that answers as the examples/scripts/fava-ledger template prints: the same
+ * exit codes and JSON. A 4xx prints status, the server's error code, message, field and
  * candidates, in that order.
  */
 import { type AccountInfo, type Row, runQuery, Unsupported } from "./bql.ts";
@@ -372,6 +372,21 @@ function spending(args: readonly string[], ledger: Ledger): ScriptResult {
   });
 }
 
+/** Open accounts, sorted, with none closed before today; those with no transactions too. */
+function accounts(args: readonly string[], ledger: Ledger, ctx: LedgerContext): ScriptResult {
+  if (args.length > 0) return usage(`unrecognized arguments: ${args.join(" ")}`);
+  return ok({
+    status: 200,
+    body: {
+      accounts: ledger.accounts
+        .filter((a) => a.close === undefined || a.close >= ctx.today)
+        .map((a) => ({ account: a.name, name_zh: a.zh ?? null, open_date: a.open, currencies: [] }))
+        .toSorted((a, b) => (a.account < b.account ? -1 : a.account > b.account ? 1 : 0)),
+      ledger_errors: 0,
+    },
+  });
+}
+
 export function fakeLedger(
   args: readonly string[],
   ledger: Ledger,
@@ -381,7 +396,13 @@ export function fakeLedger(
   if (sub === "add") return add(rest, ledger, ctx);
   if (sub === "query") return query(rest, ledger, ctx);
   if (sub === "spending") return spending(rest, ledger);
-  if (sub === "buy")
-    return { ...usage("eval: buy is not faked"), gap: "the fake ledger has no buy subcommand" };
-  return usage(`invalid choice: '${sub ?? ""}' (choose from add, query, spending, buy)`);
+  if (sub === "accounts") return accounts(rest, ledger, ctx);
+  if (sub === "buy" || sub === "update" || sub === "delete")
+    return {
+      ...usage(`eval: ${sub} is not faked`),
+      gap: `the fake ledger has no ${sub} subcommand`,
+    };
+  return usage(
+    `invalid choice: '${sub ?? ""}' (choose from add, query, spending, buy, update, delete, accounts)`,
+  );
 }

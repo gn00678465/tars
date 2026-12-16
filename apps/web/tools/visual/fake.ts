@@ -3,9 +3,10 @@
 import { PROTOCOL_VERSION } from "@tars/protocol";
 import { EPOCH, SCENES, type Push, type Scene } from "./scenes.ts";
 
-const n = Number(new URLSearchParams(location.search).get("scene") ?? "1");
-const scene = SCENES[n - 1];
-if (scene === undefined) throw new Error(`no scene ${n}`);
+// By number (the tools before M5) or by name (m5.ts).
+const key = new URLSearchParams(location.search).get("scene") ?? "1";
+const scene = /^\d+$/.test(key) ? SCENES[Number(key) - 1] : SCENES.find((s) => s.name === key);
+if (scene === undefined) throw new Error(`no scene ${key}`);
 
 let seq = 0;
 /** What the page sent, for csp.ts to read back. */

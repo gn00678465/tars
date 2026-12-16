@@ -1,7 +1,8 @@
 // The app's CSP while the ledger form's account combobox is used (M4-P1; the design's
-// csp-test, cut down to this). Chromium opens the form scene at both widths, types Chinese and
-// English into the two account fields, picks, fills the rest and sends. It fails on any CSP
-// violation or page error, or when ui.submit does not carry the English account names.
+// csp-test, cut down to this). Chromium opens the scene that lists the form's conversation
+// (FORM_SCENE) at both widths, types Chinese and English into the two account fields, picks,
+// fills the rest and sends. It fails on any CSP violation or page error, or when ui.submit does
+// not carry the English account names.
 // Then every overlay, at both widths (M4-P2): opened by Enter and by Space, the focus inside,
 // Tab kept inside a modal one, Esc and a press outside close it, the focus back on its button;
 // on a phone a bottom drawer, the page behind not scrolling, and fields at 16px. jsdom cannot
@@ -13,12 +14,12 @@ import { join, resolve } from "node:path";
 import { chromium, type Page } from "playwright-core";
 import { buildTree, COLLECT, serve, type Violation, zodProbe } from "./page.ts";
 import { conv, drawer, OVERLAYS, WIDTHS, type Overlay, STATUS_PHONE, sceneOf } from "./overlays.ts";
-import { NOW, SCENES } from "./scenes.ts";
+import { FORM_CONV, FORM_SCENE, NOW, SCENES } from "./scenes.ts";
 
 const web = resolve(import.meta.dirname, "../..");
 const dir = join(web, ".visual", "csp");
-const scene = SCENES.findIndex((s) => s.name.startsWith("記帳表單")) + 1;
-if (scene === 0) throw new Error("no ledger form scene in scenes.ts");
+const scene = SCENES.findIndex((s) => s.name === FORM_SCENE) + 1;
+if (scene === 0) throw new Error(`no scene ${FORM_SCENE} in scenes.ts`);
 
 await buildTree(web, dir, true);
 const { url, server } = await serve(dir);
@@ -57,8 +58,8 @@ for (const [width, options] of Object.entries(WIDTHS)) {
   try {
     await page.clock.setFixedTime(NOW);
     await page.goto(`${url}/?scene=${scene}`, { waitUntil: "load" });
-    if (width === "phone") await page.locator('[aria-label="展開對話列表"]').click();
-    await page.locator(".conv-list >> text=記帳表單").first().click();
+    if (width === "phone") await page.locator(drawer).click();
+    await page.locator(conv(FORM_CONV)).first().click();
     await pick(page, 0, "晚餐", "晚餐（Expenses:Food:Dinner）");
     await pick(page, 1, "Credit", "信用卡（Liabilities:CreditCard）");
     await text(page, "金額").fill("190");
@@ -105,9 +106,12 @@ const look = (page: Page, slot: string) =>
       open: open.length,
       inside: open[0]?.contains(a) ?? false,
       focused: `${a?.tagName ?? ""}.${a?.className ?? ""}[${a?.getAttribute("aria-label") ?? ""}]${a?.textContent?.slice(0, 20) ?? ""}`,
-      fields: [...(open[0]?.querySelectorAll("input, textarea, select") ?? [])].map((e) =>
-        Number.parseFloat(getComputedStyle(e).fontSize),
-      ),
+      // The ones iOS zooms into on focus: a checkbox or radio takes no typing.
+      fields: [
+        ...(open[0]?.querySelectorAll(
+          "input:not([type=checkbox], [type=radio]), textarea, select",
+        ) ?? []),
+      ].map((e) => Number.parseFloat(getComputedStyle(e).fontSize)),
       box: open[0]?.getBoundingClientRect().toJSON() as
         | { left: number; top: number; right: number; bottom: number }
         | undefined,
@@ -202,29 +206,35 @@ for (const [width, options] of Object.entries(WIDTHS) as [keyof typeof WIDTHS, o
       await page.waitForTimeout(500);
       if ((await look(page, slot)).open !== 0) fail("Esc did not close it");
       if (!(await back(o, width, button))) fail("the focus did not come back after Esc");
-      button = await open(page, o, width, " ");
-      seen = await look(page, slot);
-      if (seen.open !== 1) throw new Error(`Space opened ${seen.open} ${slot}`);
-      // A point on the page outside the popup: its right edge, its left, or its top.
-      const { width: w, height: h } = WIDTHS[width].viewport;
-      const b = seen.box ?? { left: 0, top: 0, right: 0, bottom: 0 };
-      const point = [
-        [w - 6, h / 2],
-        [6, h / 2],
-        [w / 2, 6],
-      ].find(([x, y]) => !((x as number) >= b.left && x <= b.right && y >= b.top && y <= b.bottom));
-      if (point === undefined) throw new Error("the popup covers the page");
-      const [x, y] = point as [number, number];
-      // The scenes' threads are too short to scroll, so the wheel alone shows little: what lies
-      // under the point must be the overlay's backdrop, which takes the touch a scroll starts with.
-      if (await exposed(page, x, y)) fail("the page behind takes a press");
-      if (await wheel(page, slot, x, y)) fail("the page behind scrolled");
-      await page.mouse.click(point[0] as number, point[1] as number);
-      await page.waitForTimeout(500);
-      if ((await look(page, slot)).open !== 0) fail("a press outside did not close it");
+      // Filling the screen, it has no page outside to press: Esc above is its way out.
+      if (o.fills !== width) {
+        button = await open(page, o, width, " ");
+        seen = await look(page, slot);
+        if (seen.open !== 1) throw new Error(`Space opened ${seen.open} ${slot}`);
+        // A point on the page outside the popup: its right edge, its left, or its top.
+        const { width: w, height: h } = WIDTHS[width].viewport;
+        const b = seen.box ?? { left: 0, top: 0, right: 0, bottom: 0 };
+        const point = [
+          [w - 6, h / 2],
+          [6, h / 2],
+          [w / 2, 6],
+        ].find(
+          ([x, y]) => !((x as number) >= b.left && x <= b.right && y >= b.top && y <= b.bottom),
+        );
+        if (point === undefined) throw new Error("the popup covers the page");
+        const [x, y] = point as [number, number];
+        // The scenes' threads are too short to scroll, so the wheel alone shows little: what
+        // lies under the point must be the overlay's backdrop, which takes the touch a scroll
+        // starts with.
+        if (await exposed(page, x, y)) fail("the page behind takes a press");
+        if (await wheel(page, slot, x, y)) fail("the page behind scrolled");
+        await page.mouse.click(point[0] as number, point[1] as number);
+        await page.waitForTimeout(500);
+        if ((await look(page, slot)).open !== 0) fail("a press outside did not close it");
 
-      if (!(await back(o, width, button)))
-        fail("the focus did not come back after a press outside");
+        if (!(await back(o, width, button)))
+          fail("the focus did not come back after a press outside");
+      }
     } catch (e) {
       fail((e as Error).message.split("\n")[0] as string);
       await page.screenshot({ path: join(dir, `${at}.png`) });
@@ -240,9 +250,10 @@ for (const [width, options] of Object.entries(WIDTHS) as [keyof typeof WIDTHS, o
   await context.close();
 }
 
-// An overlay open while the window crosses 768 px: the panel goes from Dialog or Popover to a
-// Drawer and back. Each time one popup is open with the focus inside; after Esc nothing is left
-// aria-hidden or inert that was not before, and the page takes a press.
+// An overlay open while the window crosses 768 px: one that changes kind (Dialog or Popover to a
+// Drawer) closes (D11 1); one drawn as the same Dialog at both widths stays open with the focus
+// inside, and Esc closes it. Back at desktop width nothing is left aria-hidden or inert that was
+// not before, and the page takes a press.
 for (const o of OVERLAYS.filter(
   (x) => x.slot.desktop !== undefined && x.slot.phone !== undefined,
 )) {
@@ -269,6 +280,8 @@ for (const o of OVERLAYS.filter(
       const p = [...document.querySelectorAll(`[data-slot="${slot}"][data-open]`)];
       return { n: p.length, inside: p[0]?.contains(document.activeElement) ?? false };
     }, slot);
+  const slots = [o.slot.desktop, o.slot.phone] as string[];
+  const stays = o.slot.desktop === o.slot.phone;
   try {
     await page.clock.setFixedTime(NOW);
     await page.goto(`${url}/?scene=${o.scene}`, { waitUntil: "load" });
@@ -283,18 +296,22 @@ for (const o of OVERLAYS.filter(
       .first()
       .click();
     await page.waitForTimeout(400);
-    for (const [width, slot] of [
-      ["phone", o.slot.phone],
-      ["desktop", o.slot.desktop],
-    ] as const) {
+    const shown = await open(o.slot.desktop as string);
+    if (shown.n !== 1 || !shown.inside)
+      fail(`${shown.n} ${o.slot.desktop} open, focus inside ${shown.inside}`);
+    for (const width of ["phone", "desktop"] as const) {
       await page.setViewportSize(WIDTHS[width].viewport);
       await page.waitForTimeout(600);
-      const seen = await open(slot as string);
-      if (seen.n !== 1) fail(`at ${width} width ${seen.n} ${slot} open`);
-      if (!seen.inside) fail(`at ${width} width the focus is not inside`);
+      for (const slot of stays ? slots.slice(0, 1) : slots) {
+        const seen = await open(slot);
+        if (seen.n !== (stays ? 1 : 0)) fail(`at ${width} width ${seen.n} ${slot} open`);
+        if (stays && !seen.inside) fail(`at ${width} width the focus is not inside`);
+      }
     }
-    await page.keyboard.press("Escape");
-    await page.waitForTimeout(500);
+    if (stays) {
+      await page.keyboard.press("Escape");
+      await page.waitForTimeout(500);
+    }
     if ((await marks()) !== before) fail("aria-hidden or inert left after closing");
     await page.locator('button:has-text("新對話")').first().click({ timeout: 3_000 });
   } catch (e) {
@@ -314,15 +331,12 @@ for (const [width, options] of Object.entries(WIDTHS) as [keyof typeof WIDTHS, o
   page.on("pageerror", (e) => fail(`page error: ${e.message}`));
   try {
     await page.clock.setFixedTime(NOW);
-    await page.goto(`${url}/?scene=1`, { waitUntil: "load" });
+    await page.goto(`${url}/?scene=${sceneOf("mobile-01-done")}`, { waitUntil: "load" });
     await page.waitForTimeout(400);
     if (width === "phone") await page.locator(drawer).click();
-    await page.locator(conv("整理 NAS 備份腳本")).first().click();
+    await page.locator(conv("咖啡烘焙紀錄整理")).first().click();
     await page.waitForTimeout(300);
-    await page
-      .locator(width === "phone" ? STATUS_PHONE : "header .sg-btn.desktop-only")
-      .first()
-      .click();
+    await page.locator(STATUS_PHONE).first().click();
     await page.waitForTimeout(400);
     await page.evaluate(
       (m) => (globalThis as { visualPush?: (m: unknown) => void }).visualPush?.(m),
@@ -331,7 +345,7 @@ for (const [width, options] of Object.entries(WIDTHS) as [keyof typeof WIDTHS, o
         p: {
           approval: {
             approvalId: "approval-00000009",
-            conv: "c-ledger",
+            conv: "c-garden",
             hash: "a".repeat(64),
             action: "run_script",
             script: "s9",
@@ -358,7 +372,7 @@ for (const [width, options] of Object.entries(WIDTHS) as [keyof typeof WIDTHS, o
       return {
         text: alert?.textContent ?? "",
         alertHidden: hidden(alert),
-        deny: a?.matches(".approval-card .sg-btn-danger") ?? false,
+        deny: a?.textContent?.startsWith("拒絕") ?? false,
         denyHidden: hidden(a),
       };
     });
@@ -383,40 +397,6 @@ for (const [width, options] of Object.entries(WIDTHS) as [keyof typeof WIDTHS, o
   )) as Violation[];
   failures.push(
     ...seen.filter((v) => !isProbe(v)).map((v) => `${width} approval: CSP ${JSON.stringify(v)}`),
-  );
-  await context.close();
-}
-
-// The menu button's tooltip, on a desktop with the column folded: shown on a keyboard focus,
-// gone on Esc. A phone shows it on no touch.
-{
-  const context = await browser.newContext({ ...WIDTHS.desktop, locale: "zh-TW" });
-  await context.addInitScript(COLLECT);
-  const page = await context.newPage();
-  const fail = (t: string) => failures.push(`desktop tooltip: ${t}`);
-  page.on("pageerror", (e) => fail(`page error: ${e.message}`));
-  try {
-    await page.clock.setFixedTime(NOW);
-    await page.goto(`${url}/?scene=${sceneOf("對話列表")}`, { waitUntil: "load" });
-    await page.waitForTimeout(400);
-    await page.locator('[aria-label="收合側邊欄"]').click();
-    await page.locator(drawer).focus();
-    await page.keyboard.press("Shift+Tab");
-    await page.keyboard.press("Tab");
-    await page.waitForTimeout(1_000);
-    const tip = page.locator('[data-slot="tooltip-content"]');
-    if ((await tip.textContent()) !== "展開對話列表") fail("not shown on a keyboard focus");
-    await page.keyboard.press("Escape");
-    await page.waitForTimeout(400);
-    if ((await tip.count()) !== 0) fail("Esc left it shown");
-  } catch (e) {
-    fail((e as Error).message.split("\n")[0] as string);
-  }
-  const seen = (await page.evaluate(
-    () => (globalThis as { cspSeen?: unknown[] }).cspSeen ?? [],
-  )) as Violation[];
-  failures.push(
-    ...seen.filter((v) => !isProbe(v)).map((v) => `desktop tooltip: CSP ${JSON.stringify(v)}`),
   );
   await context.close();
 }

@@ -41,9 +41,11 @@ export const UI_MAX_NODES = 2_000;
 
 /**
  * Keys refused at any level, so nothing A2UI does with the form can reach a prototype. In
- * components, catalogId too: the page decides each component's catalog, never the model.
+ * components, a catalog in either spelling too: the page decides each component's catalog, never
+ * the model. A2UI 0.16 reads @catalogId and still reads a bare catalogId.
  */
 const UI_BAD_KEYS = ["__proto__", "constructor", "prototype"];
+const UI_CATALOG_KEYS = ["catalogId", "@catalogId"];
 
 /** Components whose options are accounts: AccountSelect, and ChoicePicker in forms before it. */
 const UI_ACCOUNT_PICKERS: readonly string[] = ["AccountSelect", "ChoicePicker"];
@@ -111,7 +113,7 @@ function deepProblem(
   if (depth > UI_MAX_DEPTH) return `nested deeper than ${UI_MAX_DEPTH}`;
   const entries = Array.isArray(v) ? v.map((x) => ["", x] as const) : Object.entries(v);
   for (const [k, x] of entries) {
-    if (UI_BAD_KEYS.includes(k) || (components && k === "catalogId")) return `key ${k}`;
+    if (UI_BAD_KEYS.includes(k) || (components && UI_CATALOG_KEYS.includes(k))) return `key ${k}`;
     if (components && k === "functionCall") return "a functionCall action";
     if (components && k === "@call" && (typeof x !== "string" || !UI_CALLS.includes(x)))
       return `call ${String(x)} is not allowed`;

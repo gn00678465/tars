@@ -1,11 +1,19 @@
 import { TarsError } from "./exit.ts";
+import { securityBackend } from "./keychain.ts";
 
 export const PROVIDERS = ["anthropic", "gemini", "openrouter"] as const;
 export type Provider = (typeof PROVIDERS)[number];
 
 // Script secrets go through secretName(), which always adds "script:", and SLUG has no colon, so a
 // script can never declare a name that reaches an llm: key or the link: client certificate.
-export type SecretName = `script:${string}` | `llm:${Provider}` | `link:${"cert" | "key"}`;
+// mcp:<id> is an MCP server's OAuth credentials and mcp-client:<id> the client the owner registered
+// for it; the id is a UUID tars makes, never a script's name.
+export type SecretName =
+  | `script:${string}`
+  | `llm:${Provider}`
+  | `link:${"cert" | "key"}`
+  | `mcp:${string}`
+  | `mcp-client:${string}`;
 
 /** Keyring access; tests use an in-memory fake so they never touch the real keyring. */
 export interface SecretStore {
@@ -54,4 +62,6 @@ export const secretStoreOn = (backend: KeyringBackend): SecretStore => ({
       .then((existed) => (existed ? "deleted" : "absent"), keyringError),
 });
 
-export const keyringStore: SecretStore = secretStoreOn(Bun.secrets);
+export const keyringStore: SecretStore = secretStoreOn(
+  process.platform === "darwin" ? securityBackend() : Bun.secrets,
+);

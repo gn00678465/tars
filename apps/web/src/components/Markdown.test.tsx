@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { act } from "react";
-import { afterEach, expect, test } from "vite-plus/test";
+import { afterEach, expect, test, vi } from "vite-plus/test";
 import { render } from "../render.ts";
 import { Markdown, sortOrder } from "./Markdown.tsx";
 
@@ -10,15 +10,46 @@ afterEach(() => {
 
 const md = async (text: string) => render(<Markdown text={text} />);
 
-test("a paragraph keeps its line breaks; a fenced block is code without its language name", async () => {
+test("a paragraph keeps its line breaks; a fenced block is its code, the language named in its bar", async () => {
   const { root } = await md(
     '分三行：\n一\n二\n三\n```beancount\n2026-11-22 * "午餐"\n  Expenses:Food  120 TWD\n```\n完成',
   );
   const ps = [...root.querySelectorAll("p")].map((p) => p.textContent);
   expect(ps).toEqual(["分三行：\n一\n二\n三", "完成"]);
-  expect(root.querySelector("pre.tool-code-box code")?.textContent).toBe(
+  expect(root.querySelector(".code pre code")?.textContent).toBe(
     '2026-11-22 * "午餐"\n  Expenses:Food  120 TWD',
   );
+  expect(root.querySelector(".code .bar .lang")?.textContent).toBe("beancount");
+});
+
+test("mobile-01: the code bar wraps on and off and copies the code as written", async () => {
+  const written: string[] = [];
+  vi.stubGlobal("navigator", {
+    clipboard: { writeText: async (t: string) => void written.push(t) },
+  });
+  try {
+    const { root } = await md("```ts\nconst a = 1;\n```");
+    const bar = [...root.querySelectorAll<HTMLButtonElement>(".code .bar button")];
+    expect(bar.map((b) => b.getAttribute("aria-label"))).toEqual(["切換自動換行", "複製程式碼"]);
+    const pre = root.querySelector(".code pre") as HTMLElement;
+    // Unwrapped it scrolls sideways: a keyboard can reach it.
+    expect([
+      pre.className,
+      pre.getAttribute("tabindex"),
+      bar[0]?.getAttribute("aria-pressed"),
+    ]).toEqual(["", "0", "false"]);
+    await act(async () => bar[0]?.click());
+    expect([
+      pre.className,
+      pre.hasAttribute("tabindex"),
+      bar[0]?.getAttribute("aria-pressed"),
+    ]).toEqual(["wrap", false, "true"]);
+    await act(async () => bar[1]?.click());
+    expect(written).toEqual(["const a = 1;"]);
+    expect(bar[1]?.querySelector("svg")?.getAttribute("class")).toContain("lucide-check");
+  } finally {
+    vi.unstubAllGlobals();
+  }
 });
 
 test("a fence still open while streaming is code to the end", async () => {

@@ -190,7 +190,7 @@ describe("loadConfig", () => {
     ["approval_timeout_s = 86401"],
     ["price_warn_days = 0"],
     ["context_warn_ratio = 0"],
-    ["context_stop_ratio = 1.1"],
+    ["context_compact_ratio = 1.1"],
     ['cache_ttl = "10m"'],
   ])("[limits] %s is an error", async (line) => {
     expect(await problems(limit(line))).toContain(line.split(" ")[0] as string);
@@ -206,7 +206,7 @@ describe("loadConfig", () => {
     ["max_input_tokens = 10000"],
     ["tool_result_bytes = 1048576"],
     ["approval_timeout_s = 10"],
-    ["context_stop_ratio = 1"],
+    ["context_compact_ratio = 1"],
     ['cache_ttl = "1h"'],
     ["auto_compact = false"],
   ])("[limits] %s is accepted", async (line) => {
@@ -221,11 +221,12 @@ describe("loadConfig", () => {
 
   test("the context ratios must be in order", async () => {
     expect(await problems(limit("context_warn_ratio = 0.8"))).toContain(
-      "context_warn_ratio ≤ context_compact_ratio ≤ context_stop_ratio",
+      "context_warn_ratio ≤ context_compact_ratio",
     );
-    expect(await problems(limit("context_compact_ratio = 0.9"))).toContain(
-      "context_compact_ratio ≤ context_stop_ratio",
-    );
+  });
+
+  test("context_stop_ratio is gone: a config that still sets it names the key", async () => {
+    expect(await problems(limit("context_stop_ratio = 0.85"))).toContain("context_stop_ratio");
   });
 
   test("[chat] effort must be one of the five levels", async () => {

@@ -1,6 +1,7 @@
 import { Panel } from "../Panel.tsx";
 import type { WikiState } from "../../wiki/state.ts";
 import { momentText } from "../../wiki/time.ts";
+import "./wiki.css";
 
 /**
  * 「原始對話出處對證」(15-11): the turn a source mark names, read from agent.db. A centred Dialog, as

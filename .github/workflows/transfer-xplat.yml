@@ -1,0 +1,72 @@
+name: transfer-xplat
+
+on:
+  push:
+    branches: [feat/12-transfer-xplat]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  same-machine:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.5
+      - run: bun install --frozen-lockfile
+      - name: transfer tests, each one listed with its assertion count or skip
+        run: |
+          bun test test/features/transfer/ --reporter=junit --reporter-outfile=transfer-junit.xml
+          grep -A1 '<testcase' transfer-junit.xml
+      - name: export and import round trip
+        run: |
+          mkdir -p transfer-out
+          bun test/features/transfer/roundtrip.ts export transfer-out/tars.tar.gz transfer-out/expected.json
+          bun test/features/transfer/roundtrip.ts import transfer-out/tars.tar.gz transfer-out/expected.json
+
+  linux-export:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.5
+      - run: bun install --frozen-lockfile
+      - run: |
+          mkdir -p transfer-out
+          bun test/features/transfer/roundtrip.ts export transfer-out/tars.tar.gz transfer-out/expected.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux-export
+          path: transfer-out/
+          retention-days: 3
+
+  cross-import:
+    needs: linux-export
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.5
+      - run: bun install --frozen-lockfile
+      - uses: actions/download-artifact@v4
+        with:
+          name: linux-export
+          path: transfer-out
+      - run: bun test/features/transfer/roundtrip.ts import transfer-out/tars.tar.gz transfer-out/expected.json

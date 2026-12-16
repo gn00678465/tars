@@ -44,7 +44,7 @@ function shown(n: Notice, c: NoticeContext): Shown {
       return {
         tone: "warn",
         title: "上下文接近上限，但沒有可以壓縮的部分",
-        desc: "可以開新對話，或以另一個模型接續。",
+        desc: "可以開新對話，或從回覆分叉改用另一個模型。",
       };
     case "compact_failed":
       return {
@@ -78,7 +78,7 @@ function shown(n: Notice, c: NoticeContext): Shown {
         desc:
           d.autoCompact === "on"
             ? "達到壓縮門檻時，會自動把較早的部分壓縮成摘要。"
-            : "自動壓縮沒有開啟。用完之前，請開新對話或以另一個模型接續。",
+            : "自動壓縮沒有開啟。用完之前，請開新對話，或從回覆分叉改用另一個模型。",
       };
     case "retrying":
       return {

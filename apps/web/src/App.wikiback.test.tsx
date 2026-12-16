@@ -89,27 +89,31 @@ async function load() {
   await answer();
   const q = <T extends Element>(sel: string) => document.querySelector<T>(sel);
   const shown = () => q(".wiki-workspace h1, .wiki-workspace h2")?.textContent;
-  const drawerOpen = () => q(".sidebar.mobile-open") !== null;
+  const drawerOpen = () => q(".side-bar.drawer") !== null;
   const back = () => q<HTMLButtonElement>('header button[aria-label="返回"]');
   const menu = () => act(async () => q<HTMLButtonElement>('[aria-label="展開對話列表"]')?.click());
-  const tab = (name: string) =>
+  /** The sidebar's navigation: Knowledge opens the knowledge base, 新對話 leaves it. */
+  const nav = (name: "Knowledge" | "新對話") =>
     act(async () =>
-      [...document.querySelectorAll<HTMLButtonElement>('[role="tab"]')]
-        .find((b) => b.textContent?.startsWith(name))
+      [...document.querySelectorAll<HTMLButtonElement>('nav[aria-label="主要導覽"] button')]
+        .find((b) => b.textContent === name)
+        ?.click(),
+    );
+  /** Picks a page from the knowledge base's list in the sidebar. */
+  const pick = (title: string) =>
+    act(async () =>
+      [...document.querySelectorAll<HTMLButtonElement>(".side-bar .wiki-page-list button")]
+        .find((b) => b.textContent?.startsWith(title))
         ?.click(),
     );
   /** Opens the knowledge base from the drawer, and the page titled `title` from its list. */
   const fromList = async (title: string) => {
     if (!drawerOpen()) await menu();
     if (q(".wiki-workspace") === null) {
-      await tab("知識庫");
+      await nav("Knowledge");
       await answer();
     }
-    await act(async () =>
-      [...document.querySelectorAll<HTMLButtonElement>('[aria-label="對話列表"] button')]
-        .find((b) => b.textContent?.startsWith(title))
-        ?.click(),
-    );
+    await pick(title);
     await answer();
     await flush();
   };
@@ -145,7 +149,8 @@ async function load() {
     drawerOpen,
     back,
     menu,
-    tab,
+    nav,
+    pick,
     fromList,
     link,
     goBack,
@@ -184,10 +189,10 @@ test("the back button goes back an entry as the browser's does", async () => {
   p.unmount();
 });
 
-test("with no entry of ours (opened by the tab), the back button opens the list; the history does not move", async () => {
+test("with no entry of ours (opened by Knowledge), the back button opens the list; the history does not move", async () => {
   const p = await load();
   await p.menu();
-  await p.tab("知識庫");
+  await p.nav("Knowledge");
   await p.answer();
   await act(
     async () =>
@@ -221,17 +226,9 @@ test("a search result pushes (from search); back shows the page before, the resu
   const p = await load();
   await p.fromList("王小明");
   await p.goBack();
-  await act(
-    async () =>
-      void document.activeElement?.dispatchEvent(
-        new KeyboardEvent("keydown", { key: "Escape", bubbles: true }),
-      ),
-  );
-  await act(async () =>
-    [...document.querySelectorAll<HTMLButtonElement>('[aria-label="對話列表"] button')]
-      .find((b) => b.textContent?.startsWith("王小明"))
-      ?.click(),
-  );
+  // Back left the drawer open on the list: 王小明 again from there.
+  expect(p.drawerOpen()).toBe(true);
+  await p.pick("王小明");
   await p.answer();
   await flush();
   const box = p.q<HTMLInputElement>(".wiki-workspace input");
@@ -261,19 +258,12 @@ test("a desktop pushes nothing and has no back button", async () => {
   phone = false;
   const p = await load();
   const before = history.length;
-  await act(async () =>
-    [...document.querySelectorAll<HTMLButtonElement>('[role="tab"]')]
-      .find((b) => b.textContent?.startsWith("知識庫"))
-      ?.click(),
-  );
+  await p.nav("Knowledge");
   await p.answer();
-  await act(async () =>
-    [...document.querySelectorAll<HTMLButtonElement>(".conv-list button, aside button")]
-      .find((b) => b.textContent?.startsWith("王小明"))
-      ?.click(),
-  );
+  await p.pick("王小明");
   await p.answer();
   await flush();
+  expect(p.shown()).toContain("王小明");
   expect(history.length).toBe(before);
   expect(entryNow()).toBeUndefined();
   expect(p.back()).toBeNull();
@@ -286,7 +276,7 @@ test("back to the conversations: the entries pushed are gone back over; the brow
   await p.link("learning/sqlite-fts5");
   expect(entryNow()?.depth).toBe(2);
   await p.menu();
-  await p.tab("對話");
+  await p.nav("新對話");
   await flush();
   expect(entryNow()).toBeUndefined();
   expect(p.back()).toBeNull();
@@ -298,14 +288,11 @@ test("in and out fast: a page, the conversations, the knowledge base and a page 
   await p.fromList("王小明");
   // No flush between: the rewind's popstate has not come when the next page is opened.
   await p.menu();
-  await p.tab("對話");
-  await p.tab("知識庫");
+  await p.nav("新對話");
+  await p.menu();
+  await p.nav("Knowledge");
   await p.answer();
-  await act(async () =>
-    [...document.querySelectorAll<HTMLButtonElement>('[aria-label="對話列表"] button')]
-      .find((b) => b.textContent?.startsWith("SQLite FTS5"))
-      ?.click(),
-  );
+  await p.pick("SQLite FTS5");
   await p.answer();
   await flush();
   await flush();
@@ -437,4 +424,30 @@ test("forward over links: each step the page its entry opened, the depth with it
     depth: 3,
   });
   p.unmount();
+});
+
+test("T125 (e) a phone with no conversation open: 回到對話 heads the drawer on the knowledge base, before the categories; it closes the drawer and lands on a new conversation", async () => {
+  const p = await load();
+  await p.menu();
+  await p.nav("Knowledge");
+  await p.answer();
+  await flush();
+  if (!p.drawerOpen()) await p.menu();
+  const drawer = p.q(".side-bar.drawer") as HTMLElement;
+  const focusable = [...drawer.querySelectorAll<HTMLElement>("button, [role=radio]")].filter(
+    (e) =>
+      e.closest('nav[aria-label="主要導覽"]') === null &&
+      e.getAttribute("aria-label") !== "關閉選單",
+  );
+  expect(focusable[0]?.textContent).toBe("回到對話");
+  const radios = [...drawer.querySelectorAll("[role=radio]")];
+  expect(radios.length).toBeGreaterThan(0);
+  expect(
+    (focusable[0] as HTMLElement).compareDocumentPosition(radios[0] as Node) &
+      Node.DOCUMENT_POSITION_FOLLOWING,
+  ).toBeTruthy();
+  await act(async () => focusable[0]?.click());
+  expect(p.q(".wiki-workspace")).toBeNull();
+  expect(p.drawerOpen()).toBe(false);
+  expect(p.q(".top-bar .title b")?.textContent).toBe("新對話");
 });

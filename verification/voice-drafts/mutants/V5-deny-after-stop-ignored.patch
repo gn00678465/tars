@@ -1,0 +1,13 @@
+--- a/apps/web/src/voice/useVoice.ts
++++ b/apps/web/src/voice/useVoice.ts
+@@ -244,7 +244,9 @@
+           s.media = media;
+           void pipe(s);
+         },
+-        (err: unknown) => abandon(s, { kind: "failed", text: micError(errorName(err)) }),
++        (err: unknown) => {
++          if (!s.stopping) abandon(s, { kind: "failed", text: micError(errorName(err)) });
++        },
+       );
+   };
+ 

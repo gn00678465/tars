@@ -76,6 +76,11 @@ export function useWikiHistory(o: {
   const at = useRef<Entry | undefined>(undefined);
   /** Going back over our entries: until it is done, popstate is not a step back. */
   const rewinding = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  /**
+   * The back button's steps whose popstate has not come yet: `at` is still the entry they left,
+   * so a second press would otherwise go back past our entries and out of the app.
+   */
+  const inFlight = useRef(0);
   /** A page opened while rewinding, pushed when that is done. */
   const later = useRef<{ path: string; from: From; before: string | undefined } | undefined>(
     undefined,
@@ -115,8 +120,11 @@ export function useWikiHistory(o: {
       rewound,
       /** The back button: one entry back, or, with none of ours, the list. */
       back: () => {
-        if (rewinding.current === undefined && at.current !== undefined) history.back();
-        else opts.current.toList();
+        if (rewinding.current !== undefined || at.current === undefined) opts.current.toList();
+        else if (inFlight.current < at.current.depth) {
+          inFlight.current += 1;
+          history.back();
+        }
       },
     };
   }, []);
@@ -134,6 +142,7 @@ export function useWikiHistory(o: {
 
   useEffect(() => {
     const pop = (ev: PopStateEvent) => {
+      inFlight.current = Math.max(0, inFlight.current - 1);
       const dest = isEntry(ev.state) ? ev.state : undefined;
       if (rewinding.current !== undefined) {
         if (dest === undefined) api.rewound();

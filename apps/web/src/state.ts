@@ -6,6 +6,37 @@ import {
   wikiMessage,
   wikiReduce,
 } from "./wiki/state.ts";
+import {
+  pluginInitial,
+  pluginMessage,
+  pluginReduce,
+  type PluginEvent,
+  type PluginState,
+} from "./plugin/state.ts";
+import {
+  scriptsInitial,
+  scriptsMessage,
+  scriptsReduce,
+  type ScriptsEvent,
+  type ScriptsState,
+} from "./scripts/state.ts";
+import {
+  drawnInitial,
+  drawnMessage,
+  drawnReduce,
+  type DrawnEvent,
+  type DrawnState,
+} from "./drawn/state.ts";
+import {
+  type DraftEvent,
+  type Drafts,
+  NEW_SLOT,
+  noDrafts,
+  onScreen,
+  reduceDrafts,
+  renamed,
+  type Screen,
+} from "./voice/drafts.ts";
 import type {
   NackReason,
   Phase,
@@ -16,6 +47,7 @@ import type {
   WireConv,
   WireItem,
   WireModel,
+  WireQuestion,
   WireStatus,
 } from "@tars/protocol";
 
@@ -44,6 +76,8 @@ export interface Card {
     readonly at?: number;
     /** Which connection decided, when the local end knows; absent for an expiry or a cancel. */
     readonly source?: "this" | "other_device";
+    /** Expired because the local end started again while it waited, not after its 10 minutes. */
+    readonly restart?: true;
   };
   readonly error?: string;
   /** Which decision this was among those this page saw, 1 first: the newest ones are kept. */
@@ -62,6 +96,46 @@ export interface Card {
   readonly after?: number;
   /** The page's clock when the ack came: a result long in coming is said to be missing. */
   readonly ackedAt?: number;
+  /** The decision being sent also allows the same action for this conversation (M5-D9). */
+  readonly scope?: "conversation";
+  /** Its place among the cards and questions as they came: hello.pending's order. */
+  readonly arrived?: number;
+}
+
+/** A question card (M5-D15): what the model asks, and how it ended. */
+export interface QuestionCard {
+  readonly question: WireQuestion;
+  /** The id of this page's question.answer, while its ack is awaited. */
+  readonly answering?: string;
+  /** This page's answer was acked; the result follows. */
+  readonly acked?: boolean;
+  readonly resolved?: {
+    readonly state: "answered" | "expired" | "cancelled";
+    /** Which connection answered, when the local end says. */
+    readonly source?: "this" | "other_device";
+    readonly at?: number;
+  };
+  readonly error?: string;
+  readonly arrived: number;
+}
+
+/** A conversation's full access and allow-for-this-conversation rules (conv.access). */
+export interface Access {
+  readonly full: boolean;
+  readonly allows: readonly { readonly id: string; readonly label: string }[];
+}
+
+/** A turn's times by the local end's clock (epoch ms), from the snapshot and the turn messages. */
+export interface TurnTime {
+  readonly startedAt?: number;
+  readonly endedAt?: number;
+  readonly state?: string;
+}
+
+/** Where a running turn thought: after the item with this seq (-1: before any). Not kept. */
+export interface Thought {
+  readonly turn: string;
+  readonly after: number;
 }
 
 export interface State {
@@ -106,6 +180,10 @@ export interface State {
   readonly listed?: boolean;
   /** The open conversation; undefined is a new one. */
   readonly conv?: string;
+  /** The effects settings page is open: it takes the composer's place, as the scripts page does. */
+  readonly effects?: true;
+  /** How many times a conversation was opened (open_conv): a visit of the new conversation. */
+  readonly visits?: number;
   readonly items: readonly WireItem[];
   readonly more: boolean;
   readonly running?: { readonly turn: string; readonly text: string };
@@ -125,6 +203,16 @@ export interface State {
   };
   /** Sent, not yet started or refused. */
   readonly submitting?: string;
+  /**
+   * Where the submitting one went from: the conversation (none: the new one) and the visit. Only
+   * a reply to one sent from this visit of the new conversation is followed, and only on that
+   * screen does its turn or its refusal show. acked: a plain ack came, its turn not yet told of.
+   */
+  readonly sentFrom?: { readonly visit: number; readonly conv?: string; readonly acked?: true };
+  /** The composer's drafts and which voice session writes into which (voice/drafts.ts). */
+  readonly drafts: Drafts;
+  /** The last visit of the new conversation that a reply named: its draft is now conv's. */
+  readonly follows?: { readonly visit: number; readonly conv: string };
   /** The submitting one is a form's ui.submit: the ui_show call it came from. */
   readonly form?: { readonly callId: string; readonly requestId: string };
   /** Why the last form sent was refused, shown under that form until it is sent again. */
@@ -132,9 +220,22 @@ export interface State {
   /** A conversation followed without its items: the page asks for its snapshot. */
   readonly load?: string;
   readonly cards: readonly Card[];
+  readonly questions: readonly QuestionCard[];
+  /** How many cards and questions came so far: the next one's `arrived`. */
+  readonly arrivals: number;
+  /** Each conversation's full access and rules, as the local end last said (conv.access). */
+  readonly access: Readonly<Record<string, Access>>;
+  /** The open conversation's turns' times. */
+  readonly turnTimes: Readonly<Record<string, TurnTime>>;
+  /** The open conversation's thinking, while the page saw it. */
+  readonly thoughts: readonly Thought[];
   readonly notices: readonly Notice[];
   readonly error?: string;
   readonly wiki: WikiState;
+  readonly plugin: PluginState;
+  readonly scripts: ScriptsState;
+  /** The whole inputs of drawn calls whose items came cut. */
+  readonly drawn: DrawnState;
   /**
    * The open conversation's context, from conv.context. Only a local end that takes
    * conv.compact sends it: the page offers compaction only once it came.
@@ -209,7 +310,10 @@ export type Event =
       readonly approvalId: string;
       readonly id: string;
       readonly choice?: "approved" | "denied";
+      readonly scope?: "conversation";
     }
+  /** question.answer went (its id), or could not be sent at all (no id). */
+  | { readonly type: "answering"; readonly questionId: string; readonly id?: string }
   /** approval.decide could not be sent at all: the card says so instead of waiting. */
   | { readonly type: "decide_failed"; readonly approvalId: string }
   /** conv.archive went (its id), or could not be sent at all (no id). */
@@ -223,7 +327,12 @@ export type Event =
   | { readonly type: "open_sent"; readonly conv: string; readonly id?: string }
   /** The owner acted on what these notices asked for. */
   | { readonly type: "notices_done"; readonly code: string }
-  | { readonly type: "wiki"; readonly e: WikiEvent };
+  | { readonly type: "wiki"; readonly e: WikiEvent }
+  | { readonly type: "plugin"; readonly e: PluginEvent }
+  | { readonly type: "scripts"; readonly e: ScriptsEvent }
+  | { readonly type: "drawn"; readonly e: DrawnEvent }
+  | { readonly type: "draft"; readonly e: DraftEvent }
+  | { readonly type: "effects"; readonly open: boolean };
 
 export const initial: State = {
   connection: "connecting",
@@ -232,8 +341,17 @@ export const initial: State = {
   items: [],
   more: false,
   cards: [],
+  questions: [],
+  arrivals: 0,
+  access: {},
+  turnTimes: {},
+  thoughts: [],
   notices: [],
   wiki: wikiInitial,
+  plugin: pluginInitial,
+  scripts: scriptsInitial,
+  drawn: drawnInitial,
+  drafts: noDrafts,
 };
 
 const NOTICES = 5;
@@ -245,6 +363,9 @@ export interface Notice {
 }
 
 const LOST = "連線曾中斷，決定可能沒有送達；可以再按一次";
+/** A scope the local end did not take (M5-D9): the card waits, as it was. */
+export const SCOPE_REFUSED = "沒有套用「此對話皆允許」，這張卡仍待核准。";
+const ANSWER_REFUSED = "本機端沒有接受這個回答，請重新選擇";
 
 /**
  * The nacks that say no send of this card was taken. hash_mismatch: the card's hash never
@@ -293,6 +414,8 @@ const fresh = (s: State, epoch: string): State => ({
   ...(s.reconnectedAt === undefined ? {} : { reconnectedAt: s.reconnectedAt }),
   // The knowledge base is not the store that was replaced, and is asked for once per connection.
   wiki: s.wiki,
+  plugin: s.plugin,
+  scripts: s.scripts,
   epoch,
 });
 
@@ -335,6 +458,33 @@ const leaveArchived = (s: State, conv: string): State => {
 };
 
 function message(s: State, m: ServerMessage, at: number): State {
+  const plugin = pluginMessage(s.plugin, m);
+  if (plugin !== undefined)
+    return {
+      ...s,
+      plugin,
+      ...(m.kind === "nack" && m.p.reason === "auth_expired"
+        ? { connection: "auth_expired" as const }
+        : {}),
+    };
+  const scripts = scriptsMessage(s.scripts, m);
+  if (scripts !== undefined)
+    return {
+      ...s,
+      scripts,
+      ...(m.kind === "nack" && m.p.reason === "auth_expired"
+        ? { connection: "auth_expired" as const }
+        : {}),
+    };
+  const drawn = drawnMessage(s.drawn, m);
+  if (drawn !== undefined)
+    return {
+      ...s,
+      drawn,
+      ...(m.kind === "nack" && m.p.reason === "auth_expired"
+        ? { connection: "auth_expired" as const }
+        : {}),
+    };
   const wiki = wikiMessage(s.wiki, m);
   if (wiki !== undefined)
     return {
@@ -372,18 +522,86 @@ function message(s: State, m: ServerMessage, at: number): State {
     case "wiki.page.result":
     case "wiki.search.result":
     case "wiki.source.result":
+    case "plugin.list.result":
+    case "mcp.list.result":
+    case "mcp.result":
+    case "mcp.tools.result":
+    case "script.pending.result":
+    case "script.review.result":
+    case "script.decide.result":
+    case "script.state.result":
+    case "text.part":
+    case "tool.input.result":
       return s;
-    case "status":
+    case "voice.ready":
+    case "voice.text":
+    case "voice.end":
+      return s;
+    case "conv.access":
+      return {
+        ...s,
+        access: { ...s.access, [m.p.conv]: { full: m.p.full, allows: m.p.allows } },
+      };
+    case "question.request": {
+      const q = m.p.question;
+      const old = s.questions.find((x) => x.question.questionId === q.questionId);
+      if (old === undefined)
+        return {
+          ...s,
+          arrivals: s.arrivals + 1,
+          questions: [...s.questions, { question: q, arrived: s.arrivals }],
+        };
+      if (old.resolved !== undefined) return s;
+      const kept: QuestionCard =
+        old.acked === true
+          ? { ...old, question: q }
+          : { ...withoutKeys(old, "answering"), question: q };
+      return { ...s, questions: s.questions.map((x) => (x === old ? kept : x)) };
+    }
+    case "question.resolved":
+      return {
+        ...s,
+        questions: s.questions.map((x) =>
+          x.question.questionId === m.p.questionId && x.resolved === undefined
+            ? withoutKeys(
+                {
+                  ...x,
+                  resolved: {
+                    state: m.p.state,
+                    ...(m.p.source === undefined ? {} : { source: m.p.source }),
+                    ...(m.p.at === undefined ? {} : { at: m.p.at }),
+                  },
+                },
+                "answering",
+                "error",
+              )
+            : x,
+        ),
+      };
+    case "status": {
+      // No turn runs: a started one shown here ended unseen, and one acked is over too.
+      const over = m.p.turnRunning ? s : idle(s);
       return s.ping !== undefined && m.re === s.ping.id
-        ? { ...withoutKeys(s, "ping"), status: m.p, statusAt: at, rtt: at - s.ping.at }
-        : { ...s, status: m.p, statusAt: at };
-    case "turn.phase":
+        ? { ...withoutKeys(over, "ping"), status: m.p, statusAt: at, rtt: at - s.ping.at }
+        : { ...over, status: m.p, statusAt: at };
+    }
+    case "turn.phase": {
       // Only for the started turn shown here; one that ended keeps no phase (no stale line).
-      return here &&
-        s.turn?.state === "started" &&
-        (s.turn.turn === undefined || s.turn.turn === m.p.turn)
-        ? { ...s, turn: { ...s.turn, turn: m.p.turn, phase: m.p.phase } }
-        : s;
+      if (
+        !here ||
+        s.turn?.state !== "started" ||
+        (s.turn.turn !== undefined && s.turn.turn !== m.p.turn)
+      )
+        return s;
+      const phased = { ...s, turn: { ...s.turn, turn: m.p.turn, phase: m.p.phase } };
+      if (m.p.phase !== "thinking") return phased;
+      // Where it thought: after the turn's last item so far. Not stored anywhere (M5-D7).
+      const after = s.items.filter((i) => i.turn === m.p.turn).at(-1)?.seq ?? -1;
+      const last = s.thoughts.at(-1);
+      return last?.turn === m.p.turn && last.after === after
+        ? phased
+        : { ...phased, thoughts: [...s.thoughts, { turn: m.p.turn, after }] };
+    }
     case "compact": {
       if (!here) return s;
       if (m.p.state === "started") return { ...withoutKeys(s, "compactEnd"), compacting: true };
@@ -426,8 +644,28 @@ function message(s: State, m: ServerMessage, at: number): State {
       const first = s.items[0]?.seq;
       const older =
         first !== undefined && m.p.items.length > 0 && m.p.items.every((i) => i.seq < first);
-      if (older) return { ...s, items: [...m.p.items, ...s.items], more: m.p.more };
-      const loaded = withoutKeys({ ...s, items: m.p.items, more: m.p.more }, "running", "load");
+      if (older) {
+        const times = { ...s.turnTimes };
+        for (const t of m.p.turns ?? [])
+          times[t.turn] ??= {
+            startedAt: t.startedAt,
+            ...(t.endedAt === undefined ? {} : { endedAt: t.endedAt }),
+            state: t.state,
+          };
+        return { ...s, items: [...m.p.items, ...s.items], more: m.p.more, turnTimes: times };
+      }
+      const times = { ...s.turnTimes };
+      for (const t of m.p.turns ?? [])
+        times[t.turn] = {
+          startedAt: t.startedAt,
+          ...(t.endedAt === undefined ? {} : { endedAt: t.endedAt }),
+          state: t.state,
+        };
+      const loaded = withoutKeys(
+        { ...s, items: m.p.items, more: m.p.more, turnTimes: times },
+        "running",
+        "load",
+      );
       const base =
         m.p.compacting === true ? { ...loaded, compacting: true as const } : compactOver(loaded);
       const r = m.p.running;
@@ -440,6 +678,9 @@ function message(s: State, m: ServerMessage, at: number): State {
         return {
           ...(s.turn?.state === "started" ? withoutKeys(base, "turn") : base),
           cards: base.cards.filter((c) => c.approval.conv !== m.conv || c.resolved !== undefined),
+          questions: base.questions.filter(
+            (q) => q.question.conv !== m.conv || q.resolved !== undefined,
+          ),
         };
       // A page opened mid-turn: the turn is under way, in the phase the snapshot says.
       const turn =
@@ -455,8 +696,22 @@ function message(s: State, m: ServerMessage, at: number): State {
     case "turn": {
       const ours = m.p.requestId !== undefined && m.p.requestId === s.submitting;
       // Our new conversation: the page follows it once it exists.
-      const follow = ours && s.conv === undefined && m.conv !== undefined;
+      const follow = ours && sentFromThisNewVisit(s) && m.conv !== undefined;
       if (!here && !ours && !follow) return s;
+      // Sent from a screen left since: its wait ends, and its turn is that conversation's. A
+      // form's refusal still waits under its form.
+      if (!here && !follow && !(ours && sentFromScreen(s))) {
+        const settled = withoutKeys(s, "submitting", "sentFrom", "form");
+        return m.p.state === "rejected" && s.form !== undefined
+          ? {
+              ...settled,
+              formError: {
+                callId: s.form.callId,
+                text: `沒有開始：${reasonText(m.p.reason ?? "")}`,
+              },
+            }
+          : settled;
+      }
       const turn = {
         state: m.p.state,
         ...(m.p.turn === undefined ? {} : { turn: m.p.turn }),
@@ -471,9 +726,22 @@ function message(s: State, m: ServerMessage, at: number): State {
       // A form's turn that did not start says so under the form, which stays open.
       const form = ours ? s.form : undefined;
       const why = `沒有開始：${reasonText(m.p.reason ?? "")}`;
+      const id = m.p.turn;
+      const was = id === undefined ? undefined : s.turnTimes[id];
+      const times =
+        id === undefined || m.p.at === undefined || (!here && !follow)
+          ? s.turnTimes
+          : {
+              ...s.turnTimes,
+              [id]:
+                m.p.state === "started"
+                  ? { ...was, startedAt: m.p.at, state: "started" }
+                  : { ...was, endedAt: m.p.at, state: m.p.state },
+            };
       const next: State = {
-        ...compactOver(ours ? withoutKeys(s, "submitting", "form") : s),
-        ...(follow ? { conv: m.conv as string } : {}),
+        ...compactOver(ours ? withoutKeys(s, "submitting", "sentFrom", "form") : s),
+        turnTimes: times,
+        ...(follow ? followed(s, m.conv as string) : {}),
         ...(missed ? { load: m.conv as string } : {}),
         turn,
         ...(rejected && form === undefined ? { error: why } : {}),
@@ -523,9 +791,10 @@ function message(s: State, m: ServerMessage, at: number): State {
         const last = s.conv === m.p.approval.conv ? s.items.at(-1)?.seq : undefined;
         const card: Card = {
           approval: m.p.approval,
+          arrived: s.arrivals,
           ...(last === undefined ? {} : { after: last }),
         };
-        return { ...s, cards: [...s.cards, card] };
+        return { ...s, arrivals: s.arrivals + 1, cards: [...s.cards, card] };
       }
       if (old.resolved !== undefined) return s;
       const card: Card =
@@ -535,6 +804,9 @@ function message(s: State, m: ServerMessage, at: number): State {
       return { ...s, cards: s.cards.map((c) => (c === old ? card : c)) };
     }
     case "approval.resolved": {
+      // answered is a question's end (the shared enum): never an approval's.
+      const { state } = m.p;
+      if (state === "answered") return s;
       const order = Math.max(0, ...s.cards.map((c) => c.decidedOrder ?? 0)) + 1;
       return {
         ...s,
@@ -544,7 +816,7 @@ function message(s: State, m: ServerMessage, at: number): State {
                 {
                   ...c,
                   resolved: {
-                    state: m.p.state,
+                    state,
                     // The local end says which connection decided; an older one does not, and
                     // a decision this page saw acked is taken as this page's.
                     here:
@@ -553,8 +825,11 @@ function message(s: State, m: ServerMessage, at: number): State {
                         : m.p.source === "this",
                     ...(m.p.at === undefined ? {} : { at: m.p.at }),
                     ...(m.p.source === undefined ? {} : { source: m.p.source }),
+                    ...(m.p.via === "restart" ? { restart: true as const } : {}),
                   },
-                  decidedOrder: order,
+                  // A resend (a reconnect replays decided cards) must not move an old card back
+                  // into the last few shown.
+                  decidedOrder: c.decidedOrder ?? order,
                 },
                 "deciding",
               )
@@ -613,6 +888,32 @@ function message(s: State, m: ServerMessage, at: number): State {
           compactEnd: { state: "failed", nack: m.p.reason },
         };
       }
+      const asked = s.questions.find((q) => q.answering !== undefined && q.answering === m.re);
+      if (asked !== undefined) {
+        const settled: QuestionCard =
+          m.kind === "ack"
+            ? { ...withoutKeys(asked, "answering", "error"), acked: true }
+            : m.p.reason === "already_decided"
+              ? {
+                  ...withoutKeys(asked, "answering", "error"),
+                  resolved: {
+                    state:
+                      m.p.state === "expired" || m.p.state === "cancelled" ? m.p.state : "answered",
+                    ...(m.p.source === undefined ? {} : { source: m.p.source }),
+                  },
+                }
+              : {
+                  ...withoutKeys(asked, "answering"),
+                  error: m.p.reason === "bad_message" ? ANSWER_REFUSED : nackText(m.p.reason),
+                };
+        return {
+          ...s,
+          ...(m.kind === "nack" && m.p.reason === "auth_expired"
+            ? { connection: "auth_expired" as const }
+            : {}),
+          questions: s.questions.map((q) => (q === asked ? settled : q)),
+        };
+      }
       const card = s.cards.find((c) => c.deciding !== undefined && c.deciding === m.re);
       if (card === undefined) {
         if (m.kind === "nack" && m.p.reason === "auth_expired")
@@ -621,12 +922,15 @@ function message(s: State, m: ServerMessage, at: number): State {
       }
       // Decided elsewhere, and the local end says what: the card shows that result (B2).
       const elsewhere =
-        m.kind === "nack" && m.p.reason === "already_decided" && m.p.state !== undefined
+        m.kind === "nack" &&
+        m.p.reason === "already_decided" &&
+        m.p.state !== undefined &&
+        m.p.state !== "answered"
           ? m.p.state
           : undefined;
       const updated: Card =
         m.kind === "ack"
-          ? { ...withoutKeys(card, "deciding", "error"), acked: true, ackedAt: at }
+          ? { ...withoutKeys(card, "deciding", "error", "scope"), acked: true, ackedAt: at }
           : elsewhere !== undefined
             ? {
                 ...withoutKeys(card, "deciding", "error", "choice", "lost"),
@@ -637,17 +941,21 @@ function message(s: State, m: ServerMessage, at: number): State {
                 },
                 decidedOrder: Math.max(0, ...s.cards.map((c) => c.decidedOrder ?? 0)) + 1,
               }
-            : {
-                ...withoutKeys(
-                  card,
-                  "deciding",
-                  ...(NOT_TAKEN.has(m.p.reason) ? (["choice"] as const) : []),
-                ),
-                error:
-                  m.p.reason === "already_decided"
-                    ? "本機端已收到先前的決定，結果以本機為準；請重新整理確認"
-                    : nackText(m.p.reason),
-              };
+            : card.scope !== undefined && m.p.reason === "not_allowed"
+              ? // The local end took no decision: the card waits for either one again (M5-D9).
+                { ...withoutKeys(card, "deciding", "scope", "choice"), error: SCOPE_REFUSED }
+              : {
+                  ...withoutKeys(
+                    card,
+                    "deciding",
+                    "scope",
+                    ...(NOT_TAKEN.has(m.p.reason) ? (["choice"] as const) : []),
+                  ),
+                  error:
+                    m.p.reason === "already_decided"
+                      ? "本機端已收到先前的決定，結果以本機為準；請重新整理確認"
+                      : nackText(m.p.reason),
+                };
       return {
         ...s,
         ...(m.kind === "nack" && m.p.reason === "auth_expired"
@@ -659,8 +967,85 @@ function message(s: State, m: ServerMessage, at: number): State {
   }
 }
 
+/** The approvals the page shows waiting, acked or not, for the next hello. */
+export const waitingApprovals = (s: State): string[] =>
+  [
+    ...s.cards
+      .filter((c) => c.resolved === undefined)
+      .map((c) => ({ id: c.approval.approvalId, at: c.arrived ?? 0 })),
+    ...s.questions
+      .filter((q) => q.resolved === undefined)
+      .map((q) => ({ id: q.question.questionId, at: q.arrived })),
+  ]
+    .sort((a, b) => a.at - b.at)
+    .map((x) => x.id);
+
+export const composerShown = (s: State): boolean =>
+  s.effects !== true &&
+  !(s.plugin.available && s.plugin.page !== undefined) &&
+  !(s.status?.scriptsAwaiting !== undefined && s.scripts.open);
+
+export const screenOf = (s: State): Screen => ({
+  slot: s.conv ?? NEW_SLOT,
+  visit: s.visits ?? 0,
+  shown: composerShown(s),
+});
+
+/** What useVoice reads of App's state when an event arrives (arrivals.ts). */
+export const voiceAt = (s: State) => ({
+  live: s.connection === "open" && s.relay.online,
+  writer: s.drafts.writing?.session,
+  visit: s.visits ?? 0,
+});
+
+const sentFromThisNewVisit = (s: State) =>
+  s.conv === undefined && s.sentFrom?.conv === undefined && s.sentFrom?.visit === (s.visits ?? 0);
+
+/** The message on its way went from the conversation on screen (the new one: this visit). */
+const sentFromScreen = (s: State) =>
+  s.sentFrom !== undefined &&
+  (s.conv === undefined ? sentFromThisNewVisit(s) : s.sentFrom.conv === s.conv);
+
+/**
+ * status says no turn runs: a started turn shown here is over. A request acked plainly keeps its
+ * wait: the socket sends it again until a named ack or its turn says where it went.
+ */
+const idle = (s: State): State =>
+  s.turn?.state === "started" ? withoutKeys(s, "turn", "running") : s;
+
+const followed = (s: State, conv: string) => ({
+  conv,
+  drafts: renamed(s.drafts, conv),
+  follows: { visit: s.visits ?? 0, conv },
+});
+
+/**
+ * An edit made on the new conversation's screen before it was renamed (both in one React update)
+ * belongs to the conversation it became: the owner did not leave it.
+ */
+const sourced = (s: State, e: DraftEvent): DraftEvent =>
+  "from" in e && e.from.slot === NEW_SLOT && s.follows?.visit === e.from.visit
+    ? { ...e, from: { ...e.from, slot: s.follows.conv } }
+    : e;
+
+/**
+ * Every event, in the order it came: a session's writing ends in the same step as the move off its
+ * draft, so no message after it reaches any draft.
+ */
 export function reduce(s: State, e: Event): State {
+  const next = step(s, e);
+  if (next.drafts.writing === undefined) return next;
+  const drafts = onScreen(next.drafts, screenOf(next));
+  return drafts === next.drafts ? next : { ...next, drafts };
+}
+
+function step(s: State, e: Event): State {
   switch (e.type) {
+    case "draft":
+      return { ...s, drafts: reduceDrafts(s.drafts, screenOf(s), sourced(s, e.e)) };
+    case "effects":
+      if (e.open === (s.effects === true)) return s;
+      return e.open ? { ...s, effects: true } : withoutKeys(s, "effects");
     case "connection": {
       // Back after a drop: a decision sent but never acked may not have arrived. It can be sent
       // again (the local end answers already_decided if it had). One acked keeps waiting: no
@@ -681,8 +1066,16 @@ export function reduce(s: State, e: Event): State {
           ? {
               cards: s.cards.map((c) =>
                 c.deciding !== undefined && c.acked !== true
-                  ? { ...withoutKeys(c, "deciding"), error: LOST, lost: true }
+                  ? { ...withoutKeys(c, "deciding", "scope"), error: LOST, lost: true }
                   : c,
+              ),
+              questions: s.questions.map((q) =>
+                q.answering !== undefined
+                  ? {
+                      ...withoutKeys(q, "answering"),
+                      error: "連線曾中斷，回答可能沒有送達；可以再答一次",
+                    }
+                  : q,
               ),
             }
           : {}),
@@ -694,11 +1087,17 @@ export function reduce(s: State, e: Event): State {
       return { ...s, notices: s.notices.filter((n) => n.code !== e.code) };
     case "wiki":
       return { ...s, wiki: wikiReduce(s.wiki, e.e) };
+    case "plugin":
+      return { ...s, plugin: pluginReduce(s.plugin, e.e) };
+    case "scripts":
+      return { ...s, scripts: scriptsReduce(s.scripts, e.e) };
+    case "drawn":
+      return { ...s, drawn: drawnReduce(s.drawn, e.e) };
     case "pinged":
       return { ...s, ping: { id: e.id, at: e.at } };
     case "open_conv": {
       const base = withoutKeys(
-        { ...s, items: [], more: false },
+        { ...s, items: [], more: false, turnTimes: {}, thoughts: [] },
         "running",
         "turn",
         "error",
@@ -709,11 +1108,19 @@ export function reduce(s: State, e: Event): State {
         "compactReq",
         "compactEnd",
       );
-      const chat = { ...base, wiki: wikiReduce(s.wiki, { type: "view", view: "chat" }) };
+      const chat = {
+        ...base,
+        visits: (s.visits ?? 0) + 1,
+        wiki: wikiReduce(s.wiki, { type: "view", view: "chat" }),
+      };
       return e.conv === undefined ? chat : { ...chat, conv: e.conv };
     }
     case "submitted": {
-      const sent = { ...withoutKeys(s, "error", "compactEnd", "form"), submitting: e.requestId };
+      const sent = {
+        ...withoutKeys(s, "error", "compactEnd", "form"),
+        submitting: e.requestId,
+        sentFrom: { visit: s.visits ?? 0, ...(s.conv === undefined ? {} : { conv: s.conv }) },
+      };
       return e.form === undefined
         ? sent
         : {
@@ -738,20 +1145,25 @@ export function reduce(s: State, e: Event): State {
       // A form's refusal is said under the form, which stays open to be sent again.
       if (!e.ok && s.form?.requestId === e.requestId)
         return {
-          ...withoutKeys(s, "submitting", "form"),
+          ...withoutKeys(s, "submitting", "sentFrom", "form"),
           formError: { callId: s.form.callId, text: formNackText(e.reason) },
         };
-      if (!e.ok) return { ...withoutKeys(s, "submitting"), error: nackText(e.reason) };
+      if (!e.ok)
+        return {
+          ...withoutKeys(s, "submitting", "sentFrom"),
+          ...(sentFromScreen(s) ? { error: nackText(e.reason) } : {}),
+        };
       // A plain ack: the turn may not exist yet, and the turn message finishes it.
-      if (e.turn === undefined) return s;
+      if (e.turn === undefined)
+        return s.sentFrom === undefined ? s : { ...s, sentFrom: { ...s.sentFrom, acked: true } };
       // Its turn message was missed, and maybe its items: a new conversation is followed, and
       // the one it went to is loaded again if the page is still on it. One moved away from is
       // left alone.
-      const follow = s.conv === undefined && e.conv !== undefined;
+      const follow = sentFromThisNewVisit(s) && e.conv !== undefined;
       const here = e.conv !== undefined && (follow || e.conv === s.conv);
       return {
-        ...withoutKeys(s, "submitting", "form"),
-        ...(follow ? { conv: e.conv as string } : {}),
+        ...withoutKeys(s, "submitting", "sentFrom", "form"),
+        ...(follow ? followed(s, e.conv as string) : {}),
         ...(here ? { load: e.conv as string } : {}),
       };
     }
@@ -770,11 +1182,23 @@ export function reduce(s: State, e: Event): State {
         cards: s.cards.map((c) =>
           c.approval.approvalId === e.approvalId
             ? {
-                ...withoutKeys(c, "error"),
+                ...withoutKeys(c, "error", "scope"),
                 deciding: e.id,
                 ...(c.choice === undefined && e.choice !== undefined ? { choice: e.choice } : {}),
+                ...(e.scope === undefined ? {} : { scope: e.scope }),
               }
             : c,
+        ),
+      };
+    case "answering":
+      return {
+        ...s,
+        questions: s.questions.map((q) =>
+          q.question.questionId === e.questionId
+            ? e.id === undefined
+              ? { ...withoutKeys(q, "answering"), error: "連線中斷，回答沒有送出" }
+              : { ...withoutKeys(q, "error"), answering: e.id }
+            : q,
         ),
       };
   }
@@ -799,20 +1223,6 @@ export function composerBlocked(s: State): string | undefined {
 }
 
 /**
- * Why a message cannot go yet, though the composer is on: the owner keeps typing the next one
- * while a turn runs, as the prototype, and only the send waits (the local end runs one turn).
- */
-export function sendBusy(s: State): string | undefined {
-  const busy = runBusy(s);
-  if (busy !== undefined) return busy;
-  // With auto compaction on, the local end compacts before a message past the line goes
-  // (engine.ts autoCompact): only with it off does a send stop here.
-  if (overStop(s.context) && s.context?.autoCompact === false)
-    return `這個對話太長（${contextPct(s.context)}%），超過硬停門檻。請先執行 /compact，或開新對話接續`;
-  return undefined;
-}
-
-/**
  * The local end is running something (a turn, a compaction) or about to: nothing else that runs
  * the model can start, and the conversation's model cannot change.
  */
@@ -823,9 +1233,9 @@ export function runBusy(s: State): string | undefined {
   return undefined;
 }
 
-/** At or past the local end's stop line, judged on the ratio itself, not the rounded share. */
-export const overStop = (c: WireContext | undefined) =>
-  c !== undefined && c.contextUsed / c.contextLimit >= c.stopRatio;
+/** At or past the local end's compaction line, judged on the ratio itself, not the rounded share. */
+export const overCompact = (c: WireContext | undefined) =>
+  c !== undefined && c.contextUsed / c.contextLimit >= c.compactRatio;
 
 /** Before a figure the local end estimated (after a compaction, until a request measures it). */
 export const about = (c: WireContext | undefined) => (c?.estimated === true ? "約 " : "");

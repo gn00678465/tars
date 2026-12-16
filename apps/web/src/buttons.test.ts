@@ -56,40 +56,33 @@ function hovered(classes: string): Record<string, string | undefined> {
   el.className = classes;
   document.body.append(el);
   const win: Record<string, [number, number, string]> = {};
+  // Every rule that applies while hovered, its own and the variant's, by rank then order.
   for (const r of ALL) {
-    if (!r.selector.includes(":hover")) continue;
     if (!el.matches(r.selector.replaceAll(":hover", ""))) continue;
+    if (/:(focus|disabled|active)/.test(r.selector)) continue;
     const rank = specificity(r.selector);
     for (const [k, v] of r.decls) {
-      const prop = k === "background" ? "background" : k;
-      const was = win[prop];
+      const was = win[k];
       if (was === undefined || rank > was[0] || (rank === was[0] && r.order > was[1]))
-        win[prop] = [rank, r.order, v];
+        win[k] = [rank, r.order, v];
     }
   }
   el.remove();
-  return { background: win.background?.[2], border: win["border-color"]?.[2] };
+  return {
+    background: win.background?.[2],
+    border: win["border-color"]?.[2],
+    color: win.color?.[2],
+  };
 }
 
-describe("a button's hover is its own variant's, not the plain glass one", () => {
+describe("a button's hover is its own variant's, not the plain one (M5 primitives)", () => {
   test.each([
-    ["sg-btn sg-btn-primary", "var(--primary-hover)", "var(--primary-edge)"],
-    ["sg-btn sg-btn-primary sg-btn-sm", "var(--primary-hover)", "var(--primary-edge)"],
-    ["sg-btn sg-btn-danger", "var(--status-error-hover)", "var(--status-error-border)"],
-    ["sg-btn sg-btn-warn-action", "var(--status-error-hover)", "var(--status-warn-border)"],
-    ["sg-btn sg-btn-approve", "var(--status-ok-hover)", "var(--status-ok-border)"],
-    ["sg-btn sg-btn-ghost", "var(--hover)", "var(--glass-edge)"],
-    ["sg-btn", "var(--glass-state)", "var(--glass-control-rim)"],
-  ])("%s", (classes, background, border) => {
-    expect(hovered(classes)).toEqual({ background, border });
-  });
-
-  test("a primary button keeps its dark text and its shadow when hovered", () => {
-    const hover = ALL.filter((r) => r.selector.includes("sg-btn-primary:hover"));
-    expect(hover.length).toBeGreaterThan(0);
-    for (const r of hover) {
-      expect(r.decls.has("color")).toBe(false);
-      expect(r.decls.has("box-shadow")).toBe(false);
-    }
+    ["btn", "#2c2c2c", "#525252", "var(--fg)"],
+    ["btn go", "var(--fg)", "var(--fg)", "var(--ink)"],
+    ["btn go-ext", "var(--warn)", "var(--warn)", "var(--warn-ink)"],
+    ["btn ghost", "var(--raised-2)", "transparent", "var(--fg)"],
+    ["btn slim", "#2c2c2c", "#525252", "var(--fg)"],
+  ])("%s", (classes, background, border, color) => {
+    expect(hovered(classes)).toEqual({ background, border, color });
   });
 });

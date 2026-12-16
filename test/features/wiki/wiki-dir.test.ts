@@ -34,21 +34,44 @@ async function swappedAfterOpen() {
 }
 
 describe("a category directory swapped for a symlink after the last check", () => {
-  test("a write lands in the directory that was checked, never outside", async () => {
-    const { dir, moved, outside } = await swappedAfterOpen();
-    await writeIn(dir, "b.md", "new page\n");
-    await dir.close();
-    expect(readFileSync(join(moved, "b.md"), "utf8")).toBe("new page\n");
-    expect(readdirSync(outside)).toEqual(["a.md"]);
-    expect(readdirSync(moved).filter((n) => n.startsWith("."))).toEqual([]);
-  });
+  // Linux reaches the held directory by its descriptor; macOS has no such name, so it refuses.
+  test.if(process.platform === "linux")(
+    "a write lands in the directory that was checked, never outside",
+    async () => {
+      const { dir, moved, outside } = await swappedAfterOpen();
+      await writeIn(dir, "b.md", "new page\n");
+      await dir.close();
+      expect(readFileSync(join(moved, "b.md"), "utf8")).toBe("new page\n");
+      expect(readdirSync(outside)).toEqual(["a.md"]);
+      expect(readdirSync(moved).filter((n) => n.startsWith("."))).toEqual([]);
+    },
+  );
 
-  test("listing and reading see the checked directory", async () => {
-    const { dir } = await swappedAfterOpen();
-    expect((await listDir(dir)).map((e) => e.name)).toEqual(["a.md"]);
-    expect(await readIn(dir, "a.md")).toBe("inside\n");
-    await dir.close();
-  });
+  test.if(process.platform === "linux")(
+    "listing and reading see the checked directory",
+    async () => {
+      const { dir } = await swappedAfterOpen();
+      expect((await listDir(dir)).map((e) => e.name)).toEqual(["a.md"]);
+      expect(await readIn(dir, "a.md")).toBe("inside\n");
+      await dir.close();
+    },
+  );
+
+  test.if(process.platform === "darwin")(
+    "writing, listing and reading refuse; nothing outside is touched",
+    async () => {
+      const { dir, moved, outside } = await swappedAfterOpen();
+      try {
+        await expect(writeIn(dir, "b.md", "new page\n")).rejects.toThrow("no longer the wiki");
+        await expect(listDir(dir)).rejects.toThrow("no longer the wiki");
+        await expect(readIn(dir, "a.md")).rejects.toThrow("no longer the wiki");
+      } finally {
+        await dir.close();
+      }
+      expect(readdirSync(outside)).toEqual(["a.md"]);
+      expect(readdirSync(moved)).toEqual(["a.md"]);
+    },
+  );
 
   test("opened after the swap, it is unsafe", async () => {
     const { paths, dir } = await swappedAfterOpen();

@@ -1,0 +1,36 @@
+/*
+ * 入庫核可 on the page: the review text as the terminal prints it, then the owner's confirmation.
+ * Rides on the Plugin page's .mcp-* frame; loaded with its chunk.
+ */
+.script-review {
+  margin: 0;
+  max-height: 60vh;
+  overflow: auto;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-sm);
+  background: var(--side);
+  font: 12.5px/1.5 var(--mono);
+  /* The mono font joins >= and == into one glyph; the owner approves the characters the terminal prints. */
+  font-variant-ligatures: none;
+  white-space: pre;
+  tab-size: 4;
+}
+
+.script-confirm {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.script-acts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+/* iOS zooms into a control under 16px (tools/visual/zoom.ts). */
+.mcp-page.phone .script-confirm .mcp-input {
+  height: 44px;
+  font-size: 16px;
+}

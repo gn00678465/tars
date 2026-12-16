@@ -1,0 +1,11 @@
+--- a/apps/web/src/voice/useVoice.ts
++++ b/apps/web/src/voice/useVoice.ts
+@@ -317,7 +317,7 @@
+ 
+     message: (m: ServerMessage) => {
+       const s = current;
+-      if (s === undefined || m.re !== s.id) return;
++      if (s === undefined) return;
+       switch (m.kind) {
+         case "nack":
+           return end(s, { kind: "failed", text: refusedText(m.p.reason) });

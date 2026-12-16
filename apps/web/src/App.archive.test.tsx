@@ -38,7 +38,7 @@ async function opened(archive = true) {
   await receive(
     server("conv.list.result", { convs: [conv("conv-1", "甲"), conv("conv-2", "乙")] }),
   );
-  await act(async () => (r.root.querySelector(".conv-item") as HTMLButtonElement).click());
+  await act(async () => (r.root.querySelector(".side-bar .conv") as HTMLButtonElement).click());
   await receive(
     server("conv.snapshot", { epoch: "epoch-1", more: false, items: [] }, { conv: "conv-1" }),
   );
@@ -48,13 +48,13 @@ async function opened(archive = true) {
       .messages()
       .filter((m) => m.kind === kind);
   const archiveBtn = (title: string) =>
-    r.root.querySelector(`.conv-archive-btn[aria-label="封存「${title}」"]`) as HTMLButtonElement;
+    r.root.querySelector(`.side-bar .archive[aria-label="封存「${title}」"]`) as HTMLButtonElement;
   return { h, ...r, receive, sent, archiveBtn };
 }
 
 test("a local end that does not say archive: no action on a conversation", async () => {
   const { root, unmount } = await opened(false);
-  expect(root.querySelectorAll(".conv-archive-btn")).toHaveLength(0);
+  expect(root.querySelectorAll(".side-bar .archive")).toHaveLength(0);
   unmount();
 });
 
@@ -65,7 +65,7 @@ test("the action sends conv.archive for that conversation; the ack shows 已封�
   expect([req?.conv, req?.p]).toEqual(["conv-2", { archived: true }]);
   await receive(server("ack", {}, { re: req?.id }));
   await receive(server("conv.list.result", { convs: [conv("conv-1", "甲")] }));
-  expect([...root.querySelectorAll(".conv-title")].map((e) => e.textContent)).toEqual(["甲"]);
+  expect([...root.querySelectorAll(".side-bar .conv b")].map((e) => e.textContent)).toEqual(["甲"]);
   const toast = root.querySelector(".archive-toast") as HTMLElement;
   expect(toast.textContent).toBe("已封存·復原");
   await act(async () => void vi.advanceTimersByTime(7_900));
@@ -89,10 +89,10 @@ test("復原 sends conv.archive false for the same conversation and closes the t
 
 test("archiving the open conversation returns to a new one: an empty thread, the toast up", async () => {
   const { root, receive, sent, archiveBtn, unmount } = await opened();
-  expect(root.querySelector(".conv-item.active")).not.toBeNull();
+  expect(root.querySelector(".side-bar .conv.on")).not.toBeNull();
   await act(async () => archiveBtn("甲").click());
   await receive(server("ack", {}, { re: sent("conv.archive")[0]?.id }));
-  expect(root.querySelector(".conv-item.active")).toBeNull();
+  expect(root.querySelector(".side-bar .conv.on")).toBeNull();
   expect(root.querySelector(".empty-state")).not.toBeNull();
   expect(root.querySelector(".archive-toast")?.textContent).toBe("已封存·復原");
   unmount();
@@ -136,7 +136,7 @@ test("a refusal shows its reason in the toast, closable, and the list stays", as
   expect(toast.querySelector(".archive-toast-undo")).toBeNull();
   await act(async () => (toast.querySelector("button") as HTMLButtonElement).click());
   expect(root.querySelector(".archive-toast")).toBeNull();
-  expect(root.querySelectorAll(".conv-item")).toHaveLength(2);
+  expect(root.querySelectorAll(".side-bar .conv")).toHaveLength(2);
   unmount();
 });
 

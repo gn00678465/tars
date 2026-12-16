@@ -1,10 +1,13 @@
-// The knowledge base's sidebar by keyboard (ui_spec 5.7), at desktop width and at phone width in
-// the drawer: Tab lands on the chosen category, the arrows change it, Home and End; one more Tab
-// is the first page; a source pill opens its check and Esc gives the focus back to it. Also the
-// two audit items: the phone's search box ≥44 px, an unknown related page's text ≥4.5:1. And the
-// focus ring whole on all four sides, nothing it sits in cutting it: each category reached by the
-// arrows, the two view tabs, the pages, the search box, the example chips, and on a desktop the
-// chat view's first conversation, in the same scroller.
+// The knowledge base's sidebar by keyboard (ui_spec 5.7, M5's side panel), at desktop width and
+// at phone width in the drawer, entered by the side panel's Knowledge: Tab from 回到對話 lands on
+// the chosen category, Shift+Tab goes back to it and on to the navigation's Knowledge, the arrows
+// change the category, Home and End; one more Tab is the first page; a source pill opens its check
+// and Esc gives the focus back to it. Also the two audit items: the phone's search box ≥44 px, an
+// unknown related page's text ≥4.5:1. And the focus ring whole on all four sides, nothing it sits
+// in cutting it: each category reached by the arrows, 回到對話 and Knowledge, the pages, the
+// search box, the example chips, and on a desktop the chat view's first conversation, in the same
+// scroller. 回到對話 returns to the conversation open before Knowledge (M5 P2-4), the drawer shut,
+// and to its place: a 200-group conversation at scrollTop 2000 comes back there (D11 6).
 // Then the phone's back (M4 wiki back): a page opened from the list pushes an entry, and the
 // browser's back (page.goBack, as iOS's edge swipe and Android's back key) returns to the list
 // in the app, and forward (page.goForward) opens that page again with the list put away; a
@@ -15,7 +18,7 @@
 import { writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { chromium, type Page } from "playwright-core";
-import { drawer, sceneOf, WIDTHS } from "./overlays.ts";
+import { conv, drawer, sceneOf, WIDTHS } from "./overlays.ts";
 import { buildTree, COLLECT, serve } from "./page.ts";
 import { NOW } from "./scenes.ts";
 
@@ -42,6 +45,18 @@ const focused = (page: Page) =>
   });
 const rows = (page: Page) =>
   page.locator('[role=list][aria-label="知識庫頁面"]:visible [role=listitem]').count();
+/** The side panel's Knowledge, and the wiki list's way back to the conversations. */
+const KNOWLEDGE = 'nav[aria-label="主要導覽"] button:has-text("Knowledge"):visible';
+const BACK_TO_CHAT = '.wiki-side button:has-text("回到對話"):visible';
+/** The phone's drawer, open. */
+const DRAWN = "aside.side-bar.drawer:visible";
+/** Opens the knowledge base from the side panel: on a phone, the ☰ first; the list shows. */
+async function toKnowledge(page: Page, width: "desktop" | "phone") {
+  if (width === "phone") await page.locator(drawer).click();
+  await page.locator(KNOWLEDGE).click();
+  await page.locator("[role=radiogroup]:visible").waitFor();
+  await page.waitForTimeout(300);
+}
 
 /** The contrast of `selector`'s text on what is under it, alpha composited up the tree. */
 const contrast = (page: Page, selector: string) =>
@@ -139,7 +154,17 @@ async function ring(page: Page, shot?: string) {
       width: r.width,
       height: r.height,
       visible: e.matches(":focus-visible"),
-      w: Number.parseFloat(s.outlineWidth),
+      // An outline's width; M5's --ring is a box-shadow instead (outline: none), a gap of the
+      // background then the ring: what changes is the outer spread less the inner one.
+      w:
+        s.outlineStyle === "none"
+          ? (() => {
+              const spreads = [...s.boxShadow.matchAll(/(-?[\d.]+)px(?=\s*(?:,|$))/g)]
+                .map((m) => Number(m[1]))
+                .sort((a, b) => b - a);
+              return (spreads[0] ?? 0) - (spreads[1] ?? 0);
+            })()
+          : Number.parseFloat(s.outlineWidth),
     };
   });
   const vw = page.viewportSize() ?? { width: 0, height: 0 };
@@ -215,13 +240,10 @@ for (const width of ["desktop", "phone"] as const) {
   try {
     await page.clock.setFixedTime(NOW);
     await page.goto(`${url}/?scene=${sceneOf("知識庫的一頁")}`, { waitUntil: "load" });
-    await page.locator('button:has-text("個人知識庫")').click();
-    if (width === "phone") await page.locator(drawer).click();
-    await page.locator("[role=radiogroup]:visible").waitFor();
-    await page.waitForTimeout(300);
+    await toKnowledge(page, width);
 
-    // The ring, whole: each category by the arrows, then the two view tabs and the pages.
-    await page.locator('.sidebar-mode-tab:has-text("知識庫"):visible').focus();
+    // The ring, whole: each category by the arrows, then 回到對話 and Knowledge, and the pages.
+    await page.locator(BACK_TO_CHAT).focus();
     await page.keyboard.press("Tab");
     // Every category, and the last ArrowRight wraps back to 全部.
     const radios = await page.locator("[role=radiogroup]:visible [role=radio]").count();
@@ -232,17 +254,30 @@ for (const width of ["desktop", "phone"] as const) {
       await page.locator("[role=radiogroup]:visible [role=radio][aria-checked=true]").focus();
       await page.keyboard.press("ArrowRight");
     }
-    await page.keyboard.press("Shift+Tab");
-    for (const name of ["知識庫", "對話"]) {
-      const what = (await focused(page)).text;
-      const r = await ring(
-        page,
-        name === "知識庫" ? join(dir, `${width}-ring-tab.png`) : undefined,
-      );
-      check(whole(r) && what.startsWith(name), `${where} 焦點框 分頁「${what}」：${sides(r)}`);
-      await page.locator(`.sidebar-mode-tab:has-text("${name}"):visible`).focus();
+    // Shift+Tab from the category: 回到對話, then the navigation (MCP 設定, then Knowledge).
+    await page.locator("[role=radiogroup]:visible [role=radio][aria-checked=true]").focus();
+    const order: string[] = [];
+    for (const [name, at] of [
+      ["回到對話", BACK_TO_CHAT],
+      ["MCP 設定", 'nav[aria-label="主要導覽"] button:has-text("MCP 設定"):visible'],
+      ["Knowledge", KNOWLEDGE],
+    ] as const) {
       await page.keyboard.press("Shift+Tab");
+      const what = (await focused(page)).text;
+      order.push(what);
+      if (name !== "MCP 設定") {
+        const r = await ring(
+          page,
+          name === "回到對話" ? join(dir, `${width}-ring-back.png`) : undefined,
+        );
+        check(whole(r) && what === name, `${where} 焦點框「${what}」：${sides(r)}`);
+      }
+      await page.locator(at).focus();
     }
+    check(
+      order.join("、") === "回到對話、MCP 設定、Knowledge",
+      `${where} 分類往回 Shift+Tab：${order.join("、")}`,
+    );
     await page.locator("[role=radiogroup]:visible [role=radio][aria-checked=true]").focus();
     for (let i = 0; i < 4; i++) {
       await page.keyboard.press("Tab");
@@ -252,8 +287,8 @@ for (const width of ["desktop", "phone"] as const) {
       await page.locator('[role=list][aria-label="知識庫頁面"]:visible .conv-item').nth(i).focus();
     }
 
-    // Tab from the 知識庫 view tab lands on the chosen category.
-    await page.locator('.sidebar-mode-tab:has-text("知識庫"):visible').focus();
+    // Tab from 回到對話 lands on the chosen category.
+    await page.locator(BACK_TO_CHAT).focus();
     await page.keyboard.press("Tab");
     const first = await focused(page);
     check(
@@ -288,7 +323,7 @@ for (const width of ["desktop", "phone"] as const) {
     if (width === "phone") {
       await page.keyboard.press("Enter");
       await page.waitForTimeout(500);
-      const open = await page.locator(".sidebar.mobile-open").count();
+      const open = await page.locator(DRAWN).count();
       check(open === 0, `${where} Enter 開頁面，抽屜收起`);
       const box = await page.locator(".wiki-search-input").boundingBox();
       check((box?.height ?? 0) >= 44, `${where} 搜尋框高 ${box?.height} px（≥44）`);
@@ -350,11 +385,11 @@ for (const width of ["desktop", "phone"] as const) {
       `${where} 來源面板：開啟時焦點在面板內 ${inside}，Esc 後回到「${back.text}」`,
     );
 
-    // The same list in the chat view: its first conversation sits at the scroller's top.
+    // The side panel back on the conversations: its first one sits at the scroller's top.
     if (width === "desktop") {
-      await page.locator('.sidebar-mode-tab:has-text("對話")').focus();
+      await page.locator(BACK_TO_CHAT).focus();
       await page.keyboard.press("Enter");
-      await page.locator('.conv-list[aria-label="歷史對話"] .conv-item').first().focus();
+      await page.locator('[role=list][aria-label="最近項目"] button.conv').first().focus();
       const what = (await focused(page)).text.slice(0, 12);
       const r = await ring(page, join(dir, `${width}-ring-conversation.png`));
       check(whole(r), `${where} 焦點框 對話檢視第一列「${what}」：${sides(r)}`);
@@ -380,10 +415,7 @@ for (const width of ["desktop", "phone"] as const) {
     await page.clock.setFixedTime(NOW);
     const start = `${url}/?scene=${sceneOf("知識庫的一頁")}`;
     await page.goto(start, { waitUntil: "load" });
-    await page.locator('button:has-text("個人知識庫")').click();
-    if (width === "phone") await page.locator(drawer).click();
-    await page.locator("[role=radiogroup]:visible").waitFor();
-    await page.waitForTimeout(300);
+    await toKnowledge(page, width);
     const length = () => page.evaluate(() => history.length);
     const kept = () =>
       page.evaluate(
@@ -394,7 +426,7 @@ for (const width of ["desktop", "phone"] as const) {
             }
           ).wiki?.selected,
       );
-    const opened = () => page.locator(".sidebar.mobile-open").count();
+    const opened = () => page.locator(DRAWN).count();
     const back = page.locator('header button[aria-label="返回"]');
     const before = await length();
     await page
@@ -416,13 +448,10 @@ for (const width of ["desktop", "phone"] as const) {
         `${where} 從清單開頁面：history ${before} → ${await length()}，抽屜收起，返回鍵 ${box?.width}×${box?.height}`,
       );
       await back.focus();
-      const ring = await back.evaluate((e) => getComputedStyle(e).outlineStyle);
       await page.keyboard.press("Shift+Tab");
       await page.keyboard.press("Tab");
-      const visible = await back.evaluate(
-        (e) => e.matches(":focus-visible") && getComputedStyle(e).outlineStyle !== "none",
-      );
-      check(visible, `${where} 返回鍵鍵盤聚焦時有焦點框（${ring} → ${visible}）`);
+      const r = await ring(page, join(dir, "phone-ring-back.png"));
+      check(whole(r), `${where} 返回鍵鍵盤聚焦時有焦點框：${sides(r)}`);
       await page.screenshot({ path: join(dir, "phone-back-page.png") });
       await page.goBack();
       await page.waitForTimeout(400);
@@ -472,6 +501,113 @@ for (const width of ["desktop", "phone"] as const) {
     }
   } catch (e) {
     check(false, `${where} 返回: ${(e as Error).message.split("\n")[0]}`);
+  }
+  await context.close();
+}
+// 回到對話: back to the conversation open before Knowledge, its messages shown, the drawer shut.
+for (const width of ["desktop", "phone"] as const) {
+  const where = width === "desktop" ? "桌面" : "手機";
+  const context = await browser.newContext({
+    ...WIDTHS[width],
+    locale: "zh-TW",
+    reducedMotion: "reduce",
+  });
+  await context.addInitScript(COLLECT);
+  const page = await context.newPage();
+  page.setDefaultTimeout(10_000);
+  page.on("pageerror", (e) => failures.push(`${where} 回到對話: page error: ${e.message}`));
+  try {
+    await page.clock.setFixedTime(NOW);
+    await page.goto(`${url}/?scene=${sceneOf("知識庫的一頁")}`, { waitUntil: "load" });
+    const title = "咖啡烘焙紀錄整理";
+    if (width === "phone") await page.locator(drawer).click();
+    await page.locator(conv(title)).click();
+    await page.locator("text=已比對 12 批紀錄").waitFor();
+    await toKnowledge(page, width);
+    const away = await page.locator("text=已比對 12 批紀錄").count();
+    await page.locator(BACK_TO_CHAT).click();
+    await page.waitForTimeout(400);
+    const bar = await page.locator("header.top-bar .title b").textContent();
+    const shown = await page.locator("text=已比對 12 批紀錄").filter({ visible: true }).count();
+    const list = await page.locator("[role=radiogroup]:visible").count();
+    const drawn = await page.locator(DRAWN).count();
+    await page.screenshot({ path: join(dir, `${width}-back-to-chat.png`) });
+    check(
+      away === 0 && bar === title && shown === 1 && list === 0 && drawn === 0,
+      `${where} 回到對話：知識庫時訊息 ${away} 則，回來後頂欄「${bar}」、訊息 ${shown} 則、分類 ${list}、抽屜開 ${drawn}`,
+    );
+  } catch (e) {
+    check(false, `${where} 回到對話: ${(e as Error).message.split("\n")[0]}`);
+  }
+  await context.close();
+}
+// The conversation's place across the knowledge base (D11 6): the two share thread-scroll, so a
+// long conversation read halfway comes back where it was, at 1440×900 and 390×844.
+for (const width of ["desktop", "phone"] as const) {
+  const where = width === "desktop" ? "桌面" : "手機";
+  const context = await browser.newContext({
+    ...(width === "desktop" ? { viewport: { width: 1440, height: 900 } } : WIDTHS.phone),
+    locale: "zh-TW",
+    reducedMotion: "reduce",
+  });
+  await context.addInitScript(COLLECT);
+  const page = await context.newPage();
+  page.setDefaultTimeout(30_000);
+  page.on("pageerror", (e) => failures.push(`${where} 長對話往返: page error: ${e.message}`));
+  try {
+    await page.clock.setFixedTime(NOW);
+    await page.goto(`${url}/?scene=${sceneOf("長對話：200")}`, { waitUntil: "load" });
+    if (width === "phone") await page.locator(drawer).click();
+    await page.locator(conv("兩百組")).first().click();
+    await page.waitForFunction(() => document.querySelectorAll(".msg-group").length >= 200);
+    const scroller = ".thread-scroll";
+    const settled = () =>
+      page.evaluate(
+        (sel) =>
+          new Promise<{ top: number; height: number }>((done) =>
+            requestAnimationFrame(() =>
+              requestAnimationFrame(() =>
+                setTimeout(() => {
+                  const el = document.querySelector(sel) as HTMLElement;
+                  done({ top: el.scrollTop, height: el.scrollHeight });
+                }, 300),
+              ),
+            ),
+          ),
+        scroller,
+      );
+    // The rows past the snapshot come in as items and are followed to the end: the place is set
+    // once the height holds, and set again if a late row's follow moved it.
+    await page.waitForFunction(
+      (sel) =>
+        new Promise<boolean>((done) => {
+          const el = document.querySelector(sel) as HTMLElement;
+          const h = el.scrollHeight;
+          setTimeout(() => done(el.scrollHeight === h), 500);
+        }),
+      scroller,
+    );
+    let before = { top: 0, height: 0 };
+    for (let i = 0; i < 3 && before.top !== 2000; i++) {
+      await page.evaluate((sel) => {
+        const el = document.querySelector(sel) as HTMLElement;
+        el.scrollTop = 2000;
+      }, scroller);
+      before = await settled();
+    }
+    await toKnowledge(page, width);
+    if (width === "phone" && (await page.locator(DRAWN).count()) === 0)
+      await page.locator(drawer).click();
+    await page.locator(BACK_TO_CHAT).click();
+    const after = await settled();
+    check(
+      before.top === 2000 &&
+        Math.abs(after.top - 2000) <= 2 &&
+        Math.abs(after.height - before.height) <= 2,
+      `${where} 長對話往返：進 Knowledge 前 scrollTop ${before.top}、scrollHeight ${before.height}；回到對話後 scrollTop ${after.top}、scrollHeight ${after.height}`,
+    );
+  } catch (e) {
+    check(false, `${where} 長對話往返: ${(e as Error).message.split("\n")[0]}`);
   }
   await context.close();
 }

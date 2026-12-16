@@ -1,36 +1,49 @@
-// Which fonts a page fetches (M4-F). Each scene opens in a fresh context, so nothing is cached.
-// The woff2 responses are held until the page has drawn with the fallback, then let go: the boxes
-// of the text before and after, and the layout shifts after, are the swap's. Two builds:
-// - as built: this machine has no PingFang TC, so the Chinese takes Noto Sans TC Variable;
-// - an Apple device's stand-in: the build's CSS with "PingFang TC" renamed to a CJK font this
-//   machine has (--local, default "Noto Sans CJK TC", from fc-list :lang=zh-tw), so that name
-//   draws at PingFang's place in the stack. It should fetch no font.
-// For each it counts the woff2 requests and bytes, the faces document.fonts loaded, the font
-// Chromium drew a Chinese line with (CDP's platform fonts), the swap's shift, and the CSP
-// violations other than zod's eval probe. It fails when the stand-in fetches a font, when the
-// build as is draws Chinese without the served font, or on a violation.
-//   node tools/visual/font.ts [--local <family>]
+// Which fonts a page fetches and draws with (M5-D19): the build serves JetBrains Mono only, in
+// two woff2 (latin, latin-ext); Chinese comes from the system's fonts in the stack, never a
+// served one. Each page opens in a fresh context, so nothing is cached. The woff2 responses are
+// held until the page has drawn with the fallback, then let go: the boxes of the text before and
+// after, and the layout shifts after, are the swap's.
+// For the empty home page, a conversation, the knowledge base, an approval card and the MCP
+// settings page (the Plugin chunk's CSS), at desktop and phone width, it reads:
+// - the woff2 requests and bytes: only the build's jetbrains-mono-*.woff2, none of a Chinese font;
+// - a Latin line and a Chinese line, each with the fonts Chromium drew it with (CDP's platform
+//   fonts): the Latin in JetBrains Mono as served, the Chinese in a system font, no served one;
+// - the computed font-family of both lines and of --font-sans: the stack of styles.css;
+// - the layout shifts with the fonts held (none: the page has settled) and the swap's after;
+// - CSP violations other than zod's eval probe, and page errors.
+// It fails when the build's assets hold any other woff2, a page fetches another font or more
+// than the two, a line is not drawn as above, the stack differs, the layout shifts while the
+// fonts are held, the swap shifts it by more than SHIFT_LIMIT, or on a violation or an error. This machine's Chinese is Noto Sans CJK TC; an Apple
+// device's PingFang TC and Windows' Microsoft JhengHei sit at the same place in the stack, not
+// measured here.
+//   node tools/visual/font.ts
 // Needs Chromium (CHROMIUM, default /usr/bin/chromium). Writes to .visual/font/.
-import { cpSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { readdirSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { parseArgs } from "node:util";
 import { chromium, type Browser } from "playwright-core";
-import { buildTree, COLLECT, serve, type Violation, zodProbe } from "./page.ts";
+import { buildTree, COLLECT, serve, takeStep, type Violation, zodProbe } from "./page.ts";
 import { NOW, SCENES } from "./scenes.ts";
 
-const { values: args } = parseArgs({ options: { local: { type: "string" } } });
-const local = args.local ?? "Noto Sans CJK TC";
 const web = resolve(import.meta.dirname, "../..");
-const asBuilt = join(web, ".visual", "font", "build");
-const apple = join(web, ".visual", "font", "apple");
-await buildTree(web, asBuilt, true);
-cpSync(asBuilt, apple, { recursive: true });
-for (const f of readdirSync(join(apple, "assets")).filter((f) => f.endsWith(".css"))) {
-  const path = join(apple, "assets", f);
-  const css = readFileSync(path, "utf8");
-  if (!css.includes("PingFang TC")) throw new Error(`no "PingFang TC" in ${f}`);
-  writeFileSync(path, css.replaceAll("PingFang TC", local));
-}
+const dir = join(web, ".visual", "font", "build");
+await buildTree(web, dir, true);
+
+/** styles.css's --mono (M5-D19 2), which --font-sans and --font-mono name. */
+const STACK =
+  '"JetBrains Mono", "Noto Sans CJK TC", "Noto Sans TC", "PingFang TC", "Microsoft JhengHei", ui-monospace, monospace';
+const SERVED = /^jetbrains-mono-latin(-ext)?-[\w-]+\.woff2$/;
+/**
+ * The swap's shift at worst, the font arriving after the page drew (a first visit on a slow
+ * link; nothing preloads it): font-display: swap (M5-D19) moves the Latin text by design, so
+ * this is a ceiling, CLS's "poor" line, not "good". Measured 0–0.03, and 0.13 on the phone's
+ * knowledge page (its source pills and paths rewrap).
+ */
+const SHIFT_LIMIT = 0.25;
+
+const problems: string[] = [];
+const woff2s = readdirSync(join(dir, "assets")).filter((f) => f.endsWith(".woff2"));
+if (woff2s.length !== 2 || !woff2s.every((f) => SERVED.test(f)))
+  problems.push(`build: the assets' woff2 are ${JSON.stringify(woff2s)}, not JetBrains Mono's two`);
 
 const scene = (start: string) => {
   const n = SCENES.findIndex((s) => s.name.startsWith(start)) + 1;
@@ -38,25 +51,42 @@ const scene = (start: string) => {
   return n;
 };
 const PAGES = [
-  { name: "空狀態（首頁）", scene: scene("空狀態") },
-  { name: "對話", scene: scene("對話進行中") },
-  { name: "知識庫", scene: scene("知識庫的一頁") },
-  { name: "核准卡", scene: scene("核准卡：等待中") },
+  { name: "空狀態（首頁）", desktop: scene("空狀態"), phone: scene("空狀態") },
+  { name: "對話", desktop: scene("對話進行中"), phone: scene("對話進行中") },
+  { name: "知識庫", desktop: scene("知識庫的一頁"), phone: scene("知識庫的一頁") },
+  { name: "核准卡", desktop: scene("核准卡：等待中"), phone: scene("核准卡：等待中") },
+  {
+    name: "MCP 設定（Plugin CSS）",
+    desktop: scene("desktop-03-mcp-settings"),
+    phone: scene("mobile-14-mcp-settings"),
+  },
 ];
 const WIDTHS = [
   { name: "desktop", viewport: { width: 1280, height: 800 }, isMobile: false, hasTouch: false },
   { name: "phone", viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true },
-];
+] as const;
 
-/** The first element whose own text has Chinese, marked so CDP can find it. */
-const MARK = () => {
-  const walk = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
-  for (let n = walk.nextNode(); n !== null; n = walk.nextNode())
-    if (/[一-鿿]{4}/.test(n.textContent ?? "") && n.parentElement !== null) {
-      n.parentElement.setAttribute("data-font-probe", "");
-      return n.textContent?.trim().slice(0, 12) ?? "";
-    }
-  return "";
+/**
+ * The first visible element whose own text is a line to read, marked so CDP can find it: Chinese
+ * (four CJK in a row) or Latin (four letters, no CJK). Inside `within` when the page has it (the
+ * MCP page's own CSS).
+ */
+const MARK = ([kind, within]: [string, string]) => {
+  const root = document.querySelector(within) ?? document.body;
+  const walk = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+  const fits = (t: string) =>
+    kind === "zh" ? /[一-鿿]{4}/.test(t) : /[A-Za-z]{4}/.test(t) && !/[一-鿿]/.test(t);
+  for (let n = walk.nextNode(); n !== null; n = walk.nextNode()) {
+    const e = n.parentElement;
+    const t = n.textContent ?? "";
+    if (e === null || !fits(t)) continue;
+    const b = e.getBoundingClientRect();
+    if (b.width === 0 || b.height === 0 || e.closest("[aria-hidden='true'], script, style"))
+      continue;
+    e.setAttribute(`data-font-probe-${kind}`, "");
+    return { text: t.trim().slice(0, 16), family: getComputedStyle(e).fontFamily };
+  }
+  return undefined;
 };
 /** The layout shifts since a time, summed. */
 const SHIFT = (since: number) =>
@@ -78,25 +108,23 @@ const BOXES = () =>
     .filter((b) => b.width > 0 && b.height > 0)
     .map((b) => [b.x, b.y, b.width, b.height].map(Math.round));
 
-interface Row {
-  tree: string;
-  width: string;
-  page: string;
-  requests: number;
-  bytes: number;
-  loaded: number;
-  drawn: string;
-  shift: number;
-  moved: string;
-  violations: number;
+interface Drawn {
+  text: string;
+  family: string;
+  fonts: { familyName: string; isCustomFont: boolean; glyphCount: number }[];
 }
+const said = (d: Drawn | undefined) =>
+  d === undefined
+    ? "none found"
+    : `${d.text} → ${d.fonts.map((f) => `${f.familyName}${f.isCustomFont ? " (web)" : ""} ×${f.glyphCount}`).join(", ")}`;
 
-async function measure(browser: Browser, tree: string, dir: string): Promise<Row[]> {
+async function measure(browser: Browser) {
   const { url, server } = await serve(dir);
   const { isProbe } = zodProbe(dir, url);
-  const rows: Row[] = [];
   for (const w of WIDTHS)
     for (const p of PAGES) {
+      const where = `${w.name} ${p.name}`;
+      const n = p[w.name];
       const context = await browser.newContext({
         viewport: w.viewport,
         isMobile: w.isMobile,
@@ -106,9 +134,11 @@ async function measure(browser: Browser, tree: string, dir: string): Promise<Row
         timezoneId: "Asia/Taipei",
       });
       const page = await context.newPage();
+      const errors: string[] = [];
+      page.on("pageerror", (e) => errors.push(e.message));
       await page.addInitScript(COLLECT);
       await page.clock.setFixedTime(NOW);
-      const woff2: { url: string; bytes: number }[] = [];
+      const woff2: { file: string; bytes: number }[] = [];
       let release = () => {};
       const held = new Promise<void>((ok) => (release = ok));
       await page.route("**/*.woff2", async (r) => {
@@ -117,19 +147,23 @@ async function measure(browser: Browser, tree: string, dir: string): Promise<Row
       });
       page.on("response", async (r) => {
         if (r.url().endsWith(".woff2"))
-          woff2.push({ url: r.url(), bytes: (await r.body()).length });
+          woff2.push({
+            file: new URL(r.url()).pathname.split("/").pop() ?? "",
+            bytes: (await r.body()).length,
+          });
       });
-      await page.goto(`${url}/?scene=${p.scene}`, { waitUntil: "load" });
+      await page.goto(`${url}/?scene=${n}`, { waitUntil: "load" });
       await page.waitForTimeout(400);
-      // The scene's steps, as zoom.ts takes them: the knowledge base's page is a click away.
-      const s = SCENES[p.scene - 1];
+      const s = SCENES[n - 1];
       for (const step of (w.isMobile ? s?.phone : undefined) ?? s?.steps ?? []) {
-        if ("click" in step) await page.locator(step.click).first().click({ timeout: 5_000 });
-        else if ("fill" in step) await page.locator(step.fill).first().fill(step.text);
-        else if ("wait" in step) await page.waitForTimeout(step.wait);
+        await takeStep(page, step);
         await page.waitForTimeout(150);
       }
       await page.waitForTimeout(600);
+      // Drawn with the fallback, the page is still: a shift now is not the font's.
+      const settled = await page.evaluate(() => performance.now());
+      await page.waitForTimeout(500);
+      const still = Math.round((await page.evaluate(SHIFT, settled)) * 10_000) / 10_000;
       const before = await page.evaluate(BOXES);
       const early = await page.evaluate(
         () => [...document.fonts].filter((f) => f.status === "loaded").length,
@@ -140,75 +174,90 @@ async function measure(browser: Browser, tree: string, dir: string): Promise<Row
       await page.evaluate(() => document.fonts.ready);
       await page.waitForLoadState("networkidle");
       await page.waitForTimeout(300);
-      const text = await page.evaluate(MARK);
+      const within = p.name.startsWith("MCP") ? ".mcp-page" : "body";
       const cdp = await context.newCDPSession(page);
-      const { root } = (await cdp.send("DOM.getDocument")) as { root: { nodeId: number } };
-      const { nodeId } = (await cdp.send("DOM.querySelector", {
-        nodeId: root.nodeId,
-        selector: "[data-font-probe]",
-      })) as { nodeId: number };
-      const { fonts } = (await cdp
-        .send("CSS.enable")
-        .then(() => cdp.send("CSS.getPlatformFontsForNode", { nodeId }))) as {
-        fonts: { familyName: string; isCustomFont: boolean; glyphCount: number }[];
-      };
+      await cdp.send("DOM.enable");
+      await cdp.send("CSS.enable");
+      const drawn: Partial<Record<"zh" | "latin", Drawn>> = {};
+      for (const kind of ["zh", "latin"] as const) {
+        const mark = await page.evaluate(MARK, [kind, within] as [string, string]);
+        if (mark === undefined) continue;
+        const { root } = (await cdp.send("DOM.getDocument")) as { root: { nodeId: number } };
+        const { nodeId } = (await cdp.send("DOM.querySelector", {
+          nodeId: root.nodeId,
+          selector: `[data-font-probe-${kind}]`,
+        })) as { nodeId: number };
+        const { fonts } = (await cdp.send("CSS.getPlatformFontsForNode", { nodeId })) as {
+          fonts: Drawn["fonts"];
+        };
+        drawn[kind] = { ...mark, fonts };
+      }
+      const sans = await page.evaluate(() =>
+        getComputedStyle(document.documentElement).getPropertyValue("--font-sans").trim(),
+      );
       const loaded = await page.evaluate(
         () => [...document.fonts].filter((f) => f.status === "loaded").length,
       );
-      const shift = await page.evaluate(SHIFT, since);
+      const shift = Math.round((await page.evaluate(SHIFT, since)) * 10_000) / 10_000;
       const after = await page.evaluate(BOXES);
       const changed = after.filter((b, i) => before[i]?.join() !== b.join());
-      const dh = after.reduce(
-        (n, b, i) => Math.max(n, Math.abs(b[3] - (before[i]?.[3] ?? b[3]))),
-        0,
-      );
-      const dw = after.reduce(
-        (n, b, i) => Math.max(n, Math.abs(b[2] - (before[i]?.[2] ?? b[2]))),
-        0,
-      );
-      const seen = (await page.evaluate(
-        () => (globalThis as { cspSeen?: unknown[] }).cspSeen ?? [],
-      )) as Violation[];
-      rows.push({
-        tree,
-        width: w.name,
-        page: p.name,
-        requests: woff2.length,
-        bytes: woff2.reduce((n, f) => n + f.bytes, 0),
-        loaded,
-        drawn: `${text} → ${fonts.map((f) => `${f.familyName}${f.isCustomFont ? " (web)" : ""} ×${f.glyphCount}`).join(", ")}`,
-        shift: Math.round(shift * 10_000) / 10_000,
-        moved: `${changed.length}/${after.length} boxes${before.length === after.length ? "" : ` (${before.length} before)`}, max Δw ${dw}px Δh ${dh}px, ${early} faces loaded while held`,
-        violations: seen.filter((v) => !isProbe(v)).length,
-      });
+      const seen = (
+        (await page.evaluate(
+          () => (globalThis as { cspSeen?: unknown[] }).cspSeen ?? [],
+        )) as Violation[]
+      ).filter((v) => !isProbe(v));
       await context.close();
+
+      console.log(
+        `${where} | woff2 ${woff2.length} (${woff2.map((f) => f.file).join(", ")}), ${woff2.reduce((a, f) => a + f.bytes, 0)} B | faces loaded ${loaded} (${early} while held) | shift while held ${still}, swap shift ${shift}, ${changed.length}/${after.length} boxes moved | CSP ${seen.length}`,
+      );
+      console.log(`  中文: ${said(drawn.zh)}`);
+      console.log(`  Latin: ${said(drawn.latin)}`);
+
+      const bad = (t: string) => problems.push(`${where}: ${t}`);
+      if (woff2.some((f) => !SERVED.test(f.file)) || woff2.length > 2)
+        bad(`fetched ${JSON.stringify(woff2.map((f) => f.file))}`);
+      if (sans !== STACK) bad(`--font-sans is ${sans}`);
+      const zh = drawn.zh;
+      if (zh === undefined) bad("no Chinese line");
+      else {
+        if (zh.family !== STACK) bad(`the Chinese line's font-family is ${zh.family}`);
+        // Its CJK glyphs from a font of the system, and nothing served but JetBrains Mono.
+        if (!zh.fonts.some((f) => !f.isCustomFont && f.glyphCount >= 4))
+          bad(`the Chinese line is not drawn in a system font: ${said(zh)}`);
+        if (zh.fonts.some((f) => f.isCustomFont && f.familyName !== "JetBrains Mono"))
+          bad(`the Chinese line draws with a served font: ${said(zh)}`);
+      }
+      const latin = drawn.latin;
+      if (latin === undefined) bad("no Latin line");
+      else {
+        if (latin.family !== STACK) bad(`the Latin line's font-family is ${latin.family}`);
+        const first = latin.fonts[0];
+        if (
+          latin.fonts.length !== 1 ||
+          first?.familyName !== "JetBrains Mono" ||
+          !first.isCustomFont
+        )
+          bad(`the Latin line is not drawn in the served JetBrains Mono: ${said(latin)}`);
+      }
+      if (still > 0) bad(`the layout shifts by ${still} with the fonts held`);
+      if (shift > SHIFT_LIMIT) bad(`the swap shifts the layout by ${shift}`);
+      for (const v of seen) bad(`CSP ${v.directive} ${v.blocked} at ${v.source}:${v.line}`);
+      for (const e of errors) bad(`page error ${e}`);
     }
   server.close();
-  return rows;
 }
 
 const browser = await chromium.launch({
   executablePath: process.env.CHROMIUM ?? "/usr/bin/chromium",
   headless: true,
 });
-const rows = [
-  ...(await measure(browser, "as built", asBuilt)),
-  ...(await measure(browser, `PingFang → ${local}`, apple)),
-];
+await measure(browser);
 await browser.close();
-for (const r of rows)
-  console.log(
-    `${r.tree} | ${r.width} | ${r.page} | woff2 ${r.requests}, ${r.bytes} B | faces loaded ${r.loaded} | swap shift ${r.shift}, ${r.moved} | CSP ${r.violations} | ${r.drawn}`,
-  );
-const bad = rows.filter(
-  (r) =>
-    r.violations > 0 ||
-    (r.tree === "as built" ? !/Noto Sans TC[^,]*\(web\)/.test(r.drawn) : r.requests > 0),
-);
-if (bad.length > 0) {
-  console.log(`failed:\n- ${bad.map((r) => `${r.tree} ${r.width} ${r.page}`).join("\n- ")}`);
+if (problems.length > 0) {
+  console.log(`failed:\n- ${problems.join("\n- ")}`);
   process.exit(1);
 }
 console.log(
-  "as built: Chinese in the served Noto Sans TC; the stand-in fetched no font; CSP clean",
+  `fonts ok: only ${woff2s.join(", ")} served; Latin in JetBrains Mono, Chinese in the system's; no shift while held, the swap's ≤ ${SHIFT_LIMIT}; CSP clean`,
 );

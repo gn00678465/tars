@@ -9,15 +9,16 @@ import type {
   Usage,
   UserItem,
 } from "./types.ts";
+import type { QuestionRecord, QuestionState } from "./questions.ts";
 
 export type FrontendEvent =
   | { readonly type: "delta"; readonly text: string }
   | { readonly type: "thinking" }
   | { readonly type: "item"; readonly item: Item }
   /**
-   * The turn's row and its user items are written. `items` is what that transaction wrote: the
-   * carried text when continuing, then the message; never the wiki index. The loop sends no item
-   * event for the message, since a terminal owner typed it, but another device has not seen it.
+   * The turn's row and its user items are written. `items` is the projected message, never the
+   * wiki index. The loop sends no item event for the message, since a terminal owner typed it,
+   * but another device has not seen it.
    */
   | {
       readonly type: "turn_start";
@@ -30,8 +31,16 @@ export type FrontendEvent =
       readonly type: "approval_resolved";
       readonly approvalId: string;
       readonly state: Exclude<ApprovalState, "pending">;
-      readonly via: Frontend["via"] | "timeout" | "abort";
+      readonly via: Frontend["via"] | "timeout" | "abort" | "restart";
       /** When it was settled, by this machine's clock. */
+      readonly at: number;
+    }
+  /** ask_owner's card settled: answered, past its deadline, or cancelled (M5-D15). */
+  | {
+      readonly type: "question_resolved";
+      readonly questionId: string;
+      readonly state: Exclude<QuestionState, "pending">;
+      readonly via: "remote" | "timeout" | "abort" | "restart";
       readonly at: number;
     }
   | {
@@ -53,18 +62,22 @@ export type FrontendEvent =
       readonly effort?: Effort;
     };
 
-/** What the loop talks to: the terminal in S1, the remote page in S3. */
+/**
+ * What the engine talks to: the terminal, or the remote page. The card is only shown; every
+ * answer comes back through engine.decide (contract 7).
+ */
 export interface Frontend {
-  /** Where an answer from askApproval came from; recorded as the approval's decided_via. */
+  /** Where this frontend's answers come from; decide records it as decided_via. */
   readonly via: "tty" | "remote";
   emit(event: FrontendEvent): void;
+  /** Shows the card; rejects when it could not be shown. */
+  showApproval(record: ApprovalRecord): Promise<void>;
+  /** The page's push notification of the card; absent where there is none. */
+  push?(record: ApprovalRecord): Promise<void>;
   /**
-   * Shows the approval card and waits for the answer; "cancelled" when the signal fires.
-   * "unanswered": there was no one to show it to (tars chat with no terminal); recorded as denied,
-   * but not as the owner's no, which a reused key's card counts on (idempotency.ts).
+   * Shows ask_owner's card; the answer comes back through engine.answer. The gate refuses
+   * ask_owner on a terminal, so a terminal's is never called.
    */
-  askApproval(
-    approval: ApprovalRecord,
-    signal: AbortSignal,
-  ): Promise<"approved" | "denied" | "cancelled" | "unanswered">;
+  showQuestion(record: QuestionRecord): Promise<void>;
+  pushQuestion?(record: QuestionRecord): Promise<void>;
 }

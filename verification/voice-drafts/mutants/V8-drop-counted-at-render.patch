@@ -1,0 +1,36 @@
+--- a/apps/web/src/voice/useVoice.ts
++++ b/apps/web/src/voice/useVoice.ts
+@@ -327,8 +327,7 @@
+       const moved = at.visit !== seenVisit;
+       seenVisit = at.visit;
+       const s = current;
+-      if (s !== undefined && !at.live) end(s, { kind: "failed", text: CONNECTION_LOST });
+-      else if (s !== undefined && s.id !== at.writer) abandon(s, { kind: "note", text: DISCARDED });
++      if (s !== undefined && s.id !== at.writer) abandon(s, { kind: "note", text: DISCARDED });
+       else if (s === undefined && moved && shown.kind === "failed") show(IDLE);
+     },
+     dismiss: () => {
+--- a/apps/web/src/voice/useVoice.ts
++++ b/apps/web/src/voice/useVoice.ts
+@@ -110,6 +110,8 @@
+       }),
+     [c],
+   );
++  const live = o.state().live;
++  useEffect(() => c.rendered(live), [c, live]);
+   useEffect(() => {
+     // To the background while listening (iOS stops the microphone there): what was said stays.
+     const hidden = () => {
+--- a/apps/web/src/voice/useVoice.ts
++++ b/apps/web/src/voice/useVoice.ts
+@@ -356,6 +356,10 @@
+         default:
+           return;
+       }
++    },
++
++    rendered(live: boolean) {
++      if (!live && current !== undefined) end(current, { kind: "failed", text: CONNECTION_LOST });
+     },
+ 
+     dispose() {
