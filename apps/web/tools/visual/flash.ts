@@ -10,6 +10,7 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { chromium, type Page } from "playwright-core";
+import { resolveChromium } from "../chromium.ts";
 import { conv, drawer, sceneOf, WIDTHS } from "./overlays.ts";
 import { buildTree, serve } from "./page.ts";
 import { COMPOSER, MODE_BUTTON, MODEL_BUTTON, NOW } from "./scenes.ts";
@@ -22,7 +23,7 @@ mkdirSync(out, { recursive: true });
 await buildTree(web, dir, true);
 const { url, server } = await serve(dir);
 const browser = await chromium.launch({
-  executablePath: process.env.CHROMIUM ?? "/usr/bin/chromium",
+  executablePath: resolveChromium(),
   headless: true,
 });
 const failures: string[] = [];

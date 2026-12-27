@@ -1,0 +1,82 @@
+name: ci
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  g1a-check:
+    name: G1a Fast Check & Build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.5
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+      - run: bun install --frozen-lockfile
+      - run: bun run check:fast
+      - run: bun run build
+      - name: Build apps/web
+        env:
+          APP_HOST: app.example.test
+        run: bun run --cwd apps/web build
+
+  g1b-security:
+    name: G1b Security (gitleaks + osv-scanner)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install gitleaks and osv-scanner
+        run: |
+          mkdir -p "$HOME/.local/bin"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          curl -fsSL "https://github.com/gitleaks/gitleaks/releases/download/v8.24.2/gitleaks_8.24.2_linux_x64.tar.gz" \
+            | tar -xz -C "$HOME/.local/bin" gitleaks
+          curl -fsSL -o "$HOME/.local/bin/osv-scanner" \
+            "https://github.com/google/osv-scanner/releases/download/v2.0.1/osv-scanner_linux_amd64"
+          chmod +x "$HOME/.local/bin/gitleaks" "$HOME/.local/bin/osv-scanner"
+      - name: Run gitleaks
+        run: gitleaks dir .
+      - name: Run osv-scanner
+        run: osv-scanner scan source -L bun.lock
+
+  g1b-e2e-web:
+    name: G1b Web E2E
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.5
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+      - run: bun install --frozen-lockfile
+      - name: Install Chromium for Playwright
+        run: ./apps/web/node_modules/.bin/playwright-core install chromium --with-deps
+      - name: Run Web E2E suite
+        run: bun run e2e:web -- --evidence e2e-evidence
+      - name: Upload E2E evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: e2e-evidence
+          path: e2e-evidence/
+          retention-days: 7
+          if-no-files-found: ignore

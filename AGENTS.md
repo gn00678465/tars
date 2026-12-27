@@ -9,6 +9,7 @@
 - 安裝：`bun install --frozen-lockfile`。新套件要擁有者核可，不自己 `bun add`。
 - 交出改動前：`bun run check`，全部通過才交給審查。
 - `bun run check` 另外需要 Node（`apps/web` 的 Vite+）。
+- 審查與驗證分級（T0／T1／T2）、G0 契約、VerifyE2E（UI 改動必用瀏覽器對照設計稿實測）與 G2 審查見 `REVIEW.md`。
 
 ## tars 的請求怎麼走
 

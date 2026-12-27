@@ -15,6 +15,7 @@
 import { mkdirSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { chromium, type Page } from "playwright-core";
+import { resolveChromium } from "../chromium.ts";
 import { buildTree, COLLECT, serve, takeStep, type Violation, zodProbe } from "./page.ts";
 import { approval, convIn, DRAWER, NOW, SCENES } from "./scenes.ts";
 
@@ -35,7 +36,7 @@ const OWN = "讀書會十二月選書";
 const ANOTHER = "咖啡烘焙紀錄整理";
 
 const browser = await chromium.launch({
-  executablePath: process.env.CHROMIUM ?? "/usr/bin/chromium",
+  executablePath: resolveChromium(),
   headless: true,
 });
 const WIDTHS = [

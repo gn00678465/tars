@@ -23,6 +23,7 @@
 // Needs Chromium (CHROMIUM, default /usr/bin/chromium). Writes to .visual/approval/.
 import { join, resolve } from "node:path";
 import { chromium, type Page } from "playwright-core";
+import { resolveChromium } from "../chromium.ts";
 import { sceneOf, WIDTHS } from "./overlays.ts";
 import { buildTree, COLLECT, serve, takeStep, type Violation, zodProbe } from "./page.ts";
 import { NOW, SCENES } from "./scenes.ts";
@@ -33,7 +34,7 @@ await buildTree(web, dir, true);
 const { url, server } = await serve(dir);
 const { isProbe } = zodProbe(dir, url);
 const browser = await chromium.launch({
-  executablePath: process.env.CHROMIUM ?? "/usr/bin/chromium",
+  executablePath: resolveChromium(),
   headless: true,
 });
 const failures: string[] = [];

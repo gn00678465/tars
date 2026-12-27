@@ -18,6 +18,7 @@
 import { writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { chromium, type Page } from "playwright-core";
+import { resolveChromium } from "../chromium.ts";
 import { conv, drawer, sceneOf, WIDTHS } from "./overlays.ts";
 import { buildTree, COLLECT, serve } from "./page.ts";
 import { NOW } from "./scenes.ts";
@@ -27,7 +28,7 @@ const dir = join(web, ".visual", "wiki");
 await buildTree(web, dir, true);
 const { url, server } = await serve(dir);
 const browser = await chromium.launch({
-  executablePath: process.env.CHROMIUM ?? "/usr/bin/chromium",
+  executablePath: resolveChromium(),
   headless: true,
 });
 const failures: string[] = [];

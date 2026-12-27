@@ -16,6 +16,7 @@
 // Needs Chromium (CHROMIUM, default /usr/bin/chromium). Writes to .visual/pull/.
 import { join, resolve } from "node:path";
 import { type CDPSession, chromium, type Page } from "playwright-core";
+import { resolveChromium } from "../chromium.ts";
 import { buildTree, COLLECT, serve, type Violation, zodProbe } from "./page.ts";
 import { conv, drawer, OVERLAYS, WIDTHS, sceneOf } from "./overlays.ts";
 import { NOW } from "./scenes.ts";
@@ -29,7 +30,7 @@ const { isProbe } = zodProbe(dir, url);
 /** The indicator's box, ready, from a pull at the thread's top: the edge's must be the same. */
 let readyBar = "";
 const browser = await chromium.launch({
-  executablePath: process.env.CHROMIUM ?? "/usr/bin/chromium",
+  executablePath: resolveChromium(),
   headless: true,
 });
 

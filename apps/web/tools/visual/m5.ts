@@ -19,6 +19,7 @@ import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { PROTOCOL_VERSION, serverMessage } from "@tars/protocol";
 import { chromium, type Page } from "playwright-core";
+import { resolveChromium } from "../chromium.ts";
 import { buildTree, COLLECT, serve, takeStep, type Violation, zodProbe } from "./page.ts";
 import {
   EPOCH,
@@ -101,7 +102,7 @@ mkdirSync(shots, { recursive: true });
 for (const f of readdirSync(shots)) if (f.endsWith(".png")) rmSync(join(shots, f));
 
 const browser = await chromium.launch({
-  executablePath: process.env.CHROMIUM ?? "/usr/bin/chromium",
+  executablePath: resolveChromium(),
   headless: true,
   // The voice scene records: a fake microphone, granted without a prompt.
   args: ["--use-fake-device-for-media-stream", "--use-fake-ui-for-media-stream"],
