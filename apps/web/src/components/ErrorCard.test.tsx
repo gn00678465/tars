@@ -21,7 +21,9 @@ test("a key the provider refused: icon, what happened and what it means, the com
     const card = root.querySelector(".task-notice") as HTMLElement;
     expect([noticeTone(card), card.getAttribute("role")]).toEqual(["task-notice error", "status"]);
     expect(card.querySelector(".task-notice-title svg")).not.toBeNull();
-    expect(root.querySelector(".task-notice-title")?.textContent).toBe("provider 拒絕了 API 金鑰");
+    expect(root.querySelector(".task-notice-title")?.textContent).toBe(
+      "供應商拒絕了 API 金鑰（401）",
+    );
     expect(root.querySelector(".task-notice-desc")?.textContent).toBe(
       "OpenRouter 回絕這個金鑰。請在本機終端重新設定金鑰。",
     );
@@ -40,22 +42,12 @@ test("a key the provider refused: icon, what happened and what it means, the com
 });
 
 test.each<[string, string, string, string | undefined]>([
-  [
-    "turn_cap",
-    "task-notice warn",
-    "這個回合已自動結束。要提高上限，請在本機的設定檔調整。",
-    undefined,
-  ],
-  [
-    "budget_stopped",
-    "task-notice error",
-    "Gemini 暫停使用。若帳單頁的實際花費較低，請在本機終端校正。",
-    "tars cost adjust gemini --spent <金額>",
-  ],
+  ["turn_cap", "task-notice warn", undefined, undefined],
+  ["budget_stopped", "task-notice warn", undefined, undefined],
   [
     "provider_spend_limit",
     "task-notice error",
-    "這個回合已停止。Gemini 在下次重算或調高上限前無法使用，其他 provider 不受影響。",
+    "這個回合已停止。請到 Gemini 的帳號頁調整上限，或改用其他 provider。",
     undefined,
   ],
   ["fork_point_invalid", "task-notice warn", undefined, undefined],
@@ -71,13 +63,11 @@ test.each<[string, string, string, string | undefined]>([
 
 test("no clipboard: it says so, and the command is still there to select", async () => {
   vi.stubGlobal("navigator", {});
-  const { root } = await render(<ErrorCard code="prices_stale" provider={undefined} />);
+  const { root } = await render(<ErrorCard code="no_key" provider={undefined} />);
   expect(root.querySelector(".task-notice-desc")?.textContent).toBe(
-    "這家 provider 的價目已過期，暫停送出請求。核對官方價目後，在本機終端確認。",
+    "本機的系統金鑰庫沒有 這家 provider 的金鑰。請在本機終端設定。",
   );
-  expect(root.querySelector(".cli-copy-cmd")?.textContent).toBe(
-    "tars models confirm-prices --provider <provider>",
-  );
+  expect(root.querySelector(".cli-copy-cmd")?.textContent).toBe("tars llm key set <provider>");
   await act(async () => button(root, "複製指令").click());
   expect(root.querySelector("[role=alert]")?.textContent).toBe(
     "無法寫入剪貼簿，請手動選取上面的指令",
@@ -105,43 +95,42 @@ const texts = async (code: string, data: Record<string, string | number>, provid
   };
 };
 
-test("C1: the stop threshold names the provider, the share, the amounts and the command", async () => {
-  expect(
-    await texts("budget_stopped", {
-      provider: "gemini",
-      period: "cumulative",
-      spentUsd: 951.2,
-      stopUsd: 950,
-      quotaUsd: 1000,
-    }),
-  ).toEqual({
-    tone: "task-notice error",
-    title: "本機端達停用門檻（95%）",
-    desc: "Gemini 累計已用 951.20 / 1,000 USD（估）。若帳單頁實際較低，請在本機終端校正。",
-    fix: "tars cost adjust gemini --spent <金額>",
-  });
+test("a stop from a local end older than the owner's keys says no amount", async () => {
+  const data = { provider: "gemini", spentUsd: 951.2, stopUsd: 950, quotaUsd: 1000, turnUsd: 1 };
+  for (const code of ["budget_stopped", "daily_cap", "turn_cap", "prices_stale"]) {
+    const t = await texts(code, data);
+    expect([t.tone, t.fix]).toEqual(["task-notice warn", null]);
+    expect(`${t.title}${t.desc ?? ""}`).not.toMatch(/花費|預算|單價|價目|USD|\d/);
+  }
 });
 
-test("C1: the daily cap says when it resets, UTC 00:00 and the time here", async () => {
-  const resetAt = Date.UTC(2026, 10, 23);
-  const here = new Date(resetAt);
-  const hhmm = `${String(here.getHours()).padStart(2, "0")}:${String(here.getMinutes()).padStart(2, "0")}`;
-  const t = await texts("daily_cap", {
-    provider: "anthropic",
-    todayUsd: 10.02,
-    dailyCapUsd: 10,
-    resetAt,
-  });
-  expect(t.title).toBe("今日花費已到上限（10.00 USD）");
-  expect(t.desc).toBe(
-    `Anthropic 今日已用 10.02 USD，這個回合已自動結束。UTC 00:00（這台裝置的 ${hhmm}）重算，或在本機的設定檔調整上限。`,
+test.each(["auth", "no_key"])(
+  "%s with byok: the button opens that provider's settings, the command is behind it",
+  async (code) => {
+    const opened: string[] = [];
+    const { root } = await render(
+      <ErrorCard
+        code={code}
+        provider="anthropic"
+        data={{ provider: "openai" }}
+        onProvider={(p) => opened.push(p)}
+      />,
+    );
+    expect(root.querySelector(".task-notice-desc")?.textContent).toContain("到供應商設定");
+    const details = root.querySelector("details") as HTMLDetailsElement;
+    expect(details.open).toBe(false);
+    expect(details.querySelector(".cli-copy-cmd")?.textContent).toBe("tars llm key set openai");
+    await act(async () => button(root, "前往 OpenAI 設定").click());
+    expect(opened).toEqual(["openai"]);
+  },
+);
+
+test("a provider the settings do not have keeps the command", async () => {
+  const { root } = await render(
+    <ErrorCard code="auth" provider="somewhere" onProvider={() => undefined} />,
   );
-});
-
-test("C1: an older local end sends no data: the card keeps its words", async () => {
-  const t = await texts("budget_stopped", {}, "gemini");
-  expect(t.title).toBe("本期花費已到停用門檻");
-  expect(t.desc).toBe("Gemini 暫停使用。若帳單頁的實際花費較低，請在本機終端校正。");
+  expect(root.querySelector("details")).toBeNull();
+  expect(root.querySelector(".cli-copy-cmd")?.textContent).toBe("tars llm key set somewhere");
 });
 
 test("C2: 429 says how many retries; the keyring card says how to unlock it", async () => {
@@ -149,7 +138,7 @@ test("C2: 429 says how many retries; the keyring card says how to unlock it", as
   expect([limited.tone, limited.title, limited.desc]).toEqual([
     "task-notice warn",
     "流量限制（HTTP 429）",
-    "已退避重試 2 次仍被限流，被拒的請求沒有計費。請稍後再試。",
+    "已退避重試 2 次仍被限流，請稍後再試。",
   ]);
   const keyring = await texts("keyring_unavailable", {});
   expect([keyring.tone, keyring.title, keyring.desc]).toEqual([
@@ -159,9 +148,9 @@ test("C2: 429 says how many retries; the keyring card says how to unlock it", as
   ]);
 });
 
-test("C1: the request limit and the provider's spend limit, with the figures", async () => {
+test("C1: the request limit and the provider account's limit", async () => {
   expect((await texts("request_limit", { max: 20 })).title).toBe("達到單回合請求次數上限（20 次）");
   expect((await texts("provider_spend_limit", { provider: "anthropic" })).title).toBe(
-    "Anthropic 伺服端已達 Spend Limit",
+    "Anthropic 帳號的用量上限已到",
   );
 });

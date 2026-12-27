@@ -80,25 +80,25 @@ test("☰ opens the sidebar and carries the dot; without it (the sidebar shown) 
   expect(desk.root.querySelector(".title")?.textContent).toBe("週末閱讀筆記歸檔Sonnet 5.5 · med");
 });
 
-test("⋯ opens the status sheet, with a warn dot and the reason when spending needs a look", async () => {
+test("⋯ opens the status sheet, with a warn dot and the reason when the certificate runs out soon", async () => {
   const { root, asked, unmount } = await topBar();
-  const more = root.querySelector('[aria-label="開啟系統狀態與花費面板"]') as HTMLElement;
+  const more = root.querySelector('[aria-label="開啟系統狀態面板"]') as HTMLElement;
   expect(more.getAttribute("aria-haspopup")).toBe("dialog");
   expect(more.querySelector(".dot")).toBeNull();
   await press(more);
   expect(asked).toEqual(["more"]);
   unmount();
+  const now = 1_800_000_000_000;
   const status = {
-    providers: [
-      { name: "anthropic", spentUsd: 85, quotaUsd: 100, warnUsd: 80, stopUsd: 95, stopped: false },
-    ],
-    pricesWarn: false,
+    now,
+    certExpiresAt: now + 5 * 86_400_000,
+    providers: [],
   } as unknown as WireStatus;
   const warned = await topBar({ state: { ...ONLINE, status } });
-  const m = warned.root.querySelector('[aria-label="開啟系統狀態與花費面板"]') as HTMLElement;
+  const m = warned.root.querySelector('[aria-label="開啟系統狀態面板"]') as HTMLElement;
   expect(m.querySelector(".dot")?.className).toBe("dot off");
   const reason = document.getElementById(m.getAttribute("aria-describedby") ?? "");
-  expect(reason?.textContent).toBe("Anthropic 已用 85%");
+  expect(reason?.textContent).toBe("憑證剩 5 天");
 });
 
 test("the top bar no longer carries 以另一個模型接續 or the context ring", async () => {

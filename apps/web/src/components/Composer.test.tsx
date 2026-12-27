@@ -265,7 +265,6 @@ test("/ opens the menu: built-ins, the skills, local-only ones marked and not ch
   expect(c.options()).toEqual([
     { name: "/model", selected: true, disabled: false },
     { name: "/new", selected: false, disabled: false },
-    { name: "/cost", selected: false, disabled: false },
     { name: "/help", selected: false, disabled: false },
     { name: "/tars-mode", selected: false, disabled: false },
     { name: "/socratic-tutor", selected: false, disabled: false },
@@ -279,7 +278,7 @@ test("/ opens the menu: built-ins, the skills, local-only ones marked and not ch
   expect(title("/memory")).toBe("此 skill 僅限在本機終端 tars claude 執行");
   expect(title("/new")).toBe("開啟新對話（模型與推理強度在輸入框選）");
   expect(c.root.querySelector("#slash-menu .hint")?.textContent).toContain(
-    "共 7 項（往下捲動檢視 Skills 與本機限定）",
+    "共 6 項（往下捲動檢視 Skills 與本機限定）",
   );
   // No fake items: the terminal's /effort, /compact have nothing to run here yet; /wiki only
   // once the local end answered for its knowledge base.
@@ -304,11 +303,11 @@ test("no / button (M5 story 1): typing / opens the menu, a tap on an option fill
   expect(c.sent).toEqual([skillInvocationText("tars-mode", "記一筆午餐 120")]);
 });
 
-test("14-04, 14-05: all six built-ins once offered, each that takes words with what goes after it", async () => {
-  const c = await composer(SKILLS, ["compact", "wiki", "model", "effort", "new", "cost", "help"]);
+test("14-04, 14-05: all the built-ins once offered, each that takes words with what goes after it", async () => {
+  const c = await composer(SKILLS, ["compact", "wiki", "model", "effort", "new", "help"]);
   await c.type("/");
   const rows = [...c.root.querySelectorAll<HTMLElement>("[role=option]")]
-    .slice(0, 7)
+    .slice(0, 6)
     .map((o) => [o.querySelector(".cmd")?.textContent, o.querySelector(".args")?.textContent]);
   expect(rows).toEqual([
     ["/compact", "[焦點]"],
@@ -316,7 +315,6 @@ test("14-04, 14-05: all six built-ins once offered, each that takes words with w
     ["/model", undefined],
     ["/effort", "<等級>"],
     ["/new", undefined],
-    ["/cost", undefined],
     ["/help", undefined],
   ]);
 });
@@ -336,11 +334,11 @@ test("arrows skip the local-only one; Enter on a skill puts it in the box, then 
   expect(c.sent).toEqual([skillInvocationText("tars-mode", "記一筆午餐 120")]);
 });
 
-test("keys faster than renders: three downs in one go move three", async () => {
+test("keys faster than renders: two downs in one go move two", async () => {
   const c = await composer(SKILLS);
   await c.type("/");
   await act(async () => {
-    for (let i = 0; i < 3; i++)
+    for (let i = 0; i < 2; i++)
       c.area.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true }));
   });
   expect(c.options().find((o) => o.selected)?.name).toBe("/help");
@@ -348,24 +346,24 @@ test("keys faster than renders: three downs in one go move three", async () => {
 
 test("typing filters; Esc closes; Tab on a built-in runs it", async () => {
   const c = await composer(SKILLS);
-  await c.type("/cos");
-  expect(c.options().map((o) => o.name)).toEqual(["/cost"]);
+  await c.type("/model");
+  expect(c.options().map((o) => o.name)).toEqual(["/model"]);
   await c.key("Escape");
   expect(c.area.getAttribute("aria-expanded")).toBe("false");
   // Typing again opens it again.
-  await c.type("/cost");
+  await c.type("/new");
   await c.key("Tab");
-  expect(c.commands).toEqual(["cost"]);
+  expect(c.commands).toEqual(["new"]);
   expect(c.area.value).toBe("");
   // /help lists everything: the menu opens on a bare /.
   await c.type("/help");
   await c.key("Enter");
   expect(c.area.value).toBe("/");
-  expect(c.options()).toHaveLength(7);
+  expect(c.options()).toHaveLength(6);
 });
 
 test("/wiki, once offered: picking it leaves it to type the keywords; Enter runs it with them", async () => {
-  const c = await composer(SKILLS, ["wiki", "new", "cost", "help"]);
+  const c = await composer(SKILLS, ["wiki", "new", "help"]);
   await c.type("/wi");
   expect(c.options().map((o) => o.name)).toEqual(["/wiki"]);
   await c.key("Enter");

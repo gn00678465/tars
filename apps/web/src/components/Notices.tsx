@@ -22,14 +22,13 @@ interface NoticeContext {
 }
 
 const num = (v: string | number | undefined) => (typeof v === "number" ? v : Number(v));
-const usd = (v: string | number | undefined) => num(v).toFixed(2);
 
 /**
  * The local end's notice codes (src/features/agent/types.ts NOTICE_CODES) as the prototype's
  * task-notice: a title, what it means, and a command when the owner fixes it at the terminal.
  * The data is what the engine sends with each code; a code not listed shows as itself.
  */
-function shown(n: Notice, c: NoticeContext): Shown {
+function shown(n: Notice, c: NoticeContext): Shown | undefined {
   const d = n.data ?? {};
   switch (n.code) {
     case "compact_start":
@@ -58,19 +57,11 @@ function shown(n: Notice, c: NoticeContext): Shown {
         title: "已擋下：這個入口不提供這個指令",
         ...(d.reason === undefined ? {} : { desc: String(d.reason) }),
       };
+    // Only an older local end sends these.
     case "budget_warn":
-      return {
-        tone: "warn",
-        title: `本期已用 ${usd(d.spentUsd)} / ${usd(d.quotaUsd)} USD，已過提醒門檻`,
-        desc: "到停用門檻時，本機端會停止送出這家 provider 的請求。",
-      };
     case "prices_warn":
-      return {
-        tone: "warn",
-        title: `模型價目已 ${num(d.days)} 天沒有確認`,
-        desc: "價目太舊時會暫停使用這個模型。核對官方價目後，在本機終端確認。",
-        command: `tars models confirm-prices --provider ${c.provider ?? "<provider>"}`,
-      };
+    case "output_capped":
+      return undefined;
     case "context_warn":
       return {
         tone: "warn",
@@ -85,12 +76,6 @@ function shown(n: Notice, c: NoticeContext): Shown {
         tone: "active",
         title: `provider 暫時無法回應，${num(d.waitMs) / 1000} 秒後重試`,
         desc: `已失敗 ${num(d.attempt)} 次。`,
-      };
-    case "output_capped":
-      return {
-        tone: "warn",
-        title: `這次的輸出上限降到 ${num(d.maxTokens).toLocaleString("en-US")} tokens`,
-        desc: "剩下的預算不夠原本的輸出上限，回覆可能被截斷。",
       };
     case "effort_unsupported":
       return {
@@ -120,7 +105,6 @@ function shown(n: Notice, c: NoticeContext): Shown {
       return {
         tone: "warn",
         title: "這個請求沒有回報用量",
-        desc: "這次的花費依輸入與輸出長度估算。",
       };
     default: {
       const data = Object.entries(d)
@@ -138,6 +122,7 @@ export function NoticeCard(props: {
   onEffort?: () => void;
 }) {
   const s = shown(props.notice, props.context);
+  if (s === undefined) return null;
   return (
     <NoticeItem
       tone={s.tone}

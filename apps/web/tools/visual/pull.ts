@@ -377,7 +377,7 @@ try {
     );
 
     // A drag on a button of the bar takes nothing, and opens nothing.
-    const status = await page.locator('[aria-label="開啟系統狀態與花費面板"]').boundingBox();
+    const status = await page.locator('[aria-label="開啟系統狀態面板"]').boundingBox();
     if (status === null) throw new Error(`${where}: no status button`);
     const [sx, sy] = [status.x + status.width / 2, status.y + status.height / 2];
     let onButton = "";

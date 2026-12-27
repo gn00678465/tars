@@ -17,13 +17,15 @@ export type PluginAsk = (what: PluginAsked, kind: ClientKind, p?: unknown) => vo
 
 /**
  * What the Plugin page asks the local end, and when. `live`: the local end said hello on this
- * connection. `assign` sends the browser to the authorization server.
+ * connection. `counted`: another page says how many servers there are. `assign` sends the browser
+ * to the authorization server.
  */
 export function usePluginRequests(
   socket: Sender,
   plugin: PluginState,
   dispatch: (e: PluginEvent) => void,
   live: boolean,
+  counted: boolean,
   assign: (url: string) => void,
 ): PluginAsk {
   const ask: PluginAsk = (what, kind, p = {}) => {
@@ -41,9 +43,9 @@ export function usePluginRequests(
   // Opening the MCP page reads the servers again; pushes keep it current while it is open.
   const shown = plugin.available && plugin.page === "mcp";
   useEffect(() => {
-    if (live && shown) ask("list", "mcp.list");
+    if (live && (shown || (plugin.available && counted))) ask("list", "mcp.list");
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [live, shown, socket]);
+  }, [live, shown, plugin.available, counted, socket]);
 
   // A server's page reads its pinned tools; again after a change that may have moved the pin.
   const { server } = plugin;

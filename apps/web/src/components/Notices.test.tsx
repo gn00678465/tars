@@ -45,12 +45,6 @@ test.each<[Notice, string, string, string | undefined]>([
     "provider 暫時無法回應，重試用完了，請稍後再試。這則訊息照常送出。",
   ],
   [
-    { code: "budget_warn", data: { spentUsd: 81.234, quotaUsd: 100 } },
-    "task-notice warn",
-    "本期已用 81.23 / 100.00 USD，已過提醒門檻",
-    "到停用門檻時，本機端會停止送出這家 provider 的請求。",
-  ],
-  [
     { code: "context_warn", data: { percent: 72, autoCompact: "on" } },
     "task-notice warn",
     "上下文已用 72%",
@@ -69,23 +63,12 @@ test.each<[Notice, string, string, string | undefined]>([
     "已失敗 2 次。",
   ],
   [
-    { code: "output_capped", data: { maxTokens: 12000 } },
-    "task-notice warn",
-    "這次的輸出上限降到 12,000 tokens",
-    "剩下的預算不夠原本的輸出上限，回覆可能被截斷。",
-  ],
-  [
     { code: "effort_unsupported" },
     "task-notice",
     "這個模型不支援推理強度",
     "這次請求不帶推理強度設定。",
   ],
-  [
-    { code: "usage_missing" },
-    "task-notice warn",
-    "這個請求沒有回報用量",
-    "這次的花費依輸入與輸出長度估算。",
-  ],
+  [{ code: "usage_missing" }, "task-notice warn", "這個請求沒有回報用量", undefined],
   [
     { code: "blocked", data: { reason: "memory remember 只在本機終端執行" } },
     "task-notice warn",
@@ -98,13 +81,18 @@ test.each<[Notice, string, string, string | undefined]>([
   expect(s).toMatchObject({ tone, role: "status", icon: true, title, desc });
 });
 
-test("prices_warn: the days, and the command for this conversation's provider", async () => {
-  expect(await shown({ code: "prices_warn", data: { days: 34 } })).toMatchObject({
-    tone: "task-notice warn",
-    title: "模型價目已 34 天沒有確認",
-    command: "tars models confirm-prices --provider gemini",
-  });
-});
+test.each(["budget_warn", "prices_warn", "output_capped"])(
+  "%s, from a local end that still limits spending: nothing",
+  async (code) => {
+    const { root } = await render(
+      <NoticeCard
+        notice={{ code, data: { spentUsd: 81, quotaUsd: 100, days: 34, maxTokens: 1 } }}
+        context={{ provider: "gemini", effort: undefined }}
+      />,
+    );
+    expect(root.textContent).toBe("");
+  },
+);
 
 test("effort_clamped: the level asked for and the one used, as the prototype says", async () => {
   expect((await shown({ code: "effort_clamped", data: { effort: "medium" } }, "xhigh")).title).toBe(

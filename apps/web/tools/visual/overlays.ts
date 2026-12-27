@@ -4,7 +4,8 @@
 import {
   CONTEXT_BUTTON,
   DRAWER,
-  MCP_ENTRY,
+  MCP_ROW,
+  SETTINGS_ENTRY,
   MODE_BUTTON,
   MODEL_BUTTON,
   SCENES,
@@ -40,7 +41,7 @@ export interface Overlay {
   fills?: keyof typeof WIDTHS;
 }
 /** The status and spending panel: the top bar's ⋯ opens it at both widths. */
-export const STATUS_PHONE = '[aria-label="開啟系統狀態與花費面板"]';
+export const STATUS_PHONE = '[aria-label="開啟系統狀態面板"]';
 const STATUS = STATUS_PHONE;
 const camp = "秋季露營裝備清單";
 const roast = "咖啡烘焙紀錄整理";
@@ -100,7 +101,10 @@ export const OVERLAYS: Overlay[] = [
   {
     name: "MCP server add",
     scene: sceneOf("mobile-14-mcp-settings"),
-    before: { desktop: [MCP_ENTRY], phone: [drawer, MCP_ENTRY] },
+    before: {
+      desktop: [SETTINGS_ENTRY, MCP_ROW],
+      phone: [drawer, SETTINGS_ENTRY, MCP_ROW],
+    },
     button: { desktop: 'button:has-text("新增伺服器")', phone: '[aria-label="新增伺服器"]' },
     slot: { desktop: "dialog-content", phone: "dialog-content" },
     fills: "phone",

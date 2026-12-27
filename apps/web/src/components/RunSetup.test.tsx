@@ -4,7 +4,7 @@ import { act, useState } from "react";
 import { beforeAll, expect, test } from "vite-plus/test";
 import { button, render } from "../render.ts";
 import { frame, press } from "../testing.ts";
-import { ForkBanner, type ForkFrom, type ModelRef, type Spend } from "./ModelSheet.tsx";
+import { ForkBanner, type ForkFrom, type ModelRef } from "./ModelSheet.tsx";
 import {
   type AccessControl,
   type ApprovalMode,
@@ -34,13 +34,14 @@ const MODELS: WireModel[] = [
     effortLevels: [...LEVELS],
   },
   { provider: "gemini", id: "gemini-4-hydrogen", label: "Gemini 4 Hydrogen", isDefault: false },
-  { provider: "openrouter", id: "gpt-6", label: "GPT-6", isDefault: false },
+  {
+    provider: "openrouter",
+    id: "gpt-6",
+    label: "GPT-6",
+    isDefault: false,
+    unusable: "no_key",
+  },
 ];
-const SPEND: Record<string, Spend> = {
-  anthropic: { period: "本月", spentUsd: 3.42, capUsd: 20, stopped: false },
-  gemini: { period: "本月", spentUsd: 0.81, capUsd: 20, stopped: false },
-  openrouter: { period: "本月", spentUsd: 5.02, capUsd: 5, stopped: true },
-};
 const SONNET: ModelRef = { provider: "anthropic", id: "sonnet-5.5" };
 
 /** The toolbar as App wires it: the menus' open state, full access and the rules held here. */
@@ -69,7 +70,6 @@ function Setup(p: {
         label: "Claude Sonnet 5.5",
         models: MODELS,
         current: SONNET,
-        spend: (x) => SPEND[x],
         bound: p.bound === true,
         open: modelOpen,
         onOpen: setModelOpen,
@@ -203,7 +203,7 @@ test.each([
   ],
   ["a new conversation", undefined, "只對這個新對話有效；本機端重開後回到原本模式。"],
 ])(
-  "T117(b) %s: 全面放行 asks first, five lines word for word, the focus on 取消（預設）; 取消 sends nothing",
+  "T117(b) %s: 全面放行 asks first, four lines word for word, the focus on 取消（預設）; 取消 sends nothing",
   async (_, title, fifth) => {
     const log: string[] = [];
     await render(<Setup log={log} {...(title === undefined ? {} : { title })} />);
@@ -218,7 +218,6 @@ test.each([
       "之後不再出卡，只擋危險清單。",
       "若對話讀過外部網頁或搜尋結果，一般寫入也會直接送出不問你。",
       "MCP 破壞性或定義變更呼叫、腳本危險子指令與重送仍會問你。",
-      "花費上限照樣擋。",
       fifth,
     ]);
     const open = button(body(), "開啟全面放行");
@@ -317,11 +316,11 @@ const items = () =>
   }));
 
 test.each([
-  ["a phone", true, "超過本月 $5 上限"],
-  ["a desktop", false, "達本月 $5 上限"],
+  ["a phone", true],
+  ["a desktop", false],
 ])(
-  "mobile-08 in %s: search, providers with this month's spending, one past its line faded with its tag",
-  async (_, compact, tag) => {
+  "mobile-08 in %s: search, models by provider, one that cannot be used faded with why",
+  async (_, compact) => {
     const log: string[] = [];
     await render(<Setup log={log} compact={compact} />);
     await press(modelButton());
@@ -329,22 +328,16 @@ test.each([
     expect(body().querySelector("#model-menu-title")?.textContent).toBe("模型");
     const search = body().querySelector<HTMLInputElement>(".model-menu input") as HTMLInputElement;
     expect(search.placeholder).toBe("搜尋模型…");
-    expect(
-      [...body().querySelectorAll(".model-menu .grp")].map((g) => [
-        g.firstElementChild?.textContent,
-        g.lastElementChild?.textContent,
-        g.lastElementChild?.classList.contains("t-warn"),
-      ]),
-    ).toEqual([
-      ["Anthropic", "本月 $3.42", false],
-      ["Gemini", "本月 $0.81", false],
-      ["OpenRouter", "本月 $5.02 · 達上限", true],
+    expect([...body().querySelectorAll(".model-menu .grp")].map((g) => g.textContent)).toEqual([
+      "Anthropic",
+      "Gemini",
+      "OpenRouter",
     ]);
     expect(items()).toEqual([
       { name: "Claude Sonnet 5.5", disabled: false, on: true, tag: undefined, faded: false },
       { name: "Claude Opus 5.5", disabled: false, on: false, tag: undefined, faded: false },
       { name: "Gemini 4 Hydrogen", disabled: false, on: false, tag: undefined, faded: false },
-      { name: "GPT-6", disabled: true, on: false, tag, faded: true },
+      { name: "GPT-6", disabled: true, on: false, tag: undefined, faded: true },
     ]);
     await act(async () => {
       // oxlint-disable-next-line typescript/unbound-method
@@ -376,7 +369,7 @@ test("mobile-08: 推理強度, a stop and a name under the track for each level 
     ["high", ""],
   ]);
   expect(effort.querySelectorAll(".pdot")).toHaveLength(3);
-  expect(effort.textContent).toContain("越往右，想得越久，花費越多。");
+  expect(effort.textContent).toContain("越往右，想得越久。");
   const thumb = effort.querySelector<HTMLInputElement>('input[type="range"]') as HTMLInputElement;
   expect([thumb.getAttribute("aria-label"), thumb.getAttribute("aria-valuetext")]).toEqual([
     "推理強度",
@@ -424,7 +417,6 @@ function Fork(p: { from: ForkFrom; log: unknown[] }) {
         <menus.ModelMenu
           models={MODELS}
           current={SONNET}
-          spend={(x) => SPEND[x]}
           bound
           fork={p.from}
           phone

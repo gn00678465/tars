@@ -8,11 +8,11 @@ import { PullIndicator } from "./components/PullIndicator.tsx";
 import { ContextHint, ContinueHints } from "./components/ContinueHints.tsx";
 import { ContextRing, ContextSheet } from "./components/ContextSheet.tsx";
 import { COMPACT_FOCUS_CHARS, type QuestionAnswer } from "@tars/protocol";
-import { ForkBanner, spendOf, type ForkFrom, type ModelRef } from "./components/ModelSheet.tsx";
+import { ForkBanner, type ForkFrom, type ModelRef } from "./components/ModelSheet.tsx";
 import { Sidebar, type Waiting } from "./components/ConversationList.tsx";
 import { Dock, dockItems, type DockLayout } from "./components/Dock.tsx";
 import { OfflineBanner } from "./components/OfflineBanner.tsx";
-import { providerSpend, reach, StatusSheet, TopBar } from "./components/StatusBar.tsx";
+import { reach, StatusSheet, TopBar } from "./components/StatusBar.tsx";
 import { timeText } from "./components/time.ts";
 import {
   clampEffort,
@@ -66,6 +66,9 @@ import { PLUGIN_KIT } from "./plugin/kit.ts";
 import { pluginReduce, type McpCallback, type PluginEvent } from "./plugin/state.ts";
 import { type HaloHandle, ShockwaveHalo } from "./halo/Halo.tsx";
 import { useEffectSettings } from "./settings/effects.ts";
+import type { SettingsRoute } from "./settings/route.ts";
+import { asProvider } from "./byok/providers.ts";
+import { useByok } from "./byok/useByok.ts";
 
 /**
  * How long after the press the microphone is asked for (the AuraChat prototype's value): on iOS
@@ -77,7 +80,7 @@ export const MIC_AFTER_HALO_MS = 560;
 const PluginPage = lazy(() => import("./components/plugin/PluginPage.tsx"));
 const PluginsPage = lazy(() => import("./components/plugin/PluginsPage.tsx"));
 const ScriptsPage = lazy(() => import("./components/scripts/ScriptsPage.tsx"));
-const EffectsPage = lazy(() => import("./components/settings/EffectsPage.tsx"));
+const SettingsPage = lazy(() => import("./components/settings/SettingsPage.tsx"));
 const assignLocation = (url: string) => window.location.assign(url);
 
 /** Within this much of the end counts as at the bottom (rounding, a last line half shown). */
@@ -108,8 +111,8 @@ function ToEnd(p: { conv: string | undefined; sent: number; pressed: number }) {
 
 /**
  * 往返延遲 is measured all the time, for the top bar: on connecting, every PING_MS, and again when
- * the status sheet opens or closes. Not more often: each status.get makes the local end total its budgets
- * (its skills it reads at most once a minute).
+ * the status sheet opens or closes. Not more often: each status.get makes the local end read its
+ * files and keyring.
  */
 const PING_MS = 30_000;
 /** How long 已封存 · 復原 stays: longer than a toast, so a thumb on a phone is not too late. */
@@ -220,8 +223,8 @@ export function App({
   const [drawer, setDrawer] = useState(false);
   const [sheet, setSheet] = useState(false);
   // In App's state, not React's: leaving for it ends voice when it happens, as the scripts page.
-  const effectsOn = state.effects === true;
-  const setEffectsOn = (open: boolean) => dispatch({ type: "effects", open });
+  const { settings } = state;
+  const toSettings = (to: SettingsRoute | undefined) => dispatch({ type: "settings", to });
   const halo = useRef<HaloHandle>(null);
   const [effectSettings] = useEffectSettings();
   // What the desktop's context and model sheets drop from.
@@ -280,8 +283,24 @@ export function App({
   const reachable = live && state.relay.online;
   useWikiRequests(socket, state.wiki, toWiki, reachable);
   const toPlugin = useCallback((e: PluginEvent) => dispatch({ type: "plugin", e }), []);
-  const askPlugin = usePluginRequests(socket, state.plugin, toPlugin, reachable, assign);
+  const askPlugin = usePluginRequests(
+    socket,
+    state.plugin,
+    toPlugin,
+    reachable,
+    settings === "home",
+    assign,
+  );
   const toScripts = useCallback((e: ScriptsEvent) => dispatch({ type: "scripts", e }), []);
+  const [mcpAdding, setMcpAdding] = useState(false);
+  const byokOn = state.status?.byok === true;
+  const byok = useByok({
+    socket,
+    take: arrivals.take,
+    isLive: () => voiceAt(arrivals.get()).live,
+    live: reachable && byokOn,
+    wanted: settings === "home" || asProvider(settings) !== undefined,
+  });
   const decideScript = useScriptsRequests(socket, state.scripts, toScripts, reachable);
   const toDrawn = useCallback((e: DrawnEvent) => dispatch({ type: "drawn", e }), []);
   useDrawnRequests(socket, state.conv, state.items, state.drawn, toDrawn, reachable);
@@ -529,9 +548,7 @@ export function App({
   const lastModel =
     last === undefined ? undefined : modelOf({ provider: last.provider, id: last.model });
   const preset =
-    lastModel === undefined ||
-    lastModel.unusable !== undefined ||
-    providerSpend(state.status, lastModel.provider)?.stopped === true
+    lastModel === undefined || lastModel.unusable !== undefined
       ? undefined
       : { model: { provider: lastModel.provider, id: lastModel.id } };
   const chosen: typeof next = state.conv === undefined ? (next ?? preset) : undefined;
@@ -555,7 +572,6 @@ export function App({
     currentRef ??
     chosen?.model ??
     (target === undefined ? undefined : { provider: target.provider, id: target.id });
-  const spend = (provider: string) => spendOf(state.status, provider);
   // With messages, another model is a fork from a reply (M5-D14): the menu opens over that reply.
   const forkFrom = (entry: number, at: HTMLElement) => {
     forkAt.current = at;
@@ -670,27 +686,39 @@ export function App({
   /** The local end takes script.* when its status counts what waits for 入庫核可. */
   const awaiting = state.status?.scriptsAwaiting;
   const scriptsOn = awaiting !== undefined && state.scripts.open;
-  const view = effectsOn
-    ? "effects"
-    : scriptsOn
-      ? "scripts"
-      : (pluginPage ?? (wikiOn ? "wiki" : "chat"));
+  const view =
+    settings !== undefined
+      ? "settings"
+      : scriptsOn
+        ? "scripts"
+        : pluginPage === "mcp"
+          ? "settings"
+          : (pluginPage ?? (wikiOn ? "wiki" : "chat"));
   const toChat = () => {
-    setEffectsOn(false);
+    toSettings(undefined);
     if (wikiOn) toWiki({ type: "view", view: "chat" });
     if (pluginPage !== undefined) toPlugin({ type: "open", page: undefined });
     if (state.scripts.open) toScripts({ type: "open", open: false });
   };
-  const toPluginPage = (page: "mcp" | "plugins") => {
+  const toPluginPage = (page: "mcp" | "plugins", adding = false) => {
     setDrawer(false);
-    setEffectsOn(false);
+    setMcpAdding(adding);
+    toSettings(undefined);
     if (wikiOn) toWiki({ type: "view", view: "chat" });
     if (state.scripts.open) toScripts({ type: "open", open: false });
     toPlugin({ type: "open", page });
   };
+  const toSettingsPage = (to: SettingsRoute) => {
+    setDrawer(false);
+    if (pluginPage !== undefined) toPlugin({ type: "open", page: undefined });
+    if (state.scripts.open) toScripts({ type: "open", open: false });
+    toSettings(to);
+  };
+  const menuButton =
+    compact || collapsed ? { onMenu: () => (compact ? setDrawer(true) : setCollapsed(false)) } : {};
   const toScriptsPage = () => {
     setDrawer(false);
-    setEffectsOn(false);
+    toSettings(undefined);
     if (wikiOn) toWiki({ type: "view", view: "chat" });
     if (pluginPage !== undefined) toPlugin({ type: "open", page: undefined });
     toScripts({ type: "open", open: true });
@@ -735,7 +763,7 @@ export function App({
           {...(wiki.available
             ? {
                 onWiki: () => {
-                  setEffectsOn(false);
+                  toSettings(undefined);
                   if (pluginPage !== undefined) toPlugin({ type: "open", page: undefined });
                   if (state.scripts.open) toScripts({ type: "open", open: false });
                   toWiki({ type: "view", view: "wiki" });
@@ -744,7 +772,6 @@ export function App({
             : {})}
           {...(state.plugin.available
             ? {
-                onMcp: () => toPluginPage("mcp"),
                 plugins: {
                   count: state.plugin.plugins.length,
                   onOpen: () => toPluginPage("plugins"),
@@ -754,14 +781,10 @@ export function App({
           {...(awaiting === undefined
             ? {}
             : { scripts: { count: awaiting, onOpen: toScriptsPage } })}
-          onEffects={() => {
-            setDrawer(false);
-            setEffectsOn(true);
-          }}
+          onSettings={() => toSettingsPage("home")}
           onCollapse={() => (compact ? setDrawer(false) : setCollapsed(true))}
           reach={reached}
           {...(state.rtt === undefined ? {} : { rtt: state.rtt })}
-          status={state.status}
           {...(state.status?.archive === true && state.connection === "open"
             ? { archive: { blocked: archiveWhy, onArchive: (c: string) => archive(c, false) } }
             : {})}
@@ -774,13 +797,13 @@ export function App({
                     dispatch={toWiki}
                     onPicked={() => {
                       setDrawer(false);
-                      setEffectsOn(false);
+                      toSettings(undefined);
                     }}
                   />
                 ),
                 onBack: () => {
                   setDrawer(false);
-                  setEffectsOn(false);
+                  toSettings(undefined);
                   toWiki({ type: "view", view: "chat" });
                 },
               }
@@ -792,15 +815,25 @@ export function App({
             takes the focus; hidden, iPhone's VoiceOver would not read it. So the workspace stays
             exposed. */}
         <div className="workspace" ref={workspace} aria-live="off">
-          {effectsOn ? (
+          {settings !== undefined ? (
             <Suspense fallback={null}>
-              <EffectsPage
+              <SettingsPage
+                route={settings}
                 phone={phone}
-                {...(compact
-                  ? { onBack: () => setEffectsOn(false) }
-                  : collapsed
-                    ? { onMenu: () => setCollapsed(false) }
-                    : {})}
+                byok={byokOn ? byok : undefined}
+                modelsAt={state.modelsAt}
+                skills={state.status?.skills}
+                {...(state.plugin.available
+                  ? {
+                      mcp: {
+                        count: state.plugin.servers.length,
+                        onOpen: () => toPluginPage("mcp"),
+                        onAdd: () => toPluginPage("mcp", true),
+                      },
+                    }
+                  : {})}
+                {...menuButton}
+                onRoute={toSettings}
                 onPreview={(point) => halo.current?.trigger(point)}
               />
             </Suspense>
@@ -821,7 +854,9 @@ export function App({
                 kit={PLUGIN_KIT}
                 phone={phone}
                 ask={askPlugin}
-                onBack={() => toPlugin({ type: "open", page: undefined })}
+                startAdding={mcpAdding}
+                {...menuButton}
+                onBack={() => toSettingsPage("home")}
                 onServer={(server) => toPlugin({ type: "server", server })}
               />
             </Suspense>
@@ -841,9 +876,7 @@ export function App({
                   wikiOn ? "Knowledge" : state.conv === undefined ? "新對話" : titleOf(state.conv)
                 }
                 {...(wikiOn || sub === undefined ? {} : { sub })}
-                {...(compact || collapsed
-                  ? { onMenu: () => (compact ? setDrawer(true) : setCollapsed(false)) }
-                  : {})}
+                {...menuButton}
                 {...(phone && wikiOn && wiki.selected !== undefined && reachable
                   ? { onBack: wikiBack.back }
                   : {})}
@@ -917,7 +950,6 @@ export function App({
                           <ContinueHints
                             conv={current}
                             models={models}
-                            status={state.status}
                             onFork={() => {
                               const entry = forkTarget(state.items);
                               if (entry === undefined) return;
@@ -977,6 +1009,7 @@ export function App({
                             : { onEffort: () => setEffortOpen(true) })}
                           localNow={() => localNow(state, now()) ?? Date.now()}
                           {...(models === undefined ? {} : { onFork: forkFrom })}
+                          {...(byokOn ? { onProvider: toSettingsPage } : {})}
                           onSend={(text) => {
                             if (state.conv === undefined) return;
                             setSent((n) => n + 1);
@@ -1093,7 +1126,7 @@ export function App({
                         ...(wiki.available ? (["wiki"] as const) : []),
                         ...(models === undefined ? [] : (["model"] as const)),
                         ...(effort === undefined ? [] : (["effort"] as const)),
-                        ...(["new", "cost", "help"] as const),
+                        ...(["new", "help"] as const),
                       ] satisfies Builtin[]
                     }
                     {...(effort === undefined
@@ -1117,7 +1150,6 @@ export function App({
                           setContextSheet({ focus: arg });
                         else compactNow(arg === "" ? undefined : arg);
                       else if (name === "new") open(undefined);
-                      else if (name === "cost") setSheet(true);
                       // The effort control's own pick and menu (14-16, 14-21).
                       else if (name === "effort") return effortCommand(arg);
                       // As the model control: not while the local end is away.
@@ -1157,7 +1189,6 @@ export function App({
                                 label: target?.label ?? nextLabel,
                                 models,
                                 current: targetRef,
-                                spend,
                                 bound: state.conv !== undefined || busy,
                                 open: modelOpen,
                                 onOpen: setModelOpen,
@@ -1235,7 +1266,6 @@ export function App({
           <menus.ModelMenu
             models={models}
             current={currentRef}
-            spend={spend}
             fork={{ conv: state.conv, entry: forking.entry, title: titleOf(state.conv) }}
             phone={phone}
             at={forkAt}

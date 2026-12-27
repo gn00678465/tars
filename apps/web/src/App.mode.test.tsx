@@ -90,7 +90,7 @@ async function page(
       .filter((m) => m.kind === kind);
   const openSheet = () =>
     act(async () =>
-      (r.root.querySelector('[aria-label="開啟系統狀態與花費面板"]') as HTMLButtonElement).click(),
+      (r.root.querySelector('[aria-label="開啟系統狀態面板"]') as HTMLButtonElement).click(),
     );
   const modeButton = () => r.root.querySelector<HTMLButtonElement>(".tools .pill.mode");
   const open = async () => {

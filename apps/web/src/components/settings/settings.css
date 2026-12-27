@@ -1,0 +1,774 @@
+/* The settings pages, on the Remote MCP page's own classes (plugin.css) for bar, column and form. */
+.set-page h1:focus-visible {
+  outline: none;
+}
+.set-page :is(a, select):focus-visible,
+.set-modal :is(a, button, input, select):focus-visible {
+  outline: none;
+  box-shadow: var(--ring);
+}
+.set-page.phone .mcp-top,
+.mcp-page.phone .mcp-top {
+  height: 48px;
+}
+.set-page.phone .mcp-top .icon-btn,
+.mcp-page.phone .mcp-top .icon-btn {
+  width: 44px;
+  height: 44px;
+}
+.set-page.phone .mcp-title {
+  padding-inline-end: 12px;
+}
+
+.set-back,
+.set-out {
+  flex: none;
+  height: 36px;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 12px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-sm);
+  background: var(--raised);
+  color: var(--fg-2);
+  font: 500 13px var(--mono);
+  text-decoration: none;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.set-back:hover,
+.set-out:hover {
+  border-color: var(--line-strong);
+  color: var(--fg);
+}
+.set-back {
+  margin-inline: -6px 8px;
+}
+.phone .set-back {
+  height: 44px;
+  margin-inline: 0 4px;
+  padding: 0 10px;
+  border-color: transparent;
+  background: none;
+}
+.phone .set-out {
+  height: 44px;
+}
+.set-right {
+  flex: none;
+  margin-inline-start: auto;
+  display: flex;
+  align-items: center;
+}
+.phone .set-right {
+  padding-inline-end: 8px;
+}
+
+/* Sections */
+.set-section {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.set-section + .set-section {
+  margin-top: 6px;
+}
+.set-sec {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 0 4px;
+  font-size: 12px;
+  color: var(--fg-3);
+}
+.set-sec h2 {
+  margin: 0;
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--fg-2);
+}
+.set-note {
+  margin: 0;
+  padding: 0 4px;
+  font-size: 12px;
+  line-height: 1.55;
+  color: var(--fg-3);
+}
+.set-none {
+  margin: 0;
+  padding: 16px;
+  font-size: 13px;
+  line-height: 1.55;
+  color: var(--fg-3);
+}
+.set-group {
+  margin: 0;
+  font-size: 12px;
+  color: var(--fg-3);
+}
+.set-loading {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 12px;
+  padding: 24px 4px;
+  font-size: 13px;
+  color: var(--fg-2);
+}
+.set-loading p {
+  margin: 0;
+}
+
+/* Rows in a card */
+.set-card {
+  border: 1px solid var(--line);
+  border-radius: var(--r-lg);
+  background: var(--raised);
+  overflow: hidden;
+}
+.set-card.inset {
+  background: var(--bg);
+}
+.set-row {
+  width: 100%;
+  min-height: 52px;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 8px 16px;
+  border: 0;
+  background: none;
+  color: var(--fg);
+  font: 14px var(--mono);
+  text-align: start;
+  cursor: pointer;
+}
+.set-row.static {
+  cursor: default;
+}
+.set-row.deep {
+  background: var(--bg);
+}
+.set-row.warn {
+  color: var(--warn);
+}
+button.set-row:hover:not(:disabled) {
+  background: var(--raised-2);
+}
+button.set-row:disabled {
+  background: none;
+  color: var(--fg-3);
+  cursor: not-allowed;
+}
+/* Inside: the card cuts what is drawn around a row. */
+.set-card :is(.set-row, .set-model-name):focus-visible {
+  outline: none;
+  box-shadow: inset 0 0 0 2px var(--fg);
+}
+.set-card > * + *,
+.set-card > div > * + *,
+.set-models > li + li {
+  border-top: 1px solid var(--line);
+}
+.set-ic {
+  flex: none;
+  width: 28px;
+  height: 28px;
+  display: grid;
+  place-items: center;
+  border: 1px solid var(--line);
+  border-radius: var(--r-sm);
+  background: var(--raised-2);
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--fg-2);
+}
+.set-name {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.set-name.dim {
+  font-size: 13px;
+  color: var(--fg-3);
+}
+.set-value {
+  flex: none;
+  max-width: 60%;
+  font-size: 12.5px;
+  color: var(--fg-3);
+  font-variant-numeric: tabular-nums;
+}
+.set-chev {
+  flex: none;
+  color: var(--fg-3);
+}
+
+/* A provider's page */
+.set-provider {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding-bottom: 14px;
+  border-bottom: 1px solid var(--line);
+}
+.set-provider b {
+  font-size: 16px;
+  font-weight: 600;
+}
+.set-provider p {
+  margin: 2px 0 0;
+  font-size: 13px;
+  color: var(--fg-2);
+}
+.set-provider .dot {
+  display: inline-block;
+  margin-inline-end: 8px;
+  vertical-align: 1px;
+}
+.set-badge {
+  flex: none;
+  width: 40px;
+  height: 40px;
+  display: grid;
+  place-items: center;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--r);
+  background: var(--raised-2);
+  font-size: 14px;
+  font-weight: 600;
+}
+.set-live {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.set-live:empty {
+  display: none;
+}
+
+.set-find {
+  padding: 8px 16px;
+}
+.set-search {
+  position: relative;
+}
+.set-search > svg {
+  position: absolute;
+  top: 50%;
+  left: 12px;
+  translate: 0 -50%;
+  color: var(--fg-3);
+  pointer-events: none;
+}
+.set-search .mcp-input {
+  padding-inline: 38px 40px;
+}
+.set-search input::-webkit-search-cancel-button {
+  display: none;
+}
+.set-search .mcp-icon-btn {
+  position: absolute;
+  top: 0;
+  right: 0;
+}
+
+.set-models {
+  margin: 0;
+  padding: 0;
+  max-height: 352px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  list-style: none;
+}
+.set-model {
+  position: relative;
+  display: flex;
+  align-items: center;
+  padding-inline-end: 16px;
+}
+/* The whole row opens the model's details; the switch lies over it. */
+.set-model-name::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+}
+.set-model .set-switch {
+  z-index: 1;
+}
+.set-page.phone .set-model {
+  padding-inline-end: 0;
+}
+.set-page.phone .set-model .set-chev {
+  display: none;
+}
+.set-model:hover {
+  background: var(--raised-2);
+}
+.set-model-name {
+  flex: 1;
+  min-width: 0;
+  min-height: 44px;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+  padding: 8px 4px 8px 16px;
+  border: 0;
+  background: none;
+  color: var(--fg);
+  font: 14px var(--mono);
+  text-align: start;
+  cursor: pointer;
+}
+.set-model-name.off {
+  color: var(--fg-3);
+}
+.set-label {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.set-guard {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  padding: 10px 16px;
+  background: var(--warn-soft);
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--warn);
+}
+.set-guard span {
+  flex: 1 1 220px;
+}
+
+.set-switch {
+  flex: none;
+  width: 70px;
+  height: 44px;
+  display: grid;
+  place-items: center;
+  padding: 0;
+  border: 0;
+  border-radius: var(--r-sm);
+  background: none;
+  cursor: pointer;
+}
+.set-switch span {
+  width: 38px;
+  height: 22px;
+  display: flex;
+  align-items: center;
+  padding: 2px;
+  border: 1px solid var(--line-strong);
+  border-radius: 999px;
+  background: var(--bg);
+}
+.set-switch span::before {
+  content: "";
+  width: 16px;
+  height: 16px;
+  border-radius: 999px;
+  background: var(--fg-2);
+  transition: translate var(--t-fast) var(--ease-out);
+}
+.set-switch[aria-checked="true"] span {
+  border-color: var(--ok);
+  background: var(--ok);
+}
+.set-switch[aria-checked="true"] span::before {
+  translate: 16px 0;
+  background: var(--ink);
+}
+.set-switch:is(:disabled, [aria-disabled="true"]) {
+  background: none;
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+.set-switch:focus-visible {
+  outline: none;
+  box-shadow: inset 0 0 0 2px var(--fg);
+}
+
+.set-advanced {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 14px 16px;
+  background: var(--bg);
+}
+.set-advanced .set-note {
+  padding: 0;
+}
+.set-endpoint {
+  display: flex;
+  gap: 8px;
+}
+.set-url {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+}
+.set-url > span {
+  flex: none;
+  display: grid;
+  place-items: center;
+  padding: 0 10px;
+  border: 1px solid var(--line-strong);
+  border-inline-end: 0;
+  border-radius: var(--r-sm) 0 0 var(--r-sm);
+  background: var(--raised-2);
+  font-size: 13px;
+  color: var(--fg-3);
+}
+.set-url .mcp-input {
+  border-radius: 0 var(--r-sm) var(--r-sm) 0;
+}
+.set-endpoint .mcp-btn {
+  height: 40px;
+  padding: 0 16px;
+}
+.set-key {
+  display: flex;
+  gap: 8px;
+}
+.set-key .mcp-btn {
+  height: 40px;
+}
+.set-page .mcp-input[aria-invalid="true"],
+.set-modal .mcp-input[aria-invalid="true"] {
+  border-color: var(--warn);
+}
+
+.set-status {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  padding: 9px 12px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-sm);
+  background: var(--raised);
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--fg-2);
+}
+.set-status .dot {
+  flex: none;
+  translate: 0 -1px;
+}
+.set-status.ok {
+  border-color: color-mix(in srgb, var(--ok) 45%, transparent);
+}
+.set-status.warn {
+  border-color: color-mix(in srgb, var(--warn) 45%, transparent);
+  background: var(--warn-soft);
+  color: var(--warn);
+}
+.set-tip {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 6px;
+  font-size: 12.5px;
+  line-height: 1.55;
+  color: var(--fg-2);
+}
+.set-tip p {
+  margin: 0;
+}
+.set-tip a {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--fg);
+  text-underline-offset: 3px;
+}
+.set-picked {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 12px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-sm);
+  background: var(--bg);
+  font-size: 13.5px;
+}
+
+/* Skills */
+.set-skill-text {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.set-skill-head {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+}
+.set-skill-sub {
+  overflow: hidden;
+  font-size: 12.5px;
+  color: var(--fg-3);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.set-skill-more {
+  margin: 0;
+  padding: 14px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  border-top: 1px solid var(--line);
+  background: var(--bg);
+  font-size: 13px;
+  line-height: 1.6;
+}
+.set-skill-more[hidden] {
+  display: none;
+}
+.set-skill-more > div {
+  display: grid;
+  grid-template-columns: 76px 1fr;
+  gap: 12px;
+}
+.set-skill-more dt {
+  color: var(--fg-3);
+}
+.set-skill-more dd {
+  margin: 0;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.phone .set-skill-more > div {
+  grid-template-columns: 1fr;
+  gap: 2px;
+}
+
+.set-modal[data-slot] {
+  width: 100%;
+  max-width: min(520px, 100% - 32px);
+  max-height: calc(100dvh - 32px);
+  display: flex;
+  flex-direction: column;
+  gap: 0;
+  padding: 0;
+  overflow: hidden;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--r-lg);
+  background: var(--raised);
+  box-shadow: 0 24px 64px rgb(0 0 0 / 72%);
+  color: var(--fg);
+  font: 13px var(--mono);
+}
+.set-modal.phone[data-slot] {
+  max-width: none;
+  translate: none;
+  box-shadow: none;
+}
+.set-modal.sheet[data-slot] {
+  inset: auto 0 0;
+  max-height: calc(100dvh - 48px);
+  border-width: 1px 0 0;
+  border-radius: var(--r-lg) var(--r-lg) 0 0;
+}
+.set-modal.full[data-slot] {
+  inset: 0;
+  height: 100dvh;
+  max-height: none;
+  border: 0;
+  border-radius: 0;
+  background: var(--bg);
+}
+.set-modal-head {
+  flex: none;
+  min-height: 52px;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 8px 8px 8px 16px;
+  border-bottom: 1px solid var(--line);
+}
+.set-modal-head:has(> .mcp-icon-btn:first-child) {
+  padding-inline-start: 8px;
+}
+.set-modal-title {
+  flex: 1;
+  min-width: 0;
+}
+.set-modal-title h2 {
+  margin: 0;
+  font: 600 15px/1.4 var(--mono);
+  overflow-wrap: anywhere;
+}
+.set-modal-title p {
+  margin: 0;
+  font-size: 12px;
+  color: var(--fg-3);
+  overflow-wrap: anywhere;
+}
+.set-modal-body {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 16px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+.set-modal-body > * {
+  flex: none;
+}
+.set-modal-body .set-note {
+  padding: 0;
+}
+.set-modal-foot {
+  flex: none;
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  padding: 12px 16px;
+  border-top: 1px solid var(--line);
+}
+.set-modal .mcp-btn {
+  padding: 0 16px;
+}
+.set-remove {
+  margin-inline-end: auto;
+  color: var(--warn);
+}
+.phone .set-modal-foot,
+.set-modal.phone .set-modal-foot {
+  padding-bottom: max(12px, env(safe-area-inset-bottom));
+}
+.set-modal.phone .set-modal-foot .mcp-btn {
+  flex: 1;
+}
+.set-detail {
+  min-height: 52px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 6px 0;
+}
+.set-detail + .set-detail {
+  border-top: 1px solid var(--line);
+}
+.set-detail > :first-child {
+  flex: none;
+  color: var(--fg-2);
+}
+.set-detail .mcp-input {
+  width: 260px;
+  min-width: 0;
+  flex-shrink: 1;
+}
+.set-detail .set-switch {
+  margin-inline-end: -16px;
+}
+.set-seg {
+  display: flex;
+  padding: 2px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--r-sm);
+  background: var(--bg);
+}
+.set-seg button {
+  height: 32px;
+  padding: 0 14px;
+  border-radius: 5px;
+  color: var(--fg-3);
+}
+.set-seg button[aria-pressed="true"] {
+  background: var(--raised-2);
+  color: var(--fg);
+}
+.set-seg button:disabled {
+  opacity: 0.55;
+}
+.set-aliases {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 6px;
+}
+.set-select,
+.set-select select {
+  width: 100%;
+}
+.set-select select {
+  height: 40px;
+  border-radius: var(--r-sm);
+  background: var(--bg);
+  font-size: 13px;
+}
+
+.set-toasts {
+  position: absolute;
+  inset: auto 0 20px;
+  z-index: 40;
+  display: flex;
+  justify-content: center;
+  padding: 0 16px;
+  pointer-events: none;
+}
+.set-toast {
+  margin: 0;
+  max-width: 560px;
+  padding: 10px 16px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--r);
+  background: var(--raised-2);
+  box-shadow: 0 12px 32px rgb(0 0 0 / 60%);
+  font: 13px/1.5 var(--mono);
+  color: var(--fg);
+}
+
+/* A finger's 44px, and text the keyboard goes to at 16px (iOS zooms in under that). */
+.set-page.phone :is(.mcp-btn, .mcp-input, .set-select select),
+.set-modal.phone :is(.mcp-btn, .mcp-input, .set-seg button, .set-select select) {
+  height: 44px;
+}
+.set-page.phone .mcp-input,
+.set-modal.phone :is(.mcp-input, .set-select select) {
+  font-size: 16px;
+}
+.set-modal.phone .mcp-icon-btn,
+.set-page.phone .set-search .mcp-icon-btn {
+  width: 44px;
+  height: 44px;
+}
+.set-page.phone .set-endpoint {
+  flex-direction: column;
+}
+.set-page.phone .set-row {
+  padding-inline: 14px;
+}
+.set-page.phone .set-model-name {
+  min-height: 52px;
+  padding-inline-start: 14px;
+}
+.set-modal.phone .set-tip a {
+  min-height: 44px;
+}
+.set-modal.phone .set-detail .mcp-input {
+  width: 58%;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .set-switch span::before {
+    transition: none;
+  }
+}
+@media (forced-colors: active) {
+  .set-switch[aria-checked="true"] span::before {
+    background: CanvasText;
+  }
+}

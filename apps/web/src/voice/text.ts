@@ -52,11 +52,11 @@ export function failureText(reason: VoiceFailure | undefined, detail: string | u
     case "no_key":
       return "本機端沒有 Gemini 金鑰，語音沒有開始。";
     case "budget_stopped":
-      return "Gemini 的花費已到停止線，語音沒有開始。";
+      return "Gemini 已達本機設定的用量上限，語音沒有開始。";
     case "daily_cap":
-      return "Gemini 今天的花費已到每日上限，語音沒有開始。";
+      return "Gemini 今天已達本機設定的每日用量上限，語音沒有開始。";
     case "budget_unreadable":
-      return "本機端讀不到花費紀錄，語音沒有開始。";
+      return "本機端讀不到用量紀錄，語音沒有開始。";
     case "auth":
       return "Gemini 不接受這把金鑰，請在電腦檢查 Gemini 金鑰。";
     case "rate_limit":
@@ -72,7 +72,7 @@ export function failureText(reason: VoiceFailure | undefined, detail: string | u
     case "bad_response":
       return "Gemini 回了無法讀取的內容。";
     case "local_error":
-      return "本機端讀寫設定、金鑰或花費紀錄時出錯，語音已停止。";
+      return "本機端讀寫設定、金鑰或用量紀錄時出錯，語音已停止。";
     case undefined:
       return "語音轉文字失敗。";
   }

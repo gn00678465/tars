@@ -38,7 +38,7 @@ tars serve ── 用戶端憑證（mTLS）──> <LINK_HOST>/link ──┘
 | 5   | Cloudflare 控制台 | 在 Worker 的「網域」加兩個自訂網域：`<APP_HOST>`、`<LINK_HOST>`。替 `<LINK_HOST>` 開 mTLS（主機清單**只放它**），加 WAF 規則擋沒有憑證的請求（見下面「用戶端憑證的 WAF 規則」）     |
 | 6   | Cloudflare 控制台 | 在網域既有的封鎖規則裡，替這兩台主機加國別的例外（見下面「封鎖規則的例外」）                                                                                                        |
 | 7   | 終端              | 填 `config.toml` 的 `[link]`（見下面「本機端的設定」），`tars link status` 顯示「[link]：齊全」                                                                                     |
-| 8   | 終端              | `tars llm key set <provider>`（已設過的不用重做）、`tars models refresh`、填價目、啟用模型                                                                                          |
+| 8   | 終端              | `tars llm key set <provider>`（已設過的不用重做）、`tars models refresh`、啟用模型。金鑰與模型也可以等第 10 步後在網頁的「設定」做                                                  |
 | 9   | 終端              | 入庫通知腳本，設 `[notify]`（範本在 `examples/scripts/bark-push/`）                                                                                                                 |
 | 10  | 終端              | `tars serve`。另開一個終端跑 `tars serve status`，每一項都正常。登入網頁一次，確認日誌裡登入的期限和第 1 步設的值相符（見下面「Access 的原則與登入期限」）                          |
 
@@ -490,7 +490,7 @@ node tools/visual/font.ts
 
 - 契約是 M5-D19：網站只提供 JetBrains Mono 的兩個 woff2（latin、latin-ext），中文只用字型堆疊裡的系統字型（`"JetBrains Mono", "Noto Sans CJK TC", "Noto Sans TC", "PingFang TC", "Microsoft JhengHei", ui-monospace, monospace`）。
 - 建置的 `assets/` 只能有兩個 `jetbrains-mono-*.woff2`，有其他 woff2 就失敗。
-- 空狀態、對話、知識庫、核准卡、MCP 設定（Plugin 的 CSS）在兩種寬度各開一個新的瀏覽器環境，沒有快取。
+- 空狀態、對話、知識庫、核准卡、Remote MCP（Plugin 的 CSS，從「設定」的 mcp 進入）在兩種寬度各開一個新的瀏覽器環境，沒有快取。
 - 每頁量：
   - woff2 的請求數與位元組：最多 2 個，而且都是 JetBrains Mono。
   - 一行 Latin 與一行中文實際用的字體（CDP 的 platform fonts）：Latin 只用網站的 JetBrains Mono；中文由系統字型畫，不能用其他網站字型。
@@ -533,7 +533,7 @@ cd apps/web
 node tools/visual/wiki.ts
 ```
 
-- 從側欄的 Knowledge 進入（手機先按 ☰，清單在抽屜裡）。側欄的鍵盤操作：從「回到對話」按 Tab 到選中的分類，Shift+Tab 依序回到「回到對話」、MCP 設定、Knowledge；方向鍵、Home、End 換分類；再按 Tab 到第一頁。焦點框四邊完整，包括桌面回到對話後「最近項目」的第一列。M5 的側欄按鈕用 box-shadow 的 `--ring`，工具量外層減內層的寬度。手機搜尋框至少 44 px、不存在的相關頁對比至少 4.5:1、來源面板開啟時焦點在面板內，Esc 後回到來源標記。
+- 從側欄的 Knowledge 進入（手機先按 ☰，清單在抽屜裡）。側欄的鍵盤操作：從「回到對話」按 Tab 到選中的分類，Shift+Tab 依序回到「回到對話」、設定、Plugin、Knowledge；方向鍵、Home、End 換分類；再按 Tab 到第一頁。焦點框四邊完整，包括桌面回到對話後「最近項目」的第一列。M5 的側欄按鈕用 box-shadow 的 `--ring`，工具量外層減內層的寬度。手機搜尋框至少 44 px、不存在的相關頁對比至少 4.5:1、來源面板開啟時焦點在面板內，Esc 後回到來源標記。
 - 回到對話：開著一個對話時進 Knowledge，訊息不見；按「回到對話」，頂欄回到原對話、訊息重新出現、抽屜關上。
 - 回到對話的捲動位置：桌面 1440×900 與手機 390×844 各開「長對話：200 組」，把 `.thread-scroll` 的 `scrollTop` 設成 2000、等兩個 animation frame 加 300 ms 後記下 `scrollHeight`；進 Knowledge 再按「回到對話」，同樣等待後 `scrollTop` 與 2000 相差不超過 2 px，`scrollHeight` 和進 Knowledge 前相差不超過 2 px。工具印出兩次的實測值。
 - 手機的返回（`src/wiki/history.ts`）：
@@ -551,8 +551,8 @@ node tools/visual/wiki.ts
 - 光環（`src/halo/`）只疊一層半透明的色環在畫面上，不截圖頁面，也不扭曲或分色。有 WebGL2 時用 shader，沒有時用 2D canvas。WebGL2 的 context 失效後，下一次播放改用 2D canvas。canvas 用 `hidden` 屬性顯示與隱藏，`pointer-events: none`、`aria-hidden`，平常不建 context，也不跑 rAF。繪圖在 `engine.ts`，是另外的 chunk，掛上時就先載入。
 - 減少動態效果時，光環縮短到 600 ms、強度減半、半徑不動，邊框也不閃。
 - 要讓某個邊框在光環經過時亮起，加 `data-halo-border`。邊框平常不是 `--line` 時，另外設 `--halo-base-border`。每一幀的亮度由 `engine.ts` 寫進 `--halo-glint`，這是 CSP 規則唯一的 CSSOM 例外，`ui.test.ts` 鎖住只有這個屬性、只在這個檔案。
-- 設定頁分成兩個領域：「光環特效」（配色、光環起點、預覽）與「語音輸入」（轉寫模式）。領域與各組的對應寫在 `EffectsPage.tsx` 的 `DOMAINS`，版面從它畫出來；之後改成左側選單時只換外層版面。
-- 這些設定存在瀏覽器的 localStorage，key 是 `tars.effects.v1`，不經過本機端。欄位壞掉或缺少時，那一欄回到預設（aurora、bottom-arc、SMART）。改了欄位的意思就換 key 的版本號。另一個分頁改了或清空 localStorage，這一頁的 `useEffectSettings()` 也會更新。
+- 「設定」是一個首頁加子頁，畫面在 `src/components/settings/`，目前開哪一頁是 `state.settings`（`src/settings/route.ts`）。mcp 那一列開的是 Plugin 的頁面，返回時回到設定首頁。
+- 主題設定（配色、光環起點、預覽）與語音輸入（轉寫模式）存在瀏覽器的 localStorage，key 是 `tars.effects.v1`，不經過本機端。欄位壞掉或缺少時，那一欄回到預設（aurora、bottom-arc、SMART）。改了欄位的意思就換 key 的版本號。另一個分頁改了或清空 localStorage，這一頁的 `useEffectSettings()` 也會更新。
 - 其他程式讀設定用 `src/settings/effects.ts` 的 `readEffects()` 或 `useEffectSettings()`。播放光環用 App 裡 `ShockwaveHalo` 的 ref：`trigger(point?)`，`point` 是視窗座標，mic-radial 從那裡擴散；沒給時從底部掃上來。
 
 改了 `src/halo/`、`src/components/settings/` 或 App 掛光環的位置之後跑：
@@ -562,8 +562,16 @@ cd apps/web
 node tools/visual/halo.ts
 ```
 
-- 系統要求深色與淺色各跑一次（頁面固定是深色，`html.dark`）。從側欄進設定、按「預覽」：播放中只有一個 canvas 顯示，對讀屏隱藏、不接指標，點下面的選項照常有效；播完兩個 canvas 都隱藏，沒有殘留的閃光。選的配色與起點重新載入後還在。手機寬度不橫向溢位。平板寬度（900 px）抽屜收起後，設定頁有返回鍵，按下回到對話。桌面收合側欄後，設定頁有「展開對話列表」，展開側欄後選新對話回到對話。減少動態效果時 600 ms 內播完。在 375、767、768、1023、1024、1440 px，兩個領域標題依序出現、兩側有分隔線，讀屏只看到一個 h1、兩個 h2、三個 h3（分隔線不念），不橫向溢位，返回或展開對話列表能回到對話。Tab 依「光環特效 → 語音輸入」經過各組，組內方向鍵換選項。CSP 違規或 page error 都算失敗。
+- 系統要求深色與淺色各跑一次（頁面固定是深色，`html.dark`）。從側欄進設定、開「主題設定」、按「預覽」：播放中只有一個 canvas 顯示，對讀屏隱藏、不接指標，點下面的選項照常有效；播完兩個 canvas 都隱藏，沒有殘留的閃光。選的配色與起點重新載入後還在。手機寬度不橫向溢位。平板寬度（900 px）的「← 設定」回到設定首頁，從抽屜選新對話回到對話。桌面收合側欄後，主題設定有「展開對話列表」，展開側欄後選新對話回到對話。減少動態效果時 600 ms 內播完。在 375、767、768、1023、1024、1440 px，「光環特效」標題兩側有分隔線，讀屏只看到一個 h1、一個 h2、兩個 h3（分隔線不念），不橫向溢位，從抽屜或展開對話列表能回到對話。Tab 依「配色 → 光環起點」經過各組，組內方向鍵換選項。CSP 違規或 page error 都算失敗。
 - 截圖在 `.visual/halo/`：設定頁（含上面六種寬度），以及四種配色與兩種起點播放中的樣子。
+
+### 供應商、金鑰與模型
+
+- 本機端在 `status` 回報 `byok: true` 時，「設定」才列出供應商。舊版本機端沒有這一欄，那幾列就不出現。
+- 金鑰只放在輸入框的 DOM 裡（`KeyField.tsx`），不進 React state、`localStorage` 或 `sessionStorage`。送出前向本機端要一次性的公鑰（`byok.seal`），用 `jose` 加密成 JWE（ECDH-ES、A256GCM）再送，見 `src/byok/seal.ts`。Worker 只轉送密文。
+- `src/byok/useByok.ts` 送請求並等回應：每次寫入後重讀 `byok.get`，60 秒沒有回應或中途斷線時，畫面說「不確定」，不說成功或失敗。
+- 本機端設金鑰後不會自己更新模型清單，所以網頁在金鑰通過後再送 `byok.models.refresh`。OpenRouter 只加入使用者指定的模型。
+- 改了這些之後跑 `bun run e2e:web`（repo 根目錄）。它的假本機端（`tools/e2e/local-end.ts`）用真的 P-256 私鑰解開 JWE，並檢查金鑰沒有出現在送出的訊息、儲存區或畫面的 HTML。
 
 ## 手動驗收
 

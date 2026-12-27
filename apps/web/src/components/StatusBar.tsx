@@ -1,13 +1,10 @@
 import type { WireStatus } from "@tars/protocol";
 import { useId } from "react";
 import { about, contextPct, type State, versionText } from "../state.ts";
-import { PriceNotices, PriceTable, priceButtonText } from "./Prices.tsx";
 import { Icon } from "./Icon.tsx";
 import { Panel } from "./Panel.tsx";
 import { timeText } from "./time.ts";
 import "./shell.css";
-
-type Provider = WireStatus["providers"][number];
 
 const LABEL: Record<string, string> = {
   anthropic: "Anthropic",
@@ -16,55 +13,6 @@ const LABEL: Record<string, string> = {
   openrouter: "OpenRouter",
 };
 export const providerName = (name: string) => LABEL[name] ?? name;
-const label = (p: Provider) => providerName(p.name);
-const level = (p: Provider) =>
-  p.stopped || p.spentUsd >= p.stopUsd ? "error" : p.spentUsd >= p.warnUsd ? "warn" : "ok";
-
-/**
- * How a provider counts its spending, as status says: per UTC month or since the start. A local
- * end older than period says neither, and the page says 本期.
- */
-export const periodName = (p: Pick<Provider, "period">) =>
-  p.period === "month" ? "本月" : p.period === "cumulative" ? "累計" : "本期";
-
-/** The figure with its period; 估 unless status says it is the bill's alone (tars cost adjust). */
-export const spendFigure = (p: Provider) =>
-  `${periodName(p)} ${p.spentUsd.toFixed(2)} / ${p.quotaUsd.toLocaleString("en-US")} USD${
-    p.estimated === false ? "" : " 估"
-  }`;
-
-/**
- * A provider's spending beside its models in the model menus: the figure, or, past its stop
- * threshold, that threshold as a share of the quota, since its models cannot be used then.
- */
-export function providerSpend(
-  status: WireStatus | undefined,
-  name: string,
-): { readonly text: string; readonly stopped: boolean } | undefined {
-  const p = status?.providers.find((x) => x.name === name);
-  if (p === undefined) return undefined;
-  if (level(p) === "error")
-    return {
-      text: `已達停用門檻（${Math.round((p.stopUsd / p.quotaUsd) * 100)}%）`,
-      stopped: true,
-    };
-  return { text: spendFigure(p), stopped: false };
-}
-
-const usd = (n: number) => `$${Number.isInteger(n) ? n : n.toFixed(2)}`;
-
-/**
- * The sidebar's 本月花費 ／ 預算 (mobile-10): the providers status counts per month, summed. A
- * provider counted since the start, or by a local end that does not say, is not this month's, so
- * with no monthly one there is no line.
- */
-export function monthSpendText(status: WireStatus | undefined): string | undefined {
-  const month = status?.providers.filter((p) => p.period === "month") ?? [];
-  if (month.length === 0) return undefined;
-  const spent = month.reduce((n, p) => n + p.spentUsd, 0);
-  const budget = month.reduce((n, p) => n + p.quotaUsd, 0);
-  return `本月花費 $${spent.toFixed(2)} ／ 預算 ${usd(budget)}`;
-}
 
 /** Whether the local end can be reached, for the status dot and the sidebar's foot. */
 export type Reach = "online" | "connecting" | "offline";
@@ -138,25 +86,8 @@ export function certTag(
 }
 
 /**
- * What in the status sheet needs the owner's eye: a provider past a threshold, a price to
- * confirm, the certificate. Stopping wins over warning. ⋯ carries it as a warn dot.
- */
-function sheetWarning(state: State): string | undefined {
-  const { status, catalog } = state;
-  const providers = status?.providers ?? [];
-  const stopped = providers.find((p) => level(p) === "error");
-  if (stopped !== undefined) return `${label(stopped)} 已達停用門檻`;
-  const warned = providers.find((p) => level(p) === "warn");
-  if (warned !== undefined)
-    return `${label(warned)} 已用 ${Math.round((warned.spentUsd / warned.quotaUsd) * 100)}%`;
-  if (status?.pricesWarn === true) return priceButtonText(status, catalog) ?? "價目表過期";
-  const cert = certTag(status);
-  return cert === undefined || cert.tone === "" ? undefined : cert.text;
-}
-
-/**
  * The top bar (mobile-01, desktop-01): ☰ while the sidebar is not shown, the conversation's name
- * (from 768px up over its model and effort), and ⋯ for the status and spending sheet. The dot goes
+ * (from 768px up over its model and effort), and ⋯ for the status sheet. The dot goes
  * with ☰: where the sidebar shows, its foot says the same.
  */
 export function TopBar(props: {
@@ -169,13 +100,14 @@ export function TopBar(props: {
   onMenu?: () => void;
   /** A phone reading a page of the knowledge base: back to where it was opened from. */
   onBack?: () => void;
-  /** ⋯: opens the status and spending sheet. */
+  /** ⋯: opens the status sheet. */
   onMore: () => void;
   /** Whether that sheet is open. */
   moreOpen: boolean;
 }) {
   const r = reach(props.state);
-  const warning = sheetWarning(props.state);
+  const cert = certTag(props.state.status);
+  const warning = cert === undefined || cert.tone === "" ? undefined : cert.text;
   const warningId = useId();
   const { connection, need } = props.state;
   return (
@@ -207,7 +139,7 @@ export function TopBar(props: {
       <button
         className="icon-btn more"
         type="button"
-        aria-label="開啟系統狀態與花費面板"
+        aria-label="開啟系統狀態面板"
         aria-haspopup="dialog"
         aria-expanded={props.moreOpen}
         {...(warning === undefined ? {} : { "aria-describedby": warningId })}
@@ -240,24 +172,20 @@ export function StatusSheet(props: {
   return (
     <Panel
       phone={props.phone}
-      title="花費、模型清單與價目表（唯讀）"
+      title="系統狀態"
       titleId="sheet-title"
-      wide
       onClose={props.onClose}
       foot={
-        <>
-          <span>模型啟用、單價與額度只能在本機終端修改</span>
-          <div className="sheet-foot-actions">
-            {context === undefined || props.onCompact === undefined ? null : (
-              <button className="sg-btn" type="button" onClick={props.onCompact}>
-                開啟壓縮
-              </button>
-            )}
-            <button className="sg-btn" type="button" onClick={props.onClose}>
-              關閉
+        <div className="sheet-foot-actions">
+          {context === undefined || props.onCompact === undefined ? null : (
+            <button className="sg-btn" type="button" onClick={props.onCompact}>
+              開啟壓縮
             </button>
-          </div>
-        </>
+          )}
+          <button className="sg-btn" type="button" onClick={props.onClose}>
+            關閉
+          </button>
+        </div>
       }
     >
       <div className="provider-group">
@@ -279,34 +207,6 @@ export function StatusSheet(props: {
           </span>
         </div>
       </div>
-      <div className="provider-group">
-        <div className="provider-group-head">
-          <span>三家 Provider 花費</span>
-        </div>
-        {status === undefined ? (
-          <div className="model-option">
-            <span>還沒有收到本機端的狀態</span>
-          </div>
-        ) : (
-          status.providers.map((p) => {
-            const l = level(p);
-            return (
-              <div className="model-option" key={p.name}>
-                <span>
-                  {label(p)}
-                  {l === "error" ? <span className="sg-tag error">已達停用門檻</span> : null}
-                  {l === "warn" ? <span className="sg-tag warn">已過提醒門檻</span> : null}
-                </span>
-                <span className="mono">{spendFigure(p)}</span>
-              </div>
-            );
-          })
-        )}
-      </div>
-      {status === undefined ? null : <PriceNotices status={status} catalog={props.state.catalog} />}
-      {props.state.catalog === undefined || props.state.catalog.entries.length === 0 ? null : (
-        <PriceTable catalog={props.state.catalog} warns={status?.prices ?? []} />
-      )}
       {context === undefined ? null : (
         <div className="provider-group">
           <div className="provider-group-head">
@@ -348,15 +248,6 @@ export function StatusSheet(props: {
               </span>
             </div>
           )}
-          {/* A local end older than prices says only that some are old. */}
-          {status.pricesWarn && status.prices === undefined ? (
-            <div className="task-notice warn">
-              <div className="task-notice-body">
-                <div className="task-notice-title">價目表過期</div>
-                <div className="task-notice-desc">請在本機終端更新模型清單與價目。</div>
-              </div>
-            </div>
-          ) : null}
         </div>
       )}
     </Panel>

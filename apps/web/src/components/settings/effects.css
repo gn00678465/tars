@@ -4,11 +4,7 @@
   gap: 18px;
 }
 
-.fx-domain + .fx-domain {
-  margin-top: 10px;
-}
-
-.fx-page.phone .fx-domain {
+.set-page.phone .fx-domain {
   gap: 16px;
 }
 
@@ -29,7 +25,7 @@
   border-top: 1px solid var(--line-strong);
 }
 
-.fx-page .mcp-sec h3 {
+.set-page .mcp-sec h3 {
   margin: 0;
   font: inherit;
 }
@@ -44,7 +40,7 @@
   grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
 }
 
-.fx-page.phone .fx-choices.swatches {
+.set-page.phone .fx-choices.swatches {
   grid-template-columns: repeat(2, minmax(0, 1fr));
 }
 
@@ -84,46 +80,64 @@
   gap: 10px;
 }
 
+/* Greys, not the halo's own colours: colour here is a state only (DESIGN.md). 預覽 shows them. */
 .fx-swatch {
   height: 36px;
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 2px;
+  padding: 3px;
+  border: 1px solid var(--line-strong);
   border-radius: var(--r-sm);
+  background: var(--bg);
+}
+.fx-swatch i {
+  border-radius: 3px;
+  background: var(--fg-3);
+}
+.fx-swatch[data-palette="aurora"] i:nth-child(1),
+.fx-swatch[data-palette="spark"] i:nth-child(1) {
+  background: var(--side);
+}
+.fx-swatch:is([data-palette="halo"], [data-palette="frost"]) i:nth-child(1) {
+  background: var(--raised-2);
+}
+.fx-swatch:is([data-palette="aurora"], [data-palette="spark"]) i:nth-child(2) {
+  background: var(--line-strong);
+}
+.fx-swatch[data-palette="frost"] i:nth-child(2),
+.fx-swatch[data-palette="halo"] i:nth-child(3),
+.fx-swatch:is([data-palette="aurora"], [data-palette="spark"]) i:nth-child(4) {
+  background: var(--fg-2);
+}
+.fx-swatch:is([data-palette="halo"], [data-palette="frost"]) i:nth-child(4),
+.fx-swatch[data-palette="spark"] i:nth-child(3) {
+  background: var(--fg);
 }
 
-.fx-swatch[data-palette="aurora"] {
-  background: linear-gradient(
-    135deg,
-    rgb(80 140 255),
-    rgb(160 110 255),
-    rgb(255 110 180),
-    rgb(255 190 140)
-  );
+.fx-now {
+  margin: 0;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 40px;
+  padding: 9px 14px;
+  border: 1px solid var(--line);
+  border-radius: var(--r);
+  background: var(--raised);
+  font-size: 12px;
+  color: var(--fg-2);
 }
-.fx-swatch[data-palette="halo"] {
-  background: linear-gradient(
-    135deg,
-    rgb(255 150 60),
-    rgb(255 190 70),
-    rgb(255 225 120),
-    rgb(255 245 210)
-  );
+.fx-now .dot {
+  flex: none;
 }
-.fx-swatch[data-palette="frost"] {
-  background: linear-gradient(
-    135deg,
-    rgb(80 220 175),
-    rgb(70 195 225),
-    rgb(180 240 150),
-    rgb(235 255 245)
-  );
+.fx-count {
+  margin-inline-start: auto;
+  flex: none;
+  color: var(--fg-3);
 }
-.fx-swatch[data-palette="spark"] {
-  background: linear-gradient(
-    135deg,
-    rgb(140 100 255),
-    rgb(200 130 255),
-    rgb(255 200 110),
-    rgb(255 235 170)
-  );
+.set-page.phone .fx-now {
+  flex-wrap: wrap;
 }
 
 .fx-text {
@@ -167,7 +181,7 @@
   bottom: 14px;
 }
 
-.fx-page.phone .fx-choice {
+.set-page.phone .fx-choice {
   min-height: 56px;
 }
 

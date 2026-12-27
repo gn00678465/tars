@@ -255,18 +255,19 @@ for (const width of ["desktop", "phone"] as const) {
       await page.locator("[role=radiogroup]:visible [role=radio][aria-checked=true]").focus();
       await page.keyboard.press("ArrowRight");
     }
-    // Shift+Tab from the category: 回到對話, then the navigation (MCP 設定, then Knowledge).
+    // Shift+Tab from the category walks back through the navigation.
     await page.locator("[role=radiogroup]:visible [role=radio][aria-checked=true]").focus();
     const order: string[] = [];
     for (const [name, at] of [
       ["回到對話", BACK_TO_CHAT],
-      ["MCP 設定", 'nav[aria-label="主要導覽"] button:has-text("MCP 設定"):visible'],
+      ["設定", 'nav[aria-label="主要導覽"] button:has(> span:text-is("設定")):visible'],
+      ["Plugin", 'nav[aria-label="主要導覽"] button:has(> span:text-is("Plugin")):visible'],
       ["Knowledge", KNOWLEDGE],
     ] as const) {
       await page.keyboard.press("Shift+Tab");
       const what = (await focused(page)).text;
       order.push(what);
-      if (name !== "MCP 設定") {
+      if (name === "回到對話" || name === "Knowledge") {
         const r = await ring(
           page,
           name === "回到對話" ? join(dir, `${width}-ring-back.png`) : undefined,
@@ -276,7 +277,7 @@ for (const width of ["desktop", "phone"] as const) {
       await page.locator(at).focus();
     }
     check(
-      order.join("、") === "回到對話、MCP 設定、Knowledge",
+      order.join("、") === "回到對話、設定、Plugin1、Knowledge",
       `${where} 分類往回 Shift+Tab：${order.join("、")}`,
     );
     await page.locator("[role=radiogroup]:visible [role=radio][aria-checked=true]").focus();

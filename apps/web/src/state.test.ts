@@ -185,7 +185,7 @@ describe("state: a conversation", () => {
       s,
     );
     expect(refused.conv).toBeUndefined();
-    expect(refused.error).toBe("沒有開始：本期花費已到停用門檻");
+    expect(refused.error).toBe("沒有開始：舊版本機端的用量限制停止了這個回合，可以再送一次");
   });
 
   test("an ack that names the turn finishes the submit; a plain ack does not", () => {
@@ -825,26 +825,12 @@ describe("state: compaction (E)", () => {
   });
 });
 
-describe("state: the price table (F)", () => {
-  test("models.result keeps the catalog; an older local end's has none; a drop forgets it", () => {
-    const entry = {
-      provider: "anthropic",
-      id: "m",
-      label: "M",
-      status: "active" as const,
-    };
-    const s = run([
-      ...open,
-      server("models.result", {
-        models: [],
-        catalog: [entry],
-        catalogTotal: 3,
-        updatedAt: "2026-11-19",
-      }),
-    ]);
-    expect(s.catalog).toEqual({ entries: [entry], total: 3, updatedAt: "2026-11-19" });
-    expect(run([server("models.result", { models: [] })], s).catalog).toBeUndefined();
-    expect(run([{ type: "connection", connection: "offline" }], s).catalog).toBeUndefined();
+describe("state: the models' date", () => {
+  test("models.result says when the list was last read; an older local end does not; a drop forgets it", () => {
+    const s = run([...open, server("models.result", { models: [], updatedAt: "2026-11-19" })]);
+    expect(s.modelsAt).toBe("2026-11-19");
+    expect(run([server("models.result", { models: [] })], s).modelsAt).toBeUndefined();
+    expect(run([{ type: "connection", connection: "offline" }], s).modelsAt).toBeUndefined();
   });
 });
 
@@ -1072,7 +1058,7 @@ describe("an A2UI form's ui.submit", () => {
     expect(rejected.error).toBeUndefined();
     expect(rejected.formError).toEqual({
       callId: "call-1",
-      text: "沒有開始：本期花費已到停用門檻",
+      text: "沒有開始：舊版本機端的用量限制停止了這個回合，可以再送一次",
     });
   });
 
