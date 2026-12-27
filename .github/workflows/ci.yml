@@ -29,6 +29,7 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: "24"
+      - uses: astral-sh/setup-uv@v6
       - run: bun install --frozen-lockfile
       - run: bun run check:fast
       - run: bun run build
@@ -46,10 +47,10 @@ jobs:
         run: |
           mkdir -p "$HOME/.local/bin"
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
-          curl -fsSL "https://github.com/gitleaks/gitleaks/releases/download/v8.24.2/gitleaks_8.24.2_linux_x64.tar.gz" \
+          curl -fsSL "https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/gitleaks_8.30.1_linux_x64.tar.gz" \
             | tar -xz -C "$HOME/.local/bin" gitleaks
           curl -fsSL -o "$HOME/.local/bin/osv-scanner" \
-            "https://github.com/google/osv-scanner/releases/download/v2.0.1/osv-scanner_linux_amd64"
+            "https://github.com/google/osv-scanner/releases/download/v2.7.1/osv-scanner_linux_amd64"
           chmod +x "$HOME/.local/bin/gitleaks" "$HOME/.local/bin/osv-scanner"
       - name: Run gitleaks
         run: gitleaks dir .
@@ -67,6 +68,7 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: "24"
+      - uses: astral-sh/setup-uv@v6
       - run: bun install --frozen-lockfile
       - name: Install Chromium for Playwright
         run: ./apps/web/node_modules/.bin/playwright-core install chromium --with-deps
