@@ -6,8 +6,8 @@ import type { Provider } from "../../core/secrets.ts";
 import type { Terminal } from "../../core/terminal.ts";
 import { SLUG } from "../script/metadata.ts";
 import { activeModels, findModel, loadCatalog, type ResolvedModel } from "./catalog.ts";
-import { parseModelRef, type AgentCommandContext, type ModelRef } from "./cli.ts";
-import { usableModel } from "./start.ts";
+import { parseModelName, type AgentCommandContext, type ModelRef } from "./cli.ts";
+import { modelNamed, usableModel } from "./start.ts";
 import { loadConfig, type TarsConfig } from "./config.ts";
 import { budgetStatuses, statusLine, wikiLine, withReadDb } from "./cost-command.ts";
 import { archiveCommand, assertArchiveUsage, isArchiveCommand } from "./archive-command.ts";
@@ -70,9 +70,6 @@ interface PendingFork {
   readonly from: string;
   readonly entry?: number;
 }
-
-/** Rejections another model can get past: these say how to fork to one. */
-const FORK_HINTED: readonly RejectReason[] = ["budget_stopped", "unknown_model"];
 
 const EXIT_SIGTERM = 143;
 const RESUME_ITEMS = 10;
@@ -137,8 +134,8 @@ export function registerChat(
     .command("chat")
     .description("Talk with tars through its own loop and the provider's API.")
     .addOption(
-      new Option("--model <provider/id>", "model for a new conversation")
-        .argParser(parseModelRef)
+      new Option("--model <provider/id>", "model, or an alias of one, for a new conversation")
+        .argParser(parseModelName)
         .conflicts("resume"),
     )
     .addOption(
@@ -314,10 +311,11 @@ async function startingPoint(
     });
   const conv = opts.resume === undefined ? undefined : find(opts.resume, "接續");
   const from = opts.fork === undefined ? undefined : find(opts.fork.conv, "當分叉的來源");
-  const provider = conv?.provider ?? opts.model?.provider ?? config.chat.provider;
+  const named = opts.model === undefined ? undefined : await modelNamed(paths, opts.model);
+  const provider = conv?.provider ?? named?.provider ?? config.chat.provider;
   const { model, resolved } = await usableModel(
     provider,
-    conv?.model ?? opts.model?.id,
+    conv?.model ?? named?.id,
     config,
     paths,
     ctx,
@@ -527,7 +525,7 @@ class ChatSession {
       this.pending !== undefined
     )
       return "\n用 /new 改開一個沒有歷史的新對話";
-    if (!FORK_HINTED.includes(reason)) return "";
+    if (reason !== "unknown_model") return "";
     if (this.terminal !== undefined) return "\n用 /model <provider>/<id> 以另一個模型分叉";
     const from = this.convId ?? this.pending?.from;
     return from === undefined
@@ -662,15 +660,17 @@ class ChatSession {
    */
   private async switchModel(arg: string): Promise<void> {
     const { io } = this.ctx;
-    let ref: ModelRef;
+    let name: ModelRef | string;
     try {
-      ref = parseModelRef(arg.trim());
+      name = parseModelName(arg.trim());
     } catch {
-      return io.err("用法：/model <provider>/<id>");
+      return io.err("用法：/model <provider>/<id>，或別名");
     }
     const { config } = await loadConfig(this.paths);
+    let ref: ModelRef;
     let resolved: ResolvedModel;
     try {
+      ref = await modelNamed(this.paths, name);
       ({ resolved } = await usableModel(ref.provider, ref.id, config, this.paths, this.ctx));
     } catch (err) {
       if (!(err instanceof TarsError)) throw err;

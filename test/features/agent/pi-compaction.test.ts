@@ -128,21 +128,15 @@ describe("T16 compaction turns", () => {
     ]);
   });
 
-  test("T16 the turn cap does not apply to a compaction turn", async () => {
+  test("T16 no budget applies to a compaction turn", async () => {
     const h = await harness({ config: configWith(KEEP) });
     const convId = await twoTurns(h);
-    writeFileSync(h.paths.configFile, configWith({ ...KEEP, turn_cap_usd: 0.0001 }));
+    writeFileSync(
+      h.paths.configFile,
+      configWith({ ...KEEP, turn_cap_usd: 0.0001, daily_cap_usd: 0.0001 }),
+    );
     h.fake.reply(text("the summary"));
     expect(await compactNow(h, convId)).toMatchObject({ kind: "compacted" });
-  });
-
-  test("T16 the daily cap stops a compaction: no HTTP request, compact_failed", async () => {
-    const h = await harness({ config: configWith(KEEP) });
-    const convId = await twoTurns(h);
-    const before = h.fake.messages().length;
-    writeFileSync(h.paths.configFile, configWith({ ...KEEP, daily_cap_usd: 0.0001 }));
-    expect(await compactNow(h, convId)).toMatchObject({ kind: "failed", reason: "daily_cap" });
-    expect(h.fake.messages()).toHaveLength(before);
   });
 
   test("T16 nothing to compact: pi_task_id stays NULL, skipped", async () => {

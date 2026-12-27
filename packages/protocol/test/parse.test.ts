@@ -1,6 +1,10 @@
 import { describe, expect, test } from "bun:test";
 import {
   ARGV_ITEMS,
+  BYOK_ALIASES,
+  BYOK_LABEL_CHARS,
+  BYOK_MODEL_ID_CHARS,
+  BYOK_MODELS,
   checkClient,
   COMPACT_FOCUS_CHARS,
   DATA_KEYS,
@@ -494,5 +498,61 @@ describe("batch 4: every new field optional, each bounded", () => {
     expect(server("nack", { reason: "conv_active" })).toBe("ok");
     expect(server("status", { ...status, archive: true })).toBe("ok");
     expect(server("status", { ...status, archive: false })).toBe("bad_message");
+  });
+});
+
+describe("byok.*", () => {
+  const sent = (kind: string, change: object) => {
+    const m = CLIENT[kind] as { p: object };
+    return reason(parseClient(JSON.stringify({ ...m, p: { ...m.p, ...change } })));
+  };
+  const got = (p: object) => reason(parseServer(JSON.stringify(msg("byok.done", p, { re: ID }))));
+
+  test("a key never fits a message in the clear, either way", () => {
+    expect(sent("byok.key.set", { key: "sk-1" })).toBe("bad_message");
+    expect(sent("byok.provider.save", { key: "sk-1" })).toBe("bad_message");
+    const m = SERVER["byok.result"] as { p: { providers: object[] } };
+    const withKey = (key: object) =>
+      reason(
+        parseServer(
+          JSON.stringify({ ...m, p: { ...m.p, providers: [{ ...m.p.providers[0], key }] } }),
+        ),
+      );
+    expect(withKey({ state: "set" })).toBe("ok");
+    expect(withKey({ state: "set", last4: "ABCDE" })).toBe("bad_message");
+    expect(withKey({ state: "set", value: "sk-1" })).toBe("bad_message");
+  });
+
+  test("only the four providers; add only for OpenRouter; a save with nothing in it is refused", () => {
+    expect(sent("byok.key.delete", { provider: "mistral" })).toBe("bad_message");
+    expect(sent("byok.models.refresh", { provider: "openai" })).toBe("bad_message");
+    expect(sent("byok.models.save", { models: undefined, aliases: undefined })).toBe("bad_message");
+    expect(sent("byok.models.save", { aliases: [] })).toBe("ok");
+  });
+
+  test("a failure has a code the page knows", () => {
+    expect(got({ outcome: { kind: "failed", code: "conflict" } })).toBe("ok");
+    expect(got({ outcome: { kind: "failed", code: "whatever" } })).toBe("bad_message");
+  });
+
+  test("the longest byok.result fits a message", () => {
+    const model = {
+      provider: "openrouter",
+      id: "漢".repeat(BYOK_MODEL_ID_CHARS),
+      label: "漢".repeat(BYOK_LABEL_CHARS),
+      status: "candidate",
+      isDefault: false,
+      contextWindow: Number.MAX_SAFE_INTEGER,
+      maxOutput: Number.MAX_SAFE_INTEGER,
+      reasoning: false,
+    };
+    const m = SERVER["byok.result"] as { p: object };
+    const alias = { name: "a".repeat(32), provider: "openrouter", model: model.id };
+    const p = {
+      ...m.p,
+      models: Array(BYOK_MODELS).fill(model),
+      aliases: Array(BYOK_ALIASES).fill(alias),
+    };
+    expect(reason(parseServer(JSON.stringify({ ...m, p })))).toBe("ok");
   });
 });

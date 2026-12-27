@@ -1,7 +1,7 @@
 import { TarsError } from "./exit.ts";
 import { securityBackend } from "./keychain.ts";
 
-export const PROVIDERS = ["anthropic", "gemini", "openrouter"] as const;
+export const PROVIDERS = ["anthropic", "gemini", "openai", "openrouter"] as const;
 export type Provider = (typeof PROVIDERS)[number];
 
 // Script secrets go through secretName(), which always adds "script:", and SLUG has no colon, so a

@@ -18,12 +18,13 @@ import {
   type Usage,
 } from "./types.ts";
 
-export type CompatProvider = "gemini" | "openrouter";
+export type CompatProvider = "gemini" | "openai" | "openrouter";
 
 export interface CompatAdapterOptions {
   readonly provider: CompatProvider;
   readonly apiKey: string;
   readonly baseURL: string;
+  readonly fetch?: typeof fetch;
   readonly warn: (line: string) => void;
 }
 
@@ -51,7 +52,7 @@ export function createCompatAdapter(opts: CompatAdapterOptions): ProviderAdapter
     baseURL: opts.baseURL,
     maxRetries: 0,
     logLevel: "off",
-    fetch: unwrapArrayErrors,
+    fetch: unwrapArrayErrors(opts.fetch ?? fetch),
   });
   const { provider, apiKey } = opts;
   return {
@@ -80,23 +81,24 @@ export function createCompatAdapter(opts: CompatAdapterOptions): ProviderAdapter
  * reports "status code (no body)" and the message, the one way to tell a bad key, is lost. The
  * first element is handed to the SDK instead.
  */
-async function unwrapArrayErrors(input: string | URL | Request, init?: RequestInit) {
-  const res = await fetch(input, init);
-  if (res.ok) return res;
-  const text = await res.text();
-  let body = text;
-  try {
-    const json: unknown = JSON.parse(text);
-    if (Array.isArray(json) && json.length > 0) body = JSON.stringify(json[0]);
-  } catch {
-    // Not JSON: the SDK reports the text as it is.
-  }
-  return new Response(body, {
-    status: res.status,
-    statusText: res.statusText,
-    headers: res.headers,
-  });
-}
+const unwrapArrayErrors =
+  (send: typeof fetch) => async (input: string | URL | Request, init?: RequestInit) => {
+    const res = await send(input, init);
+    if (res.ok) return res;
+    const text = await res.text();
+    let body = text;
+    try {
+      const json: unknown = JSON.parse(text);
+      if (Array.isArray(json) && json.length > 0) body = JSON.stringify(json[0]);
+    } catch {
+      // Not JSON: the SDK reports the text as it is.
+    }
+    return new Response(body, {
+      status: res.status,
+      statusText: res.statusText,
+      headers: res.headers,
+    });
+  };
 
 // --- Request.
 
@@ -118,11 +120,12 @@ export function requestBody(req: ModelRequest, provider: CompatProvider): Record
     model: req.model,
     messages: toChatMessages(req),
     stream: true,
-    max_tokens: req.maxOutputTokens,
+    // OpenAI's reasoning models refuse the older name.
+    [provider === "openai" ? "max_completion_tokens" : "max_tokens"]: req.maxOutputTokens,
   };
   if (req.tools.length > 0) body.tools = req.tools.map(toFunctionTool);
   Object.assign(body, effortParams(req, provider));
-  if (provider === "gemini") body.stream_options = { include_usage: true };
+  if (provider !== "openrouter") body.stream_options = { include_usage: true };
   // D27: no upstream that keeps or trains on the content.
   if (provider === "openrouter") body.provider = { data_collection: "deny" };
   return body;
@@ -139,11 +142,13 @@ export const toFunctionTool = (t: ModelRequest["tools"][number]) => ({
  */
 function effortParams(req: ModelRequest, provider: CompatProvider): Record<string, unknown> {
   const level = (e: Effort) =>
-    provider === "gemini" ? { reasoning_effort: e } : { reasoning: { effort: e } };
+    provider === "openrouter" ? { reasoning: { effort: e } } : { reasoning_effort: e };
   if (req.effort === undefined) return {};
   if (req.effort !== "off") return level(req.effort);
   if (req.capabilities.thinkingTypes.includes("disabled"))
-    return provider === "gemini" ? { reasoning_effort: "none" } : { reasoning: { enabled: false } };
+    return provider === "openrouter"
+      ? { reasoning: { enabled: false } }
+      : { reasoning_effort: "none" };
   const lowest = EFFORTS.find((e) => req.capabilities.effortLevels.includes(e));
   return lowest === undefined ? {} : level(lowest);
 }
@@ -536,7 +541,7 @@ export function usageOf(
   if (total === null || cached === null || written === null || reasoning === null || cost === null)
     return undefined;
   if ((cached ?? 0) + (written ?? 0) > prompt) return undefined;
-  if (provider === "openrouter" && (reasoning ?? 0) > completion) return undefined;
+  if (provider !== "gemini" && (reasoning ?? 0) > completion) return undefined;
   if (provider === "gemini" && (total === undefined || total < prompt + completion))
     return undefined;
   const outputTokens = provider === "gemini" && total !== undefined ? total - prompt : completion;
@@ -686,7 +691,7 @@ export function listOpenRouter(raw: readonly unknown[], now: Date): ListedModel[
   });
 }
 
-/** Gemini's compatible list has only id, owned_by and display_name (P2 item 6). */
+/** Gemini's compatible list has only id, owned_by and display_name (P2 item 6), and OpenAI's not even the last. */
 export function listGemini(raw: readonly unknown[]): ListedModel[] {
   return raw.filter(isObject).flatMap((m): ListedModel[] => {
     if (typeof m.id !== "string" || m.id === "") return [];

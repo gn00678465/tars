@@ -5,10 +5,14 @@ import type { TarsPaths } from "../../core/paths.ts";
 import { PROVIDERS, type Provider } from "../../core/secrets.ts";
 import { parseHostUrl, type Hosts } from "../script/hosts.ts";
 import { isRecord, SLUG } from "../script/metadata.ts";
+import { loadProviders, type ProvidersFile } from "./endpoints.ts";
 import { ALLOWLIST, EFFORTS, type CacheTtl, type ChatConfig } from "./types.ts";
 
+/** The amounts limit only wiki sync and voice input; a conversation is not held to them. */
 export interface ProviderConfig {
   readonly enabled: boolean;
+  /** The owner's endpoint from providers.json; absent: the provider's own. */
+  readonly baseUrl?: string;
   readonly quota_usd: number;
   readonly period: "utc-month" | "total";
   readonly stop_ratio: number;
@@ -18,7 +22,18 @@ export interface ProviderConfig {
   readonly prior_spend_usd: number;
 }
 
+const DEFAULT_PROVIDER: ProviderConfig = {
+  enabled: true,
+  quota_usd: 100,
+  period: "utc-month",
+  stop_ratio: 0.95,
+  warn_ratio: 0.8,
+  daily_cap_usd: 10,
+  prior_spend_usd: 0,
+};
+
 export interface Limits {
+  /** Read so older files stay valid; no request is held to it. */
   readonly turn_cap_usd: number;
   readonly max_requests_per_turn: number;
   readonly max_output_tokens: number;
@@ -128,7 +143,8 @@ export const DEFAULT_CHAT: ChatConfig = {
 
 export const DEFAULT_WIKI: WikiConfig = { daily_cap_usd: 1, monthly_cap_usd: 10, model: "" };
 
-export const CONFIG_TEMPLATE = `[providers.anthropic]
+export const CONFIG_TEMPLATE = `# 金額只限制 wiki 同步與語音輸入，對話不受限。用 tars 設過金鑰的供應商，enabled 寫 false 也會啟用。
+[providers.anthropic]
 enabled = true
 quota_usd = 100          # 帳戶額度
 period = "utc-month"     # 或 "total"
@@ -146,6 +162,9 @@ warn_ratio = 0.80
 daily_cap_usd = 10
 prior_spend_usd = 0      # 這把金鑰在 tars 以外已經用掉的金額，從帳單頁抄
 
+[providers.openai]
+enabled = false
+
 [providers.openrouter]
 enabled = false
 quota_usd = 10           # 和 OpenRouter 上這把金鑰的額度上限一致
@@ -156,14 +175,12 @@ daily_cap_usd = 10
 prior_spend_usd = 0
 
 [limits]
-turn_cap_usd = 1
 max_requests_per_turn = 20
 max_output_tokens = 16000
 max_input_tokens = 200000
 tool_result_bytes = 16384
 approval_timeout_s = 600
-price_warn_days = 30
-price_refuse_days = 90
+price_refuse_days = 90   # wiki 同步：價目超過這麼多天沒有確認就不同步
 context_warn_ratio = 0.60
 context_compact_ratio = 0.75
 auto_compact = true
@@ -209,7 +226,7 @@ language = "zh-TW"       # BCP-47 語言代碼，例如 "zh-TW"、"en-US"
 # memos = "https://<你的主機>"
 `;
 
-/** Reads config.toml from disk on every call; a turn picks up the owner's edits. */
+/** Reads config.toml and providers.json from disk on every call; a turn picks up the owner's edits. */
 export async function loadConfig(
   paths: TarsPaths,
 ): Promise<{ config: TarsConfig; warnings: string[] }> {
@@ -229,7 +246,23 @@ export async function loadConfig(
     throw new TarsError(
       `${paths.configFile} has problems:\n${result.problems.map((p) => `  ${p}`).join("\n")}`,
     );
-  return { config: result.config, warnings: result.warnings };
+  return {
+    config: withProviders(result.config, await loadProviders(paths)),
+    warnings: result.warnings,
+  };
+}
+
+export function withProviders(config: TarsConfig, file: ProvidersFile): TarsConfig {
+  const providers = Object.fromEntries(
+    PROVIDERS.flatMap((p) => {
+      const own = config.providers[p];
+      const set = file[p];
+      const base = set?.enabled === true ? { ...(own ?? DEFAULT_PROVIDER), enabled: true } : own;
+      if (base === undefined) return [];
+      return [[p, set?.baseUrl === undefined ? base : { ...base, baseUrl: set.baseUrl }]];
+    }),
+  );
+  return { ...config, providers };
 }
 
 export function parseConfig(toml: unknown): {
@@ -429,14 +462,15 @@ function parseProvider(
 ): ProviderConfig {
   const before = problems.length;
   const f = new Fields(`providers.${name}`, table, problems);
+  const d = DEFAULT_PROVIDER;
   const cfg: ProviderConfig = {
     enabled: f.bool("enabled"),
-    quota_usd: f.positive("quota_usd"),
-    period: f.oneOf("period", ["utc-month", "total"] as const),
-    stop_ratio: f.ratio("stop_ratio"),
-    warn_ratio: f.ratio("warn_ratio"),
-    daily_cap_usd: f.positive("daily_cap_usd"),
-    prior_spend_usd: f.nonNegative("prior_spend_usd", 0),
+    quota_usd: f.positive("quota_usd", d.quota_usd),
+    period: f.oneOf("period", ["utc-month", "total"] as const, d.period),
+    stop_ratio: f.ratio("stop_ratio", d.stop_ratio),
+    warn_ratio: f.ratio("warn_ratio", d.warn_ratio),
+    daily_cap_usd: f.positive("daily_cap_usd", d.daily_cap_usd),
+    prior_spend_usd: f.nonNegative("prior_spend_usd", d.prior_spend_usd),
   };
   f.rejectUnknown();
   if (problems.length === before && cfg.warn_ratio > cfg.stop_ratio)

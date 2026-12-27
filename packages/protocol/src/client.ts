@@ -1,4 +1,11 @@
 import { z } from "zod";
+import {
+  byokKeyDelete,
+  byokKeySet,
+  byokModelsRefresh,
+  byokModelsSave,
+  byokProviderSave,
+} from "./byok.ts";
 import { envelope, id, inConv } from "./envelope.ts";
 import {
   COMPACT_FOCUS_CHARS,
@@ -184,6 +191,17 @@ export const clientMessage = z.discriminatedUnion("kind", [
    * answers bad_message, and the page says it cannot draw that call.
    */
   inConv("tool.input", toolInputRequest),
+  /**
+   * Model providers, their keys, models and aliases (byok.ts), answered by byok.result,
+   * byok.seal.result or byok.done.
+   */
+  envelope("byok.get", empty),
+  envelope("byok.seal", empty),
+  envelope("byok.key.set", byokKeySet),
+  envelope("byok.key.delete", byokKeyDelete),
+  envelope("byok.models.refresh", byokModelsRefresh),
+  envelope("byok.models.save", byokModelsSave),
+  envelope("byok.provider.save", byokProviderSave),
 ]);
 
 export type ClientMessage = z.infer<typeof clientMessage>;

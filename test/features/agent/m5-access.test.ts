@@ -5,7 +5,6 @@ import { parseClient, PROTOCOL_VERSION } from "@tars/protocol";
 import * as approvals from "../../../src/features/agent/approvals.ts";
 import { ruleFor } from "../../../src/features/agent/core/grants.ts";
 import { REUSED_NOTE } from "../../../src/features/agent/idempotency.ts";
-import { adjust } from "../../../src/features/agent/ledger.ts";
 import * as store from "../../../src/features/agent/store.ts";
 import type { ScriptApprovalFields } from "../../../src/features/agent/types.ts";
 import { wireApproval, wireLookup } from "../../../src/features/serve/wire.ts";
@@ -88,31 +87,6 @@ describe("T100 全面放行（remote）", () => {
     const { result } = await call(h, ["secret", "set", "fava"], { convId });
     expect(result).toMatchObject({ status: "refused", refusal: "not_offered" });
     expect(rows(h.db)).toEqual([]);
-  });
-
-  test("T100(e) 預算到上限 → refused／budget，沒有核准列", async () => {
-    const h = await m5Harness();
-    const convId = await fullConv(h);
-    adjust(h.db, "anthropic", 94.5, undefined, h.clock.now());
-    h.clock.set(h.clock.now().getTime() + 1);
-    h.fake.reply({
-      kind: "message",
-      usage: { output: 40000 },
-      blocks: [{ type: "tool_use", id: "tu-b", name: "tars", input: { argv: push() } }],
-    });
-    const out = await h.engine.runTurn(
-      { convId, provider: "anthropic", model: MODEL_ID, effort: "low", text: "做" },
-      h.frontend,
-      new AbortController().signal,
-    );
-    expect(out).toMatchObject({ kind: "ended", state: "failed", reason: "budget_stopped" });
-    const result = store.readItems(h.db, convId).findLast((i) => i.kind === "tool_result");
-    expect(result?.kind === "tool_result" && result.body).toMatchObject({
-      status: "refused",
-      refusal: "budget",
-    });
-    expect(rows(h.db)).toEqual([]);
-    expect(h.runs).toHaveLength(0);
   });
 
   test("T100(f) tty 的 frontend、grants 設了同一個 conv → 出卡", async () => {

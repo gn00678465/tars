@@ -508,6 +508,16 @@ describe("failureOf", () => {
 });
 
 describe("voiceStatus", () => {
+  test("Gemini at an endpoint of the owner's: that key is not for Google", async () => {
+    const config = configOf(ON);
+    const gemini = { ...config.providers.gemini!, baseUrl: "https://llm.example.com/v1" };
+    const own = { ...config, providers: { ...config.providers, gemini } };
+    expect(await voiceStatus(own, fakeSecrets({ "llm:gemini": KEY }))).toEqual({
+      ready: false,
+      reason: "not_configured",
+    });
+  });
+
   test("ready only with Gemini on and its key", async () => {
     const secrets = fakeSecrets({ "llm:gemini": KEY });
     expect(await voiceStatus(configOf(ON), secrets)).toEqual({ ready: true });

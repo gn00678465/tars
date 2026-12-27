@@ -114,7 +114,7 @@ describe("RemoteFrontend: a turn's stream", () => {
     start(fe);
     fe.emit({
       type: "notice",
-      code: "budget_warn",
+      code: "context_warn",
       data: { provider: "anthropic", long: "x".repeat(400) },
     });
     expect(hub.to(CONN_B, "notice")).toEqual([]);

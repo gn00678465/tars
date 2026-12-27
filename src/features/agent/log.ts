@@ -53,7 +53,9 @@ export type LogEvent =
   | "quarantine_poll_failed"
   | "voice"
   /** tars serve: a review the page was shown for 入庫核可, and the owner's decision on it. */
-  | "script_gate3";
+  | "script_gate3"
+  /** tars serve: a page's write to a provider's key, endpoint, models or aliases. */
+  | "byok";
 
 /**
  * No field takes free text: message bodies, tool input and output, argv, keys and a provider's

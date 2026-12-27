@@ -1,13 +1,13 @@
-import { Database } from "bun:sqlite";
 import { mkdir, readFile } from "node:fs/promises";
 import { dirname } from "node:path";
+import { BYOK_ALIAS } from "@tars/protocol";
 import { TarsError } from "../../core/exit.ts";
-import { sibling, writeFileAtomic } from "../../core/fs.ts";
+import { writeFileAtomic } from "../../core/fs.ts";
 import type { TarsPaths } from "../../core/paths.ts";
 import { PROVIDERS, type Provider } from "../../core/secrets.ts";
 import { isRecord } from "../script/metadata.ts";
 import type { Limits } from "./config.ts";
-import { isBusy } from "./db.ts";
+import { withSettingsLock } from "./settings-lock.ts";
 import { EFFORTS, type Effort, type ListedModel, type ModelReason } from "./types.ts";
 
 export const MODEL_STATUSES = ["candidate", "active", "disabled", "retired"] as const;
@@ -45,16 +45,34 @@ export interface ModelEntry {
   /** manual: the owner typed it. openrouter: refresh wrote it; it only sizes reservations. */
   readonly priceSource?: PriceSource;
   readonly pricedAt?: string;
+  /** What the owner set by hand: a refresh leaves these. */
+  readonly edited?: readonly EditedField[];
   readonly firstSeen: string;
   readonly lastSeen: string;
 }
 
-export interface Catalog {
-  readonly version: 1;
-  readonly models: readonly ModelEntry[];
+const EDITED_FIELDS = [
+  "label",
+  "contextWindow",
+  "maxOutput",
+  "effortLevels",
+  "thinkingTypes",
+] as const;
+export type EditedField = (typeof EDITED_FIELDS)[number];
+
+export interface ModelAlias {
+  readonly name: string;
+  readonly provider: Provider;
+  readonly model: string;
 }
 
-export const EMPTY_CATALOG: Catalog = { version: 1, models: [] };
+export interface Catalog {
+  readonly version: 2;
+  readonly models: readonly ModelEntry[];
+  readonly aliases: readonly ModelAlias[];
+}
+
+export const EMPTY_CATALOG: Catalog = { version: 2, models: [], aliases: [] };
 
 export class CatalogInvalid extends TarsError {
   constructor(
@@ -82,6 +100,7 @@ const ENTRY_KEYS = new Set([
   "price",
   "priceSource",
   "pricedAt",
+  "edited",
   "firstSeen",
   "lastSeen",
 ]);
@@ -102,38 +121,30 @@ export async function loadCatalog(paths: TarsPaths): Promise<Catalog> {
 export async function saveCatalog(paths: TarsPaths, catalog: Catalog): Promise<void> {
   const problems: string[] = [];
   validateModels(catalog.models, problems);
+  validateAliases(catalog.aliases, problems);
   if (problems.length > 0) throw new CatalogInvalid(paths.modelsFile, problems);
   await mkdir(dirname(paths.modelsFile), { recursive: true });
   await writeFileAtomic(paths.modelsFile, `${JSON.stringify(catalog, null, 2)}\n`);
 }
 
-const CATALOG_LOCK_WAIT_MS = 10_000;
+export const backupPath = (paths: TarsPaths) => `${paths.modelsFile}.v1.bak`;
 
-/**
- * One read-modify-write of models.json under an exclusive lock, so two `tars models` commands
- * cannot each write back a list without the other's change. The lock is a SQLite exclusive
- * transaction on a hidden sibling, which the OS releases if the process dies.
- */
-export async function updateCatalog(
+/** Call with the settings lock held. */
+export async function changeCatalog(
   paths: TarsPaths,
   change: (catalog: Catalog) => Catalog,
 ): Promise<void> {
-  await mkdir(dirname(paths.modelsFile), { recursive: true });
-  const lock = new Database(sibling(paths.modelsFile, "lock"), { create: true });
-  try {
-    lock.exec(`PRAGMA busy_timeout=${CATALOG_LOCK_WAIT_MS}`);
-    lock.exec("PRAGMA journal_mode=DELETE");
-    try {
-      lock.exec("BEGIN EXCLUSIVE; CREATE TABLE IF NOT EXISTS h(x);");
-    } catch (err) {
-      if (!isBusy(err)) throw err;
-      throw new TarsError("另一個 tars models 指令正在修改 models.json；稍後再試");
-    }
-    await saveCatalog(paths, change(await loadCatalog(paths)));
-  } finally {
-    lock.close();
-  }
+  const next = change(await loadCatalog(paths));
+  const text = await readFile(paths.modelsFile, "utf8").catch(() => undefined);
+  if (text !== undefined && (JSON.parse(text) as { version?: unknown }).version === 1)
+    await writeFileAtomic(backupPath(paths), text);
+  await saveCatalog(paths, next);
 }
+
+export const updateCatalog = (
+  paths: TarsPaths,
+  change: (catalog: Catalog) => Catalog,
+): Promise<void> => withSettingsLock(paths, () => changeCatalog(paths, change));
 
 export function parseCatalog(text: string, problems: string[]): Catalog {
   let json: unknown;
@@ -143,8 +154,8 @@ export function parseCatalog(text: string, problems: string[]): Catalog {
     problems.push(`not JSON: ${(err as Error).message}`);
     return EMPTY_CATALOG;
   }
-  if (!isRecord(json) || json.version !== 1) {
-    problems.push('"version" must be 1');
+  if (!isRecord(json) || (json.version !== 1 && json.version !== 2)) {
+    problems.push('"version" must be 1 or 2');
     return EMPTY_CATALOG;
   }
   if (!Array.isArray(json.models)) {
@@ -153,7 +164,33 @@ export function parseCatalog(text: string, problems: string[]): Catalog {
   }
   const models = json.models as ModelEntry[];
   validateModels(models, problems);
-  return { version: 1, models };
+  const aliases = json.version === 1 ? [] : json.aliases;
+  if (!Array.isArray(aliases)) {
+    problems.push('"aliases" must be an array');
+    return EMPTY_CATALOG;
+  }
+  validateAliases(aliases, problems);
+  return { version: 2, models, aliases: aliases as ModelAlias[] };
+}
+
+export const isAliasName = (name: unknown): name is string =>
+  typeof name === "string" && BYOK_ALIAS.test(name) && !PROVIDERS.some((p) => p === name);
+
+/** The model may be retired or gone: a refresh does that, and the list must still load. */
+function validateAliases(aliases: readonly unknown[], problems: string[]): void {
+  const names = new Set<unknown>();
+  aliases.forEach((raw, i) => {
+    const bad = (rule: string) => problems.push(`aliases[${i}]: ${rule}`);
+    if (!isRecord(raw)) return void bad("must be an object");
+    const { name, provider, model, ...unknown } = raw;
+    for (const k of Object.keys(unknown)) bad(`unknown field ${k}`);
+    if (!isAliasName(name)) bad("name must be lowercase letters, digits and -, and no provider's");
+    if (names.has(name)) bad("listed twice");
+    names.add(name);
+    if (!PROVIDERS.some((p) => p === provider))
+      bad(`provider must be one of ${PROVIDERS.join(", ")}`);
+    if (typeof model !== "string" || model === "") bad("model must be a non-empty string");
+  });
 }
 
 function validateModels(models: readonly unknown[], problems: string[]): void {
@@ -191,6 +228,8 @@ function validateModels(models: readonly unknown[], problems: string[]): void {
       bad(`effortLevels must be a subset of ${EFFORTS.join(", ")}`);
     if (!subsetOf(e.thinkingTypes, THINKING_TYPES))
       bad(`thinkingTypes must be a subset of ${THINKING_TYPES.join(", ")}`);
+    if (!subsetOf(e.edited, EDITED_FIELDS))
+      bad(`edited must be a subset of ${EDITED_FIELDS.join(", ")}`);
     validatePrice(e, bad);
     for (const field of ["firstSeen", "lastSeen"] as const)
       if (typeof e[field] !== "string" || !DATE.test(e[field])) bad(`${field} must be YYYY-MM-DD`);
@@ -202,10 +241,7 @@ function validatePrice(e: ModelEntry, bad: (rule: string) => void): void {
     bad(`priceSource must be one of ${PRICE_SOURCES.join(", ")}`);
   if (e.pricedAt !== undefined && (typeof e.pricedAt !== "string" || !DATE.test(e.pricedAt)))
     bad("pricedAt must be YYYY-MM-DD");
-  if (e.price === undefined) {
-    if (e.status === "active") bad("an active model needs a price");
-    return;
-  }
+  if (e.price === undefined) return;
   if (!isRecord(e.price)) return bad("price must be an object");
   for (const k of Object.keys(e.price))
     if (!PRICE_KEYS.includes(k as (typeof PRICE_KEYS)[number])) bad(`price has unknown field ${k}`);
@@ -215,7 +251,6 @@ function validatePrice(e: ModelEntry, bad: (rule: string) => void): void {
       bad(`price.${k} must be a number, 0 or more`);
   }
   const complete = BASIC_PRICES.every((k) => e.price?.[k] !== undefined);
-  if (e.status === "active" && !complete) bad(`an active model needs ${BASIC_PRICES.join(", ")}`);
   if (complete && e.pricedAt === undefined) bad("pricedAt is required with the four basic prices");
 }
 
@@ -235,8 +270,8 @@ export const daysSince = (day: string, now: Date) =>
 export type PriceState = "ok" | "stale" | "refused" | "missing";
 
 /**
- * resolve uses this too, so tars models list shows what a turn does. Only a price the owner
- * typed is refused when old: an OpenRouter price sizes reservations, never the charge.
+ * What wiki sync makes of a price, as tars models list shows it. Only one the owner typed is
+ * refused when old: an OpenRouter price sizes reservations, never the charge.
  */
 export function priceState(entry: ModelEntry, limits: Limits, now: Date): PriceState {
   if (entry.pricedAt === undefined) return "missing";
@@ -245,7 +280,7 @@ export function priceState(entry: ModelEntry, limits: Limits, now: Date): PriceS
   return age > limits.price_warn_days ? "stale" : "ok";
 }
 
-/** A model that passed resolve: every field a turn needs is there. */
+/** A model that passed resolve: every field a request needs is there. */
 export interface ResolvedModel {
   readonly provider: Provider;
   readonly id: string;
@@ -254,55 +289,25 @@ export interface ResolvedModel {
   readonly maxOutput: number;
   readonly effortLevels?: readonly Effort[];
   readonly thinkingTypes: readonly string[];
+  /** Zero for what the list has no price for: such a request is booked by its tokens alone. */
   readonly price: Price;
-  readonly pricedAt: string;
+  readonly pricedAt?: string;
 }
 
 export type Resolution =
-  | {
-      readonly ok: true;
-      readonly model: ResolvedModel;
-      readonly warn?: "prices_warn";
-      readonly priceAgeDays: number;
-    }
+  | { readonly ok: true; readonly model: ResolvedModel }
   | { readonly ok: false; readonly reason: ModelReason; readonly message: string };
 
-export function resolve(
-  catalog: Catalog,
-  provider: Provider,
-  id: string,
-  limits: Limits,
-  now: Date,
-): Resolution {
-  const entry = catalog.models.find((m) => m.provider === provider && m.id === id);
+const NO_PRICE: Price = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
+
+export function resolve(catalog: Catalog, provider: Provider, id: string): Resolution {
+  const entry = findModel(catalog, provider, id);
   const ref = `${provider}/${id}`;
   if (entry === undefined || entry.status !== "active")
     return {
       ok: false,
       reason: "unknown_model",
       message: `${ref} 不在模型清單上，或不是 active。查看：tars models list；啟用：tars models enable ${ref}`,
-    };
-  const price = entry.price ?? {};
-  // Only Anthropic requests carry cache control; the compatible endpoints have no 1h price.
-  const needs1h = limits.cache_ttl === "1h" && provider === "anthropic";
-  const complete =
-    entry.contextWindow !== undefined &&
-    entry.maxOutput !== undefined &&
-    BASIC_PRICES.every((k) => price[k] !== undefined) &&
-    (!needs1h || price.cacheWrite1h !== undefined);
-  if (!complete || entry.pricedAt === undefined)
-    return {
-      ok: false,
-      reason: "price_incomplete",
-      message: `${ref} 缺 context 視窗、輸出上限或單價${needs1h ? "（cache_ttl = 1h 要 --cache-write-1h）" : ""}。補上：tars models set ${ref} …`,
-    };
-  const state = priceState(entry, limits, now);
-  const priceAgeDays = daysSince(entry.pricedAt, now);
-  if (state === "refused")
-    return {
-      ok: false,
-      reason: "prices_stale",
-      message: `${ref} 的價目 ${priceAgeDays} 天沒有確認（上限 ${limits.price_refuse_days} 天）。到 Console 核對後執行：tars models confirm-prices --provider ${provider}`,
     };
   return {
     ok: true,
@@ -314,12 +319,42 @@ export function resolve(
       maxOutput: entry.maxOutput as number,
       ...(entry.effortLevels === undefined ? {} : { effortLevels: entry.effortLevels }),
       thinkingTypes: entry.thinkingTypes ?? [],
-      price: price as Price,
-      pricedAt: entry.pricedAt,
+      price: { ...NO_PRICE, ...entry.price },
+      ...(entry.pricedAt === undefined ? {} : { pricedAt: entry.pricedAt }),
     },
-    priceAgeDays,
-    ...(state === "stale" ? { warn: "prices_warn" as const } : {}),
   };
+}
+
+/** resolve for wiki sync, whose own budget counts in dollars: every price there, and confirmed lately. */
+export function resolvePriced(
+  catalog: Catalog,
+  provider: Provider,
+  id: string,
+  limits: Limits,
+  now: Date,
+): Resolution {
+  const r = resolve(catalog, provider, id);
+  const entry = findModel(catalog, provider, id);
+  if (!r.ok || entry === undefined) return r;
+  const ref = `${provider}/${id}`;
+  // Only Anthropic requests carry cache control; the compatible endpoints have no 1h price.
+  const needs1h = limits.cache_ttl === "1h" && provider === "anthropic";
+  const complete =
+    BASIC_PRICES.every((k) => entry.price?.[k] !== undefined) &&
+    (!needs1h || entry.price?.cacheWrite1h !== undefined);
+  if (!complete || entry.pricedAt === undefined)
+    return {
+      ok: false,
+      reason: "price_incomplete",
+      message: `${ref} 缺單價${needs1h ? "（cache_ttl = 1h 要 --cache-write-1h）" : ""}。補上：tars models set ${ref} …`,
+    };
+  if (priceState(entry, limits, now) === "refused")
+    return {
+      ok: false,
+      reason: "prices_stale",
+      message: `${ref} 的價目 ${daysSince(entry.pricedAt, now)} 天沒有確認（上限 ${limits.price_refuse_days} 天）。到 Console 核對後執行：tars models confirm-prices --provider ${provider}`,
+    };
+  return r;
 }
 
 export type ListingChange =
@@ -359,7 +394,8 @@ export function mergeListing(
         id: entry.id,
         ...(up.retiresAt ? { retiresAt: up.retiresAt } : {}),
       });
-    const next = { ...entry, ...upstreamFields(up, entry, today), lastSeen: today };
+    const status = entry.status === "retired" ? ("candidate" as const) : entry.status;
+    const next = { ...entry, status, ...upstreamFields(up, entry, today), lastSeen: today };
     if (JSON.stringify(next) !== JSON.stringify({ ...entry, lastSeen: today }))
       changes.push({ kind: "updated", id: entry.id });
     return next;
@@ -383,27 +419,32 @@ export function mergeListing(
       lastSeen: today,
     });
   }
-  return { catalog: { version: 1, models }, changes };
+  return { catalog: { ...catalog, models }, changes };
 }
 
 /**
  * label and lifecycle always; the capability fields only when upstream gave a value, and a
- * guessed one only where the entry has none, so `tars models set` is not undone. An upstream
- * price replaces only a price that came from upstream: the owner's own stays.
+ * guessed one only where the entry has none. What the owner edited stays, and an upstream price
+ * replaces only a price that came from upstream.
  */
 function upstreamFields(up: ListedModel, entry: ModelEntry | undefined, today: string) {
   const guessed = (field: "effortLevels") =>
     up.inferred?.includes(field) === true && entry?.[field] !== undefined;
   const ownPrice = entry?.price !== undefined && entry.priceSource !== "openrouter";
+  const own = (field: EditedField) => entry?.edited?.includes(field) === true;
   return {
-    label: up.label,
+    label: entry !== undefined && own("label") ? entry.label : up.label,
     ...(up.lifecycle === undefined ? {} : { lifecycle: up.lifecycle }),
-    ...(up.contextWindow === undefined ? {} : { contextWindow: up.contextWindow }),
-    ...(up.maxOutput === undefined ? {} : { maxOutput: up.maxOutput }),
-    ...(up.effortLevels === undefined || guessed("effortLevels")
+    ...(up.contextWindow === undefined || own("contextWindow")
+      ? {}
+      : { contextWindow: up.contextWindow }),
+    ...(up.maxOutput === undefined || own("maxOutput") ? {} : { maxOutput: up.maxOutput }),
+    ...(up.effortLevels === undefined || own("effortLevels") || guessed("effortLevels")
       ? {}
       : { effortLevels: up.effortLevels }),
-    ...(up.thinkingTypes === undefined ? {} : { thinkingTypes: up.thinkingTypes }),
+    ...(up.thinkingTypes === undefined || own("thinkingTypes")
+      ? {}
+      : { thinkingTypes: up.thinkingTypes }),
     ...(up.price === undefined || up.priceSource === undefined || ownPrice
       ? {}
       : { price: up.price, priceSource: up.priceSource, pricedAt: today }),

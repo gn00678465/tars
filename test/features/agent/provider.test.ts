@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { TarsError } from "../../../src/core/exit.ts";
 import {
-  baseUrlFor,
+  endpointFor,
   E2E_BASE_URL_VARS,
   loopbackUrl,
   resolveAnthropicBaseUrl,
@@ -77,12 +77,12 @@ test("each provider's fake address is announced once on stderr; the real one is 
   for (const [provider, name] of Object.entries(E2E_BASE_URL_VARS)) {
     const lines: string[] = [];
     const p = provider as keyof typeof E2E_BASE_URL_VARS;
-    expect(baseUrlFor(p, { [name]: "http://127.0.0.1:9" }, (l) => lines.push(l))).toBe(
-      "http://127.0.0.1:9",
-    );
+    expect(
+      endpointFor(p, { [name]: "http://127.0.0.1:9" }, (l) => lines.push(l), "https://own.example"),
+    ).toEqual({ url: "http://127.0.0.1:9" });
     expect(lines).toEqual([`${name} 把 ${provider} 導到 http://127.0.0.1:9`]);
     const quiet: string[] = [];
-    expect(baseUrlFor(p, {}, (l) => quiet.push(l))).toStartWith("https://");
+    expect(endpointFor(p, {}, (l) => quiet.push(l)).url).toStartWith("https://");
     expect(quiet).toEqual([]);
   }
 });

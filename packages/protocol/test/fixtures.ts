@@ -150,6 +150,27 @@ export const CLIENT: Record<string, object> = {
   }),
   "script.state": msg("script.state", { name: "bark-push", action: ACTION }),
   "tool.input": msg("tool.input", { callId: "call-1" }, { conv: ID }),
+  "byok.get": msg("byok.get", {}),
+  "byok.seal": msg("byok.seal", {}),
+  "byok.key.set": msg("byok.key.set", {
+    provider: "openai",
+    seal: ID,
+    jwe: "a..b.c.d",
+    revision: "r1",
+  }),
+  "byok.key.delete": msg("byok.key.delete", { provider: "openai", revision: "r1" }),
+  "byok.models.refresh": msg("byok.models.refresh", { provider: "openrouter", add: ["v/m"] }),
+  "byok.models.save": msg("byok.models.save", {
+    revision: "r1",
+    models: [{ provider: "openai", id: "gpt-x", active: true, label: "X", reasoning: true }],
+    aliases: [{ name: "fast", provider: "openai", model: "gpt-x" }],
+  }),
+  "byok.provider.save": msg("byok.provider.save", {
+    provider: "openai",
+    revision: "r1",
+    baseUrl: "https://llm.example.com/v1",
+    key: { seal: ID, jwe: "a..b.c.d" },
+  }),
 };
 
 export const question = {
@@ -360,6 +381,42 @@ export const SERVER: Record<string, object> = {
     { callId: "call-1", input: { kind: "parts", parts: 1 } },
     { conv: ID, re: ID },
   ),
+  "byok.result": msg(
+    "byok.result",
+    {
+      providers: [
+        {
+          id: "openai",
+          enabled: true,
+          key: { state: "set", last4: "WXYZ" },
+          baseUrl: null,
+          revision: "r1",
+        },
+      ],
+      models: [
+        {
+          provider: "openai",
+          id: "gpt-x",
+          label: "X",
+          status: "active",
+          isDefault: false,
+          contextWindow: 1000,
+          maxOutput: 100,
+          reasoning: true,
+        },
+      ],
+      modelsTotal: 1,
+      aliases: [{ name: "fast", provider: "openai", model: "gpt-x" }],
+      revision: "r1",
+    },
+    { re: ID },
+  ),
+  "byok.seal.result": msg(
+    "byok.seal.result",
+    { seal: ID, jwk: { kty: "EC", crv: "P-256", x: "x", y: "y" }, expiresAt: 1_800_000_000_000 },
+    { re: ID },
+  ),
+  "byok.done": msg("byok.done", { outcome: { kind: "ok", keyCleared: true } }, { re: ID }),
   "script.state.result": msg(
     "script.state.result",
     {
@@ -421,6 +478,14 @@ export const REQUIRED_P: Record<string, string> = {
   "text.part": "text",
   "tool.input": "callId",
   "tool.input.result": "input",
+  "byok.key.set": "jwe",
+  "byok.key.delete": "revision",
+  "byok.models.refresh": "provider",
+  "byok.models.save": "revision",
+  "byok.provider.save": "baseUrl",
+  "byok.result": "revision",
+  "byok.seal.result": "jwk",
+  "byok.done": "outcome",
 };
 
 export const TO_LOCAL: Record<string, object> = {

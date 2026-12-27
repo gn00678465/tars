@@ -9,15 +9,20 @@ import {
   daysSince,
   findModel,
   loadCatalog,
-  mergeListing,
   priceState,
   updateCatalog,
   utcDay,
-  type ListingChange,
   type Catalog,
   type ModelEntry,
   type Price,
 } from "./catalog.ts";
+import {
+  DEFAULT_CONTEXT_WINDOW,
+  DEFAULT_MAX_OUTPUT,
+  editCatalog,
+  ownerFields,
+  PROVIDER_EFFORTS,
+} from "./catalog-edit.ts";
 import {
   confirmOnTty,
   parseModelRef,
@@ -29,17 +34,10 @@ import {
 import { DEFAULT_LIMITS, loadConfig, type Limits } from "./config.ts";
 import { EFFORTS } from "./effort.ts";
 import { ProviderError } from "./provider.ts";
+import { fetchListing, refreshModels } from "./refresh.ts";
 import type { Effort, ListedModel } from "./types.ts";
 
 const THINKING_TYPES = ["enabled", "disabled", "between_tools", "adaptive"];
-const LIST_TIMEOUT_MS = 30_000;
-
-/** The levels each endpoint can be sent: Gemini answers xhigh with a 400, neither has max. */
-const PROVIDER_EFFORTS: Record<Provider, readonly Effort[]> = {
-  anthropic: EFFORTS,
-  gemini: ["low", "medium", "high"],
-  openrouter: ["low", "medium", "high", "xhigh"],
-};
 
 interface RefreshOptions {
   provider: Provider;
@@ -61,6 +59,9 @@ interface SetOptions {
   allowUnusualPrice?: boolean;
 }
 
+const notListed = (ref: ModelRef) =>
+  `${ref.provider}/${ref.id} 不在模型清單上；先執行 tars models refresh --provider ${ref.provider}`;
+
 const PRICE_OPTIONS = ["input", "output", "cacheRead", "cacheWrite", "cacheWrite1h"] as const;
 
 export function registerModelsCommands(program: Command, ctx: AgentCommandContext): void {
@@ -73,20 +74,28 @@ export function registerModelsCommands(program: Command, ctx: AgentCommandContex
   };
   const entry = (catalog: Catalog, ref: ModelRef): ModelEntry => {
     const found = findModel(catalog, ref.provider, ref.id);
-    if (found === undefined)
-      throw new TarsError(
-        `${ref.provider}/${ref.id} 不在模型清單上；先執行 tars models refresh --provider ${ref.provider}`,
-      );
+    if (found === undefined) throw new TarsError(notListed(ref));
     return found;
   };
   const replace = (catalog: Catalog, ref: ModelRef, next: (e: ModelEntry) => ModelEntry) => {
     const target = entry(catalog, ref);
-    return { version: 1 as const, models: catalog.models.map((m) => (m === target ? next(m) : m)) };
+    return { ...catalog, models: catalog.models.map((m) => (m === target ? next(m) : m)) };
   };
+
+  const setActive = (ref: ModelRef, active: boolean) =>
+    update((catalog) => {
+      const r = editCatalog(catalog, { models: [{ ...ref, active }] });
+      if (r.ok) return r.catalog;
+      const name = `${ref.provider}/${ref.id}`;
+      if (r.code === "model_retired") throw new TarsError(`${name} 已下架`);
+      if (r.code === "alias_in_use")
+        throw new TarsError(`別名 ${r.subject} 指向 ${name}；先在網頁把別名改指別的模型`);
+      throw new TarsError(notListed(ref));
+    });
 
   const models = program
     .command("models")
-    .description("The model list and prices in ~/.config/tars/models.json.");
+    .description("The model list in ~/.config/tars/models.json.");
 
   models
     .command("refresh")
@@ -102,10 +111,10 @@ export function registerModelsCommands(program: Command, ctx: AgentCommandContex
     .addHelpText(
       "after",
       `
-Anthropic and Gemini: new models join as candidate. OpenRouter lists hundreds, so only models
-already in the list are updated; --find searches upstream without writing, --add adds one.
+Anthropic, Gemini and OpenAI: new models join as candidate. OpenRouter lists hundreds, so only
+models already in the list are updated; --find searches upstream without writing, --add adds one.
 Models gone upstream become retired and lose default. OpenRouter's prices are filled in from
-upstream; prices set by hand and active status are never changed here.
+upstream; what was set by hand and active status are never changed here.
 
 Exit codes: 0 done, 1 no key, an invalid list, an --add id not upstream, a provider error or
 inside a tars session, 2 usage error.
@@ -123,39 +132,31 @@ Examples:
       if (opts.find !== undefined && opts.add.length > 0)
         throw new TarsError("--find 不寫檔，不能和 --add 一起用", EXIT.usage);
       refuseInSession(ctx.env);
-      await loadCatalog(paths());
-      const key = await ctx.secrets.get(`llm:${provider}`);
-      if (key === null)
-        throw new TarsError(`keyring 沒有 llm:${provider}；先執行 tars llm key set ${provider}`);
-      const adapter = await ctx.adapterFor(provider, key, ctx.env, ctx.io.err);
-      const listed = await adapter.listModels(AbortSignal.timeout(LIST_TIMEOUT_MS)).catch((err) => {
-        if (err instanceof ProviderError) throw new TarsError(`無法取得模型清單：${err.message}`);
-        throw err;
-      });
-      if (opts.find !== undefined) return printFound(listed, opts.find);
-      const upstream = new Set(listed.map((m) => m.id));
-      const unknown = opts.add.filter((id) => !upstream.has(id));
-      if (unknown.length > 0)
-        throw new TarsError(`上游清單沒有 ${unknown.join(", ")}；用 --find 找正確的 id`);
-      // Merged into the list as it is after the fetch, so a `models set` made meanwhile stays.
-      let changes: readonly ListingChange[] = [];
-      let unlisted = 0;
-      let added: ModelEntry[] = [];
-      await update((latest) => {
-        let listing = listed;
-        if (provider === "openrouter") {
-          const kept = new Set([
-            ...latest.models.filter((m) => m.provider === provider).map((m) => m.id),
-            ...opts.add,
-          ]);
-          listing = listed.filter((m) => kept.has(m.id));
-          unlisted = listed.length - listing.length;
-        }
-        const merged = mergeListing(latest, provider, listing, today());
-        changes = merged.changes;
-        added = opts.add.flatMap((id) => findModel(merged.catalog, provider, id) ?? []);
-        return merged.catalog;
-      });
+      const deps = {
+        paths: paths(),
+        secrets: ctx.secrets,
+        env: ctx.env,
+        adapterFor: ctx.adapterFor,
+        now: () => ctx.now(),
+        warn: (line: string) => ctx.io.err(line),
+      };
+      const noKey = `keyring 沒有 llm:${provider}；先執行 tars llm key set ${provider}`;
+      const asking = <T>(work: Promise<T>) =>
+        work.catch((err: unknown) => {
+          if (err instanceof ProviderError) throw new TarsError(`無法取得模型清單：${err.message}`);
+          throw err;
+        });
+      if (opts.find !== undefined) {
+        const found = await asking(fetchListing(deps, provider));
+        if (found === undefined) throw new TarsError(noKey);
+        return printFound(found, opts.find);
+      }
+      const r = await asking(refreshModels(deps, provider, opts.add));
+      if (r.kind === "no_key") throw new TarsError(noKey);
+      if (r.kind === "unknown")
+        throw new TarsError(`上游清單沒有 ${r.ids.join(", ")}；用 --find 找正確的 id`);
+      if (r.kind !== "ok") throw new TarsError("沒有寫入模型清單");
+      const { changes, added, unlisted } = r;
       for (const c of changes) {
         if (c.kind === "added") ctx.io.out(`added      ${provider}/${c.id} (candidate)`);
         if (c.kind === "updated") ctx.io.out(`updated    ${provider}/${c.id}`);
@@ -168,15 +169,10 @@ Examples:
             `warning: ${provider}/${c.id} 已被標為 deprecated${c.retiresAt ? `，預定 ${c.retiresAt} 下架` : ""}`,
           );
       }
-      ctx.io.out(`${listed.length} models from ${provider}`);
+      ctx.io.out(`${r.listed} models from ${provider}`);
       if (unlisted > 0) ctx.io.out(`上游另有 ${unlisted} 個模型不在清單上，用 --find 找、--add 加`);
       for (const m of added) {
         const ref = `${m.provider}/${m.id}`;
-        const missing = missingToEnable(m);
-        if (missing.length > 0)
-          ctx.io.err(
-            `${ref} 缺 ${missing.join("、")}；執行 tars models set ${ref} ${missing.map((o) => `--${o} <n>`).join(" ")}`,
-          );
         ctx.io.err(`${ref} 能關掉推理的話，加 --thinking-types disabled`);
       }
     });
@@ -227,7 +223,7 @@ Examples:
   tars models set anthropic/<id> --effort-levels low,medium,high --thinking-types adaptive,disabled
 
 Effort levels each provider takes: anthropic ${PROVIDER_EFFORTS.anthropic.join(",")}; gemini
-${PROVIDER_EFFORTS.gemini.join(",")}; openrouter ${PROVIDER_EFFORTS.openrouter.join(",")}.`,
+${PROVIDER_EFFORTS.gemini.join(",")}; openai and openrouter ${PROVIDER_EFFORTS.openrouter.join(",")}.`,
     )
     .action(async (ref: ModelRef, opts: SetOptions) => {
       const sendable = PROVIDER_EFFORTS[ref.provider];
@@ -250,12 +246,13 @@ ${PROVIDER_EFFORTS.gemini.join(",")}; openrouter ${PROVIDER_EFFORTS.openrouter.j
       const confirmed = BASIC_PRICES.every((k) => given[k] !== undefined);
       await update((catalog) =>
         replace(catalog, ref, (e) => ({
-          ...e,
-          ...(opts.label === undefined ? {} : { label: opts.label }),
-          ...(opts.contextWindow === undefined ? {} : { contextWindow: opts.contextWindow }),
-          ...(opts.maxOutput === undefined ? {} : { maxOutput: opts.maxOutput }),
-          ...(opts.effortLevels === undefined ? {} : { effortLevels: opts.effortLevels }),
-          ...(opts.thinkingTypes === undefined ? {} : { thinkingTypes: opts.thinkingTypes }),
+          ...ownerFields(e, {
+            ...(opts.label === undefined ? {} : { label: opts.label }),
+            ...(opts.contextWindow === undefined ? {} : { contextWindow: opts.contextWindow }),
+            ...(opts.maxOutput === undefined ? {} : { maxOutput: opts.maxOutput }),
+            ...(opts.effortLevels === undefined ? {} : { effortLevels: opts.effortLevels }),
+            ...(opts.thinkingTypes === undefined ? {} : { thinkingTypes: opts.thinkingTypes }),
+          }),
           ...(Object.keys(given).length === 0
             ? {}
             : { price: { ...e.price, ...given }, priceSource: "manual" as const }),
@@ -299,7 +296,7 @@ Examples:
       const changed: string[] = [];
       let confirmed = 0;
       await update((c) => ({
-        version: 1,
+        ...c,
         models: c.models.map((m) => {
           if (m.provider !== opts.provider || !shown.has(m.id)) return m;
           if (!samePrice(m.price, shown.get(m.id))) {
@@ -319,33 +316,21 @@ Examples:
 
   models
     .command("enable")
-    .description("Make a model active, once its prices and limits are filled in.")
+    .description("Make a model active, so conversations can use it.")
     .argument("<provider/id>", "the model, e.g. anthropic/<id>", parseModelRef)
     .addHelpText(
       "after",
       `
-Needs the four basic prices, the context window and the output limit (tars models set).
+A context window or output limit the provider's list does not give becomes ${DEFAULT_CONTEXT_WINDOW} or
+${DEFAULT_MAX_OUTPUT} tokens; change them with tars models set. Only wiki sync needs prices.
 
-Exit codes: 0 done, 1 something missing, retired or inside a tars session, 2 usage error.
+Exit codes: 0 done, 1 not in the list, retired or inside a tars session, 2 usage error.
 
 Examples:
   tars models enable anthropic/<id>`,
     )
     .action(async (ref: ModelRef) => {
-      await update((catalog) => {
-        const e = entry(catalog, ref);
-        if (e.status === "retired") throw new TarsError(`${ref.provider}/${ref.id} 已下架`);
-        const missing = [
-          ...BASIC_PRICES.filter((k) => e.price?.[k] === undefined).map((k) => `price.${k}`),
-          ...(e.contextWindow === undefined ? ["contextWindow"] : []),
-          ...(e.maxOutput === undefined ? ["maxOutput"] : []),
-        ];
-        if (missing.length > 0)
-          throw new TarsError(
-            `${ref.provider}/${ref.id} 缺 ${missing.join(", ")}；用 tars models set 補上`,
-          );
-        return replace(catalog, ref, (m) => ({ ...m, status: "active" }));
-      });
+      await setActive(ref, true);
       ctx.io.out(`enabled ${ref.provider}/${ref.id}`);
     });
 
@@ -356,18 +341,13 @@ Examples:
     .addHelpText(
       "after",
       `
-Exit codes: 0 done, 1 not in the list or inside a tars session, 2 usage error.
+Exit codes: 0 done, 1 not in the list, an alias names it or inside a tars session, 2 usage error.
 
 Examples:
   tars models disable anthropic/<id>`,
     )
     .action(async (ref: ModelRef) => {
-      await update((catalog) =>
-        replace(catalog, ref, (m) => {
-          const { default: _wasDefault, ...rest } = m;
-          return { ...rest, status: "disabled" };
-        }),
-      );
+      await setActive(ref, false);
       ctx.io.out(`disabled ${ref.provider}/${ref.id}`);
     });
 
@@ -392,7 +372,7 @@ Examples:
           );
         }
         return {
-          version: 1,
+          ...catalog,
           models: catalog.models.map((m) => {
             if (m.provider !== ref.provider) return m;
             const { default: _, ...rest } = m;
@@ -410,8 +390,8 @@ Examples:
     .addHelpText(
       "after",
       `
-Price state: ok; stale past price_warn_days; refused past price_refuse_days (tars chat will
-not use the model); missing without a price date.
+Price state: ok; stale past price_warn_days; refused past price_refuse_days (tars wiki sync
+will not use the model); missing without a price date. Conversations use a model in any state.
 
 Exit codes: 0 done, 1 an invalid list.
 
@@ -456,21 +436,6 @@ Examples:
 
 const PRICE_KEYS = [...BASIC_PRICES, "cacheWrite1h"] as const;
 
-const PRICE_FLAGS: Record<(typeof BASIC_PRICES)[number], string> = {
-  input: "input",
-  output: "output",
-  cacheRead: "cache-read",
-  cacheWrite: "cache-write",
-};
-
-/** The `tars models set` options an added model still needs before `enable` accepts it. */
-function missingToEnable(e: ModelEntry): string[] {
-  return [
-    ...BASIC_PRICES.filter((k) => e.price?.[k] === undefined).map((k) => PRICE_FLAGS[k]),
-    ...(e.contextWindow === undefined ? ["context-window"] : []),
-    ...(e.maxOutput === undefined ? ["max-output"] : []),
-  ];
-}
 const samePrice = (a: Partial<Price> | undefined, b: Partial<Price> | undefined) =>
   PRICE_KEYS.every((k) => a?.[k] === b?.[k]);
 

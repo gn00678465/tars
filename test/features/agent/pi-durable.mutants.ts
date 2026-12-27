@@ -56,19 +56,6 @@ interface Mutant {
 
 const MUTANTS: readonly Mutant[] = [
   {
-    id: "M1",
-    name: "guardApi 拿掉預算檢查",
-    patch: [
-      [
-        GUARD,
-        "        const r = reserve({\n          other,",
-        "        const r = { ok: true as const, capped: false, maxTokens: maxOutput, inputUsd: 0 } ?? reserve({\n          other,",
-      ],
-    ],
-    test: TURN,
-    only: "T12",
-  },
-  {
     id: "M2a",
     name: "Pi 的 retry 打開",
     // enabled alone does nothing while maxRetries is 0 (pi-durable generation.js: enabled && attempt <= maxRetries).
@@ -251,24 +238,6 @@ const MUTANTS: readonly Mutant[] = [
     ],
     test: MIGRATION,
     only: "T14a|T29 ",
-  },
-  {
-    id: "M15",
-    name: "預留拆成兩個交易",
-    patch: [
-      [
-        GUARD,
-        "    const reserved = db\n      .transaction(() => {\n        if (attempt === 1) step = store.requestSteps(db, t.turnId) + 1;\n        const r = reserve({",
-        "    const read = db.transaction(() =>\n      reserve({",
-      ],
-      [
-        GUARD,
-        "        });\n        if (!r.ok) return r;\n        const usageId = insertReserved(db, {",
-        "        }),\n    )();\n    const reserved = db\n      .transaction(() => {\n        if (attempt === 1) step = store.requestSteps(db, t.turnId) + 1;\n        const r = read;\n        if (!r.ok) return r;\n        const usageId = insertReserved(db, {",
-      ],
-    ],
-    test: TURN,
-    only: "T13",
   },
   {
     id: "M16",

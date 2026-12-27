@@ -6,7 +6,6 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import * as approvals from "../../../src/features/agent/approvals.ts";
-import { adjust } from "../../../src/features/agent/ledger.ts";
 import { CONFIG_TEMPLATE, parseConfig } from "../../../src/features/agent/config.ts";
 import type { TurnOutcome } from "../../../src/features/agent/core/engine.ts";
 import { readItems } from "../../../src/features/agent/store.ts";
@@ -194,26 +193,6 @@ describe("Auto runs the owner's listed read-only subcommands (config.toml)", () 
     // current no longer resolves to an approved version: loadApprovedScript refuses.
     writeFileSync(join(dir, "versions", VERSION, "script.py"), "# not a tars script\n");
     expect((await call(h, query)).result?.status).toBe("refused");
-    expect(rows(h.db)).toEqual([]);
-  });
-
-  test("over budget: refused before the list is looked at, nothing approved", async () => {
-    const h = await harness();
-    auto(h);
-    adjust(h.db, "anthropic", 94.5, undefined, h.clock.now());
-    h.clock.set(h.clock.now().getTime() + 1);
-    h.fake.reply({
-      kind: "message",
-      usage: { output: 40000 },
-      blocks: [{ type: "tool_use", id: "tu-b", name: "tars", input: { argv: query } }],
-    });
-    const out = await h.engine.runTurn(
-      { provider: "anthropic", model: MODEL_ID, effort: "medium", text: "查" },
-      h.frontend,
-      new AbortController().signal,
-    );
-    expect(out).toMatchObject({ kind: "ended", state: "failed", reason: "budget_stopped" });
-    expect(h.frontend.approvals).toHaveLength(0);
     expect(rows(h.db)).toEqual([]);
   });
 

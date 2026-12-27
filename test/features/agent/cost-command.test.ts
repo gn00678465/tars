@@ -65,6 +65,18 @@ describe("tars cost", () => {
           wiki: null,
         },
         {
+          provider: "openai",
+          period: "utc-month",
+          spentUsd: 0,
+          quotaUsd: 100,
+          warnUsd: 80,
+          stopUsd: 95,
+          todayUsd: 0,
+          dailyCapUsd: 10,
+          state: "ok",
+          wiki: null,
+        },
+        {
           provider: "openrouter",
           period: "total",
           spentUsd: 0,
@@ -121,10 +133,11 @@ describe("tars cost", () => {
     const { env } = setup();
     const deps = testDeps({ env });
     expect(await run(["cost"], deps)).toBe(0);
-    expect(deps.io.stdout).toHaveLength(3);
+    expect(deps.io.stdout).toHaveLength(4);
     expect(deps.io.stdout[0]).toStartWith("anthropic: ");
     expect(deps.io.stdout[1]).toStartWith("gemini: ");
-    expect(deps.io.stdout[2]).toStartWith("openrouter: ");
+    expect(deps.io.stdout[2]).toStartWith("openai: ");
+    expect(deps.io.stdout[3]).toStartWith("openrouter: ");
   });
 
   test("with a wiki.db: sync's spend is in the totals, with a line and a JSON field of its own", async () => {
@@ -133,7 +146,7 @@ describe("tars cost", () => {
     const text = testDeps({ env });
     expect(await run(["cost"], text)).toBe(0);
     // Every configured provider gets its line and its sync line; the sync ran on Anthropic.
-    expect(text.io.stdout).toHaveLength(6);
+    expect(text.io.stdout).toHaveLength(8);
     expect(text.io.stdout[0]).toContain("本期已用 0.42");
     expect(text.io.stdout[1]).toBe(
       "  其中 wiki 同步：本期 0.42；今日 0.42 / 1.00；本月 0.42 / 10.00",

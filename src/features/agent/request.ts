@@ -5,8 +5,9 @@ import type { Database } from "bun:sqlite";
 import type { Env, TarsPaths } from "../../core/paths.ts";
 import type { Provider, SecretStore } from "../../core/secrets.ts";
 import { utf8Bytes } from "./bytes.ts";
-import { loadCatalog, resolve, type ResolvedModel } from "./catalog.ts";
+import { loadCatalog, resolve, resolvePriced, type ResolvedModel } from "./catalog.ts";
 import { loadConfig, type Limits, type ProviderConfig } from "./config.ts";
+import { keyWithEndpoint } from "./endpoints.ts";
 import { recordEnd, recordEstimatedEnd, recordFailure, recordStart } from "./ledger.ts";
 import { ProviderError, type AdapterFor, type ProviderAdapter } from "./provider.ts";
 import type {
@@ -61,8 +62,6 @@ export interface Setup {
   readonly limits: Limits;
   readonly model: ResolvedModel;
   readonly adapter: ProviderAdapter;
-  readonly priceAgeDays: number;
-  readonly pricesWarn: boolean;
   /** config.toml's [chat.auto_subcommands], read with the rest each turn. */
   readonly autoSubcommands: ChatConfig["auto_subcommands"];
   /** config.toml's [hosts], read with the rest each turn. */
@@ -106,28 +105,31 @@ export interface PrepareDeps {
 /** A Setup without the old adapter: Pi's models make the requests. */
 export type ModelSetup = Omit<Setup, "adapter">;
 
-/** Config, catalog and key read fresh, the model resolved, and its adapter built. */
+/**
+ * For wiki sync: config, catalog and key read fresh, the model resolved with its prices, which
+ * sync's budget counts by, and its adapter built.
+ */
 export async function prepareModel(
   deps: PrepareDeps,
   provider: Provider,
   modelId: string,
 ): Promise<Setup | Rejected> {
-  const r = await prepare(deps, provider, modelId);
+  const r = await prepare(deps, provider, modelId, true);
   if ("kind" in r) return r;
   const { key, ...setup } = r;
   return {
     ...setup,
-    adapter: await deps.adapterFor(provider, key, deps.env, (w) => deps.warn(w)),
+    adapter: await deps.adapterFor(provider, key, deps.env, (w) => deps.warn(w), setup.cfg.baseUrl),
   };
 }
 
-/** prepareModel's checks, with the key left in deps.secrets for Pi's models to read. */
+/** For a conversation: no price is asked for, and the key stays in deps.secrets for Pi's models to read. */
 export async function prepareSetup(
   deps: Omit<PrepareDeps, "adapterFor">,
   provider: Provider,
   modelId: string,
 ): Promise<ModelSetup | Rejected> {
-  const r = await prepare(deps, provider, modelId);
+  const r = await prepare(deps, provider, modelId, false);
   if ("kind" in r) return r;
   const { key: _key, ...setup } = r;
   return setup;
@@ -137,6 +139,7 @@ async function prepare(
   deps: Omit<PrepareDeps, "adapterFor">,
   provider: Provider,
   modelId: string,
+  priced: boolean,
 ): Promise<(ModelSetup & { key: string }) | Rejected> {
   let config;
   try {
@@ -152,30 +155,32 @@ async function prepare(
   } catch (err) {
     return rejected("catalog_invalid", errorText(err));
   }
-  const cfg = config.providers[provider];
-  if (cfg === undefined || !cfg.enabled)
+  const configured = config.providers[provider];
+  if (configured === undefined || !configured.enabled)
     return rejected(
       "provider_disabled",
       `${provider} 沒有啟用：在 config.toml 的 [providers.${provider}] 設 enabled = true`,
     );
-  let key;
+  let read;
   try {
-    key = await deps.secrets.get(`llm:${provider}`);
+    read = await keyWithEndpoint(deps.paths, deps.secrets, provider);
   } catch (err) {
     // The store, not the key: the same key works once the keyring is reachable again.
     return { ...rejected("keyring_unavailable", errorText(err)), data: { provider } };
   }
+  const { key, baseUrl } = read;
   if (key === null || key === "")
     return rejected("no_key", `沒有 ${provider} 的 API 金鑰。設定：tars llm key set ${provider}`);
-  const r = resolve(catalog, provider, modelId, config.limits, deps.now());
+  const r = priced
+    ? resolvePriced(catalog, provider, modelId, config.limits, deps.now())
+    : resolve(catalog, provider, modelId);
   if (!r.ok) return rejected(r.reason, r.message);
+  const { baseUrl: _, ...cfg } = configured;
   return {
-    cfg,
+    cfg: baseUrl === undefined ? cfg : { ...cfg, baseUrl },
     limits: config.limits,
     model: r.model,
     key,
-    priceAgeDays: r.priceAgeDays,
-    pricesWarn: r.warn === "prices_warn",
     autoSubcommands: config.chat.auto_subcommands,
     hosts: config.hosts,
   };

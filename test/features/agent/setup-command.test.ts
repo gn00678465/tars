@@ -1,11 +1,18 @@
-import { describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { TarsError } from "../../../src/core/exit.ts";
 import { resolvePaths } from "../../../src/core/paths.ts";
-import { CONFIG_TEMPLATE } from "../../../src/features/agent/config.ts";
+import { CONFIG_TEMPLATE, loadConfig } from "../../../src/features/agent/config.ts";
 import { run } from "../../../src/main.ts";
+import { startKeyApi, type FakeKeyApi } from "../../fakes/key-api.ts";
 import { fakeSecrets, scriptedTerminal, tempHome, testDeps } from "../../helpers.ts";
+
+let api: FakeKeyApi;
+beforeEach(() => {
+  api = startKeyApi();
+});
+afterEach(() => api.stop());
 
 function setup(answers: (string | undefined)[] = [], extraEnv: Record<string, string> = {}) {
   const home = tempHome();
@@ -13,6 +20,7 @@ function setup(answers: (string | undefined)[] = [], extraEnv: Record<string, st
     HOME: home,
     XDG_CONFIG_HOME: join(home, "cfg"),
     TARS_DATA_DIR: join(home, "data"),
+    ...api.env,
     ...extraEnv,
   };
   const secrets = fakeSecrets();
@@ -47,6 +55,32 @@ describe("tars llm key", () => {
     expect([...deps.io.stdout, ...deps.io.stderr].join("\n")).not.toContain("sk-test-123");
   });
 
+  test("a refused key, or no answer about it, is not stored and the old one stays", async () => {
+    for (const [status, needle] of [
+      [401, "不接受這把金鑰（HTTP 401）"],
+      [503, "無法驗證金鑰（HTTP 503）"],
+    ] as const) {
+      const { deps, secrets } = setup(["sk-new-secret-value"]);
+      await secrets.set("llm:openai", "old");
+      api.answer = () => new Response("sk-new-secret-value", { status });
+      expect(await run(["llm", "key", "set", "openai"], deps)).toBe(1);
+      expect(deps.io.stderr.join("\n")).toContain(needle);
+      expect([...deps.io.stdout, ...deps.io.stderr].join("\n")).not.toContain("sk-new-secret");
+      expect(secrets.entries.get("llm:openai")).toBe("old");
+    }
+  });
+
+  test("set turns on a provider config.toml leaves off; delete undoes that", async () => {
+    const { deps, paths } = setup(["sk-test-123", "yes"]);
+    expect(await run(["config", "init"], deps)).toBe(0);
+    const enabled = async () => (await loadConfig(paths)).config.providers.openai?.enabled;
+    expect(await enabled()).toBe(false);
+    expect(await run(["llm", "key", "set", "openai"], deps)).toBe(0);
+    expect(await enabled()).toBe(true);
+    expect(await run(["llm", "key", "delete", "openai"], deps)).toBe(0);
+    expect(await enabled()).toBe(false);
+  });
+
   test("set refuses an empty key and end of input", async () => {
     for (const answer of ["   ", undefined]) {
       const { deps, secrets } = setup([answer]);
@@ -69,8 +103,8 @@ describe("tars llm key", () => {
 
   test("an unknown provider is a usage error", async () => {
     const { deps } = setup(["k"]);
-    expect(await run(["llm", "key", "set", "openai"], deps)).toBe(2);
-    expect(await run(["llm", "key", "delete", "openai"], deps)).toBe(2);
+    expect(await run(["llm", "key", "set", "mistral"], deps)).toBe(2);
+    expect(await run(["llm", "key", "delete", "mistral"], deps)).toBe(2);
   });
 
   test("set and delete are refused inside a tars session", async () => {
@@ -97,7 +131,12 @@ describe("tars llm key", () => {
     const { deps, secrets } = setup([], { TARS_IN_SESSION: "1" });
     await secrets.set("llm:anthropic", "sk-secret-value");
     expect(await run(["llm", "key", "status"], deps)).toBe(0);
-    expect(deps.io.stdout).toEqual(["anthropic\t已設定", "gemini\t未設定", "openrouter\t未設定"]);
+    expect(deps.io.stdout).toEqual([
+      "anthropic\t已設定",
+      "gemini\t未設定",
+      "openai\t未設定",
+      "openrouter\t未設定",
+    ]);
     expect(deps.io.stdout.join("\n")).not.toContain("sk-secret-value");
   });
 });

@@ -1,5 +1,5 @@
 import type { Database } from "bun:sqlite";
-import { afterEach, describe, expect, spyOn, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import { cpSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import {
@@ -17,6 +17,7 @@ import {
   type WireStatus,
   VOICE_SAMPLE_RATE,
 } from "@tars/protocol";
+import type { ByokOutcome, ByokResult, ByokSealResult } from "@tars/protocol";
 import { readDrawnView } from "@tars/protocol/ui-view";
 import { utcDay } from "../../../src/features/agent/catalog.ts";
 import type { ProviderConfig } from "../../../src/features/agent/config.ts";
@@ -46,6 +47,8 @@ import {
 } from "../../../apps/web/src/components/view/screens.sample.ts";
 import { seedTurn } from "../agent/db-fixture.ts";
 import { tempHome, testDeps } from "../../helpers.ts";
+import { goodKey, startKeyApi, type FakeKeyApi } from "../../fakes/key-api.ts";
+import { sealed } from "./byok-fixture.ts";
 import {
   configWith,
   engineHarness,
@@ -1692,22 +1695,6 @@ describe("conv.compact: the terminal's /compact from a page", () => {
     expect(items()).toBe(before);
   });
 
-  test("at the stop line: refused by the budget before any request, with the figures", async () => {
-    const { s, conv, items } = await opened();
-    const before = items();
-    const requests = s.h.fake.messages().length;
-    adjust(s.db, "anthropic", 99, undefined, s.h.clock.now());
-    await s.msg(CONN_A, "conv.compact", {}, { conv });
-    await done(s);
-    expect(s.hub.to(CONN_A, "compact").at(-1)?.p).toMatchObject({
-      state: "failed",
-      reason: "budget_stopped",
-      data: { provider: "anthropic", stopUsd: 95 },
-    });
-    expect(s.h.fake.messages()).toHaveLength(requests);
-    expect(items()).toBe(before);
-  });
-
   test("a conversation that does not exist, and a short one with nothing to replace", async () => {
     const s = await setup();
     await s.ready(CONN_A);
@@ -1740,19 +1727,18 @@ describe("status and models.result: period, estimate, prices, the table", () => 
     expect(provider()).toMatchObject({ spentUsd: 12.5, estimated: false });
   });
 
-  test("status: which models' prices need confirming, and how many candidates wait", async () => {
+  test("status: how many candidates wait, byok, and nothing about old prices or a spent budget", async () => {
     const s = await setup();
+    adjust(s.db, "anthropic", 99, undefined, s.h.clock.now());
     writeCatalog(s.h.paths, [
-      { ...MODEL_ENTRY, pricedAt: "2026-10-10" },
-      { ...MODEL_ENTRY, id: "fresh", default: false },
+      { ...MODEL_ENTRY, pricedAt: "2026-01-10" },
       { ...MODEL_ENTRY, id: "seen", default: false, status: "candidate" },
     ]);
     await s.ready(CONN_A);
     const p = s.hub.to(CONN_A, "status").at(-1)?.p as WireStatus;
-    expect(p.prices).toEqual([
-      { provider: "anthropic", model: MODEL_ENTRY.id, ageDays: 40, state: "stale" },
-    ]);
-    expect([p.candidates, p.retired, p.pricesWarn]).toEqual([1, 0, true]);
+    expect(p.prices).toBeUndefined();
+    expect([p.candidates, p.retired, p.pricesWarn, p.byok]).toEqual([1, 0, false, true]);
+    expect(p.providers.map((b) => b.stopped)).not.toContain(true);
   });
 
   test("models.result: the whole list as a read-only table, without asking a provider", async () => {
@@ -3334,5 +3320,197 @@ describe("voice", () => {
     const bad = await s.msg(CONN_A, "voice.start", { mode: "LOUD" });
     expect(reason(reply(s, CONN_A, bad))).toBe("bad_message");
     expect(fake.conns).toEqual([]);
+  });
+});
+
+describe("byok.*", () => {
+  const KEY = "sk-MARKER-openai-key-9876";
+  const OWN = "https://llm.example.com/v1";
+  let api: FakeKeyApi;
+  beforeEach(() => {
+    api = startKeyApi();
+  });
+  afterEach(() => api.stop());
+
+  async function ready() {
+    const s = await setup();
+    Object.assign(s.env, api.env);
+    await s.ready(CONN_A);
+    const answer = async (kind: string, p: unknown = {}, conn = CONN_A) => {
+      const id = await s.msg(conn, kind, p);
+      await until(() => reply(s, conn, id) !== undefined);
+      return reply(s, conn, id) as ServerMessage;
+    };
+    const get = async () => (await answer("byok.get")).p as ByokResult;
+    const revision = async (id: string) =>
+      (await get()).providers.find((p) => p.id === id)?.revision ?? "";
+    const seal = async (conn = CONN_A) => (await answer("byok.seal", {}, conn)).p as ByokSealResult;
+    const outcome = async (kind: string, p: unknown, conn = CONN_A) =>
+      ((await answer(kind, p, conn)).p as { outcome?: ByokOutcome }).outcome;
+    return { s, answer, get, revision, seal, outcome };
+  }
+
+  test("a key set from the page: checked, stored, shown by its last four, and in no frame, log or file", async () => {
+    const t = await ready();
+    const set = {
+      ...(await sealed(await t.seal(), { provider: "openai", key: KEY })),
+      provider: "openai",
+      revision: await t.revision("openai"),
+    };
+    expect(await t.outcome("byok.key.set", set)).toEqual({ kind: "ok" });
+    expect(await t.s.h.secrets.get("llm:openai")).toBe(KEY);
+    expect((await t.get()).providers.find((p) => p.id === "openai")).toMatchObject({
+      enabled: true,
+      key: { state: "set", last4: "9876" },
+      baseUrl: null,
+    });
+    expect(await t.outcome("byok.key.set", set)).toMatchObject({ code: "seal_invalid" });
+    const { paths } = t.s.h;
+    const everything = [
+      JSON.stringify(t.s.hub.sent),
+      JSON.stringify(t.s.frames),
+      JSON.stringify(t.s.log.lines),
+      Buffer.from(t.s.db.serialize()).toString("latin1"),
+      ...[paths.modelsFile, paths.configFile, join(paths.config, "providers.json")].map((f) =>
+        readFileSync(f, "utf8"),
+      ),
+    ];
+    for (const text of everything) expect(text).not.toContain("MARKER");
+    allValid(t.s);
+  });
+
+  test("a refused key: the outcome says so without the provider's words, and the old key stays", async () => {
+    const t = await ready();
+    await t.s.h.secrets.set("llm:openai", "old-key");
+    api.answer = () => new Response(`bad ${KEY}`, { status: 401 });
+    const set = await sealed(await t.seal(), { provider: "openai", key: KEY });
+    const revision = await t.revision("openai");
+    expect(await t.outcome("byok.key.set", { ...set, provider: "openai", revision })).toEqual({
+      kind: "failed",
+      code: "key_rejected",
+      status: 401,
+    });
+    expect(await t.s.h.secrets.get("llm:openai")).toBe("old-key");
+    expect(JSON.stringify(t.s.hub.sent)).not.toContain("MARKER");
+  });
+
+  test("a one-time key is the connection's own, and for the provider and endpoint sealed with it", async () => {
+    const t = await ready();
+    await t.s.ready(CONN_B);
+    const revision = await t.revision("openai");
+    const p = { provider: "openai", revision };
+    const other = await sealed(await t.seal(CONN_B), { provider: "openai", key: KEY });
+    expect(await t.outcome("byok.key.set", { ...p, ...other })).toMatchObject({
+      code: "seal_invalid",
+    });
+    const gemini = await sealed(await t.seal(), { provider: "gemini", key: KEY });
+    expect(await t.outcome("byok.key.set", { ...p, ...gemini })).toMatchObject({
+      code: "seal_invalid",
+    });
+    const key = await sealed(await t.seal(), { provider: "openai", key: KEY, baseUrl: OWN });
+    const elsewhere = { ...p, baseUrl: "https://evil.example.com/v1", key };
+    expect(await t.outcome("byok.provider.save", elsewhere)).toMatchObject({
+      code: "seal_invalid",
+    });
+    expect(api.requests).toEqual([]);
+    expect(await t.s.h.secrets.get("llm:openai")).toBeNull();
+  });
+
+  test("a login that ends while the key is checked: nothing written, nothing said to it", async () => {
+    const t = await ready();
+    await t.s.open(CONN_B, "short");
+    await t.s.msg(CONN_B, "hello", {});
+    const set = await sealed(await t.seal(CONN_B), { provider: "openai", key: KEY });
+    const revision = await t.revision("openai");
+    api.answer = (r) => {
+      t.s.timers.advance(2_000);
+      return goodKey(r);
+    };
+    await t.s.msg(CONN_B, "byok.key.set", { ...set, provider: "openai", revision });
+    await until(() => api.requests.length === 1);
+    // The next request's answer comes after the first has ended.
+    api.answer = goodKey;
+    const again = await sealed(await t.seal(), { provider: "gemini", key: KEY });
+    const p = { ...again, provider: "gemini", revision: await t.revision("gemini") };
+    expect(await t.outcome("byok.key.set", p)).toEqual({ kind: "ok" });
+    expect(await t.s.h.secrets.get("llm:openai")).toBeNull();
+    expect(t.s.hub.to(CONN_B, "byok.done")).toEqual([]);
+  });
+
+  test("the endpoint moves: the old key is cleared, a stale page is a conflict, a private host refused", async () => {
+    const t = await ready();
+    await t.s.h.secrets.set("llm:openai", KEY);
+    const revision = await t.revision("openai");
+    const save = (baseUrl: string) =>
+      t.outcome("byok.provider.save", { provider: "openai", revision, baseUrl });
+    expect(await save("https://10.0.0.1/v1")).toMatchObject({ code: "invalid_url" });
+    expect(await save(OWN)).toEqual({ kind: "ok", keyCleared: true });
+    expect(await save(OWN)).toMatchObject({ code: "conflict" });
+    expect(await t.outcome("byok.key.delete", { provider: "openai", revision })).toMatchObject({
+      code: "conflict",
+    });
+  });
+
+  test("models and aliases: saved together, broadcast; an alias holds its model on", async () => {
+    const t = await ready();
+    const model = { provider: "anthropic", id: MODEL_ENTRY.id };
+    const alias = { name: "fast", provider: "anthropic", model: MODEL_ENTRY.id };
+    const { revision } = await t.get();
+    const save = { revision, models: [{ ...model, label: "Mine" }], aliases: [alias] };
+    const before = t.s.hub.to(CONN_A, "status").length;
+    expect(await t.outcome("byok.models.save", save)).toEqual({ kind: "ok" });
+    await until(() => t.s.hub.to(CONN_A, "status").length > before);
+    const now = await t.get();
+    expect(now.aliases).toEqual([alias as ByokResult["aliases"][number]]);
+    expect(now.models[0]).toMatchObject({ label: "Mine", status: "active" });
+    expect(await t.outcome("byok.models.save", save)).toMatchObject({ code: "conflict" });
+    const off = { revision: now.revision, models: [{ ...model, active: false }] };
+    expect(await t.outcome("byok.models.save", off)).toEqual({
+      kind: "failed",
+      code: "alias_in_use",
+      subject: "fast",
+    });
+  });
+
+  test("refresh takes in the provider's list; without a key it says so", async () => {
+    const t = await ready();
+    expect(await t.outcome("byok.models.refresh", { provider: "openai" })).toEqual({
+      kind: "failed",
+      code: "no_key",
+    });
+    await t.s.h.secrets.set("llm:openai", KEY);
+    api.answer = () => Response.json({ data: [{ id: "gpt-x", object: "model" }] });
+    expect(await t.outcome("byok.models.refresh", { provider: "openai" })).toEqual({
+      kind: "ok",
+      refreshed: { added: 1, updated: 0, retired: 0 },
+    });
+    expect((await t.get()).models.at(-1)).toMatchObject({ id: "gpt-x", status: "candidate" });
+    api.answer = () => new Response("", { status: 401 });
+    expect(await t.outcome("byok.models.refresh", { provider: "openai" })).toMatchObject({
+      code: "key_rejected",
+    });
+  });
+
+  test("a second request while one runs is busy; the first still ends", async () => {
+    const t = await ready();
+    await t.s.h.secrets.set("llm:openai", KEY);
+    let release = () => {};
+    const held = new Promise<void>((done) => (release = done));
+    api.answer = async (r) => {
+      await held;
+      return goodKey(r);
+    };
+    const first = await t.s.msg(CONN_A, "byok.models.refresh", { provider: "openai" });
+    expect(reason(await t.answer("byok.get"))).toBe("busy");
+    release();
+    await until(() => reply(t.s, CONN_A, first) !== undefined);
+    expect(reply(t.s, CONN_A, first)?.kind).toBe("byok.done");
+  });
+
+  test("a settings file that does not read: local_error, and why only in the log", async () => {
+    const t = await ready();
+    writeFileSync(t.s.h.paths.modelsFile, "{");
+    expect(await t.outcome("byok.get", {})).toEqual({ kind: "failed", code: "local_error" });
+    expect((await t.answer("byok.get")).kind).toBe("byok.done");
   });
 });

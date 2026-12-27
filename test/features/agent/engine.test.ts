@@ -312,18 +312,19 @@ describe("critical user journeys", () => {
     expect(h.frontend.notices()).toContain("blocked");
   });
 
-  test("CUJ 6: a quota at the stop line refuses the message and writes nothing", async () => {
-    const h = await harness();
-    adjust(h.db, "anthropic", 94.99, undefined, h.clock.now());
-    const before = counts(h.db);
-    const out = await runTurn(h, "hi");
-    expect(out).toMatchObject({
-      kind: "rejected",
-      reason: "budget_stopped",
-      data: { provider: "anthropic", period: "month", spentUsd: 94.99, stopUsd: 95, quotaUsd: 100 },
+  test("CUJ 6: a conversation goes on past the quota, and its tokens are booked", async () => {
+    const h = await harness({
+      config: configWith({ daily_cap_usd: 0.0001, turn_cap_usd: 0.0001 }),
     });
-    expect(counts(h.db)).toEqual(before);
-    expect(h.fake.messages()).toHaveLength(0);
+    adjust(h.db, "anthropic", 200, undefined, h.clock.now());
+    h.fake.reply(toolUse("tu1", "tars", { argv: ["script", "list"] }), text("ok"));
+    const out = ended(await runTurn(h, "hi"));
+    expect(out.state).toBe("completed");
+    expect(toolResults(h, out.convId).map((r) => r.status)).toEqual(["done"]);
+    expect(rows(h.db, "SELECT state, output_tokens > 0 AS o FROM usage")).toEqual([
+      { state: "final", o: 1 },
+      { state: "final", o: 1 },
+    ]);
   });
 
   test("CUJ 7a: aborting a running child interrupts it and aborts the turn", async () => {
@@ -379,14 +380,19 @@ describe("critical user journeys", () => {
     expect(ended(await runTurn(h, "again", { convId: first.convId })).state).toBe("completed");
   });
 
-  test("CUJ 8: prices past 90 days refuse; past 30 days warn", async () => {
-    const h = await harness({ model: { pricedAt: "2026-08-01" } });
-    expect(await runTurn(h, "hi")).toMatchObject({ kind: "rejected", reason: "prices_stale" });
-    writeCatalog(h.paths, [{ ...MODEL_ENTRY, pricedAt: "2026-10-01" }]);
+  test("CUJ 8: a model with no price, or one long unconfirmed, is used without a word", async () => {
+    const h = await harness({ model: { pricedAt: "2020-01-01" } });
     h.fake.reply(text("ok"));
     ended(await runTurn(h, "hi"));
-    const warn = h.frontend.events.find((e) => e.type === "notice" && e.code === "prices_warn");
-    expect(warn).toMatchObject({ data: { days: 49 } });
+    const { price: _p, pricedAt: _d, priceSource: _s, ...unpriced } = MODEL_ENTRY;
+    writeCatalog(h.paths, [unpriced]);
+    h.fake.reply(text("ok"));
+    ended(await runTurn(h, "hi"));
+    expect(h.frontend.events.filter((e) => e.type === "notice")).toEqual([]);
+    expect(rows(h.db, "SELECT cost_usd > 0 AS paid, output_tokens > 0 AS o FROM usage")).toEqual([
+      { paid: 1, o: 1 },
+      { paid: 0, o: 1 },
+    ]);
   });
 
   test("CUJ 9: every request of a turn carries the conversation's level", async () => {
@@ -436,60 +442,12 @@ describe("rejections", () => {
     expect(h.fake.messages()).toHaveLength(0);
   });
 
-  test("the daily cap says when it is counted afresh: the next UTC midnight", async () => {
-    const h = await harness({ config: configWith({ daily_cap_usd: 0.0001 }) });
-    const now = h.clock.now();
-    const out = await runTurn(h, "hi");
-    expect(out).toMatchObject({
-      kind: "rejected",
-      reason: "daily_cap",
-      data: {
-        provider: "anthropic",
-        dailyCapUsd: 0.0001,
-        resetAt: Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() + 1),
-      },
-    });
-  });
-
   test("an invalid models.json refuses the message and leaves no turn", async () => {
     const h = await harness();
     writeFileSync(h.paths.modelsFile, "{ not json");
     const before = counts(h.db);
     expect(await runTurn(h, "hi")).toMatchObject({ kind: "rejected", reason: "catalog_invalid" });
     expect(counts(h.db)).toEqual(before);
-  });
-
-  test("wiki sync's spend at the stop line refuses the message", async () => {
-    const h = await harness();
-    h.otherSpend = { period: 95, today: 0, rawToday: 0, rawMonth: 0 };
-    expect(await runTurn(h, "hi")).toMatchObject({ kind: "rejected", reason: "budget_stopped" });
-    expect(h.fake.messages()).toHaveLength(0);
-  });
-
-  test("an unreadable wiki.db refuses the message before any turn exists", async () => {
-    const h = await harness();
-    const before = counts(h.db);
-    h.otherSpend = undefined;
-    expect(await runTurn(h, "hi")).toMatchObject({
-      kind: "rejected",
-      reason: "budget_unreadable",
-    });
-    expect(counts(h.db)).toEqual(before);
-    expect(h.fake.messages()).toHaveLength(0);
-  });
-
-  test("wiki.db turning unreadable mid-turn ends the turn as failed, never left running", async () => {
-    const h = await harness();
-    const emit = h.frontend.emit;
-    h.frontend.emit = (e) => {
-      emit(e);
-      if (e.type === "item" && e.item.kind === "tool_result") h.otherSpend = undefined;
-    };
-    h.fake.reply(toolUse("tu1", "skill_load", { name: "demo" }));
-    const out = ended(await runTurn(h, "hi"));
-    expect(out).toMatchObject({ state: "failed", reason: "budget_unreadable" });
-    expect(rows(h.db, "SELECT state FROM turns")).toEqual([{ state: "failed" }]);
-    expect(h.fake.messages()).toHaveLength(1);
   });
 
   test("a config edited between turns applies to the next one", async () => {
@@ -643,49 +601,6 @@ describe("retries and provider failures", () => {
 });
 
 describe("tools, approvals and the budget", () => {
-  test("budget reached at a tars call: refused, the rest skipped, turn failed", async () => {
-    const h = await harness();
-    adjust(h.db, "anthropic", 94.5, undefined, h.clock.now());
-    advance(h, 1);
-    h.fake.reply({
-      kind: "message",
-      usage: { output: 40000 },
-      blocks: [
-        { type: "tool_use", id: "tu1", name: "skill_load", input: { name: "demo" } },
-        { type: "tool_use", id: "tu2", name: "tars", input: { argv: ["script", "list"] } },
-        { type: "tool_use", id: "tu3", name: "tars", input: { argv: ["cost"] } },
-      ],
-    });
-    const out = ended(await runTurn(h, "hi"));
-    expect(out).toMatchObject({ state: "failed", reason: "budget_stopped" });
-    expect(toolResults(h, out.convId).map((r) => r.status)).toEqual(["done", "refused", "skipped"]);
-    expect(toolResults(h, out.convId)[1]?.refusal).toBe("budget");
-    expect(h.fake.messages()).toHaveLength(1);
-    // The figures the page writes on the card, in the item and the turn's end alike.
-    const error = readItems(h.db, out.convId).find((i) => i.kind === "error");
-    const data = (error?.body as { data?: Record<string, unknown> } | undefined)?.data;
-    expect(data).toMatchObject({ provider: "anthropic", period: "month", stopUsd: 95 });
-    expect(data?.spentUsd as number).toBeGreaterThanOrEqual(95);
-    expect(h.frontend.events.find((e) => e.type === "turn_end")).toMatchObject({ data });
-  });
-
-  test("with the quota full no approval is created", async () => {
-    const h = await harness({ selfCommand: [RAN] });
-    addScript(h, "push", "external-write");
-    adjust(h.db, "anthropic", 94.5, undefined, h.clock.now());
-    advance(h, 1);
-    h.fake.reply({
-      kind: "message",
-      usage: { output: 40000 },
-      blocks: [{ type: "tool_use", id: "tu1", name: "tars", input: { argv: runArgv("push") } }],
-    });
-    const out = ended(await runTurn(h, "推播"));
-    expect(out).toMatchObject({ state: "failed", reason: "budget_stopped" });
-    expect(h.frontend.approvals).toEqual([]);
-    expect(counts(h.db).approvals).toBe(0);
-    expect(toolResults(h, out.convId)[0]?.status).toBe("refused");
-  });
-
   test("an approval answered after it expired is recorded expired; the turn goes on", async () => {
     const h = await harness({ selfCommand: [RAN] });
     addScript(h, "push", "external-write");
@@ -900,7 +815,7 @@ describe("the wiki index in a conversation", () => {
   test("a refused message leaves no index behind", async () => {
     const h = await harness();
     writeWikiIndex(h.paths, ["王小明"]);
-    adjust(h.db, "anthropic", 94.99, undefined, h.clock.now());
+    writeCatalog(h.paths, []);
     expect(await runTurn(h, "hi")).toMatchObject({ kind: "rejected" });
     expect(counts(h.db).items).toBe(0);
   });
@@ -1296,15 +1211,6 @@ describe("compatible providers", () => {
       expect(ended(await send(h, ref, "hi")).state).toBe("completed");
     expect(usageRows(h).map((r) => r.state)).toEqual(["estimated", "estimated"]);
     expect(h.frontend.notices().filter((n) => n === "usage_missing")).toHaveLength(2);
-  });
-
-  test("acceptance 2: Anthropic at its stop line; a Gemini turn goes ahead", async () => {
-    const h = await compat();
-    adjust(h.db, "anthropic", 95, undefined, h.clock.now());
-    expect(await runTurn(h, "hi")).toMatchObject({ kind: "rejected", reason: "budget_stopped" });
-    h.gemini.reply(compatText("fine"));
-    expect(ended(await send(h, GEMINI, "hi")).state).toBe("completed");
-    expect(h.fake.messages()).toHaveLength(0);
   });
 });
 

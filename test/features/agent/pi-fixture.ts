@@ -23,7 +23,6 @@ import { createLog } from "../../../src/features/agent/log.ts";
 import { E2E_BASE_URL_VAR } from "../../../src/features/agent/provider.ts";
 import { runTool } from "../../../src/features/agent/tools.ts";
 import type { ApprovalRecord, Item, NoticeCode } from "../../../src/features/agent/types.ts";
-import type { WikiSpend } from "../../../src/features/wiki/db.ts";
 import { createMcpService, type McpService } from "../../../src/features/mcp/service.ts";
 import { memoryTokens, type MemoryTokens } from "../../../src/features/mcp/tokens.ts";
 import type { SandboxResult } from "../../../src/core/spawn.ts";
@@ -57,6 +56,7 @@ export function configWith(values: Readonly<Record<string, string | number | boo
   let text = CONFIG_TEMPLATE;
   for (const [key, value] of Object.entries(values)) {
     const line = new RegExp(`^${key} = .*$`, "m");
+    if (key === "turn_cap_usd") text = text.replace("[limits]\n", "[limits]\nturn_cap_usd = 1\n");
     if (!line.test(text)) throw new Error(`no ${key} in CONFIG_TEMPLATE`);
     text = text.replace(
       line,
@@ -153,7 +153,6 @@ export interface PiHarness {
     timeoutMs: number,
     opts: RunTarsOptions,
   ) => Promise<SandboxResult>;
-  otherSpend: WikiSpend | undefined;
   /** The MCP service the engine uses; a restart makes a new one, as a new process would. */
   mcp: McpService;
   /** Its keyring, kept across a restart. */
@@ -275,9 +274,6 @@ export async function piHarness(opts: PiHarnessOptions = {}): Promise<PiHarness>
   const sleeps: number[] = [];
   const warnings: string[] = [];
   const runs: PiHarness["runs"] = [];
-  const spend = {
-    value: { period: 0, today: 0, rawToday: 0, rawMonth: 0 } as WikiSpend | undefined,
-  };
   const log = createLog(paths.agentLog, () => clock.now());
 
   let storage = await openPiStorage(paths.agentDb);
@@ -309,12 +305,6 @@ export async function piHarness(opts: PiHarnessOptions = {}): Promise<PiHarness>
     onMcpChange: () => undefined,
     runTars: async () =>
       ({ exit: 0, stdout: "ok\n", stderr: "", truncated: false }) as SandboxResult,
-    get otherSpend() {
-      return spend.value;
-    },
-    set otherSpend(value) {
-      spend.value = value;
-    },
     log: () => {
       try {
         return readFileSync(paths.agentLog, "utf8")
@@ -362,7 +352,6 @@ export async function piHarness(opts: PiHarnessOptions = {}): Promise<PiHarness>
     approveCommand: (name) => `tars script approve ${name}`,
     log,
     warn: (w) => void warnings.push(w),
-    otherSpend: () => spend.value,
     sleep: async (ms) => void sleeps.push(ms),
     runTars: async (argv, timeoutMs, o) => {
       runs.push({ argv, ...(o.key === undefined ? {} : { key: o.key }) });

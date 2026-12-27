@@ -1,6 +1,7 @@
-import { TarsError } from "../../core/exit.ts";
+import { EXIT, TarsError } from "../../core/exit.ts";
 import type { TarsPaths } from "../../core/paths.ts";
 import { PROVIDERS, type Provider, type SecretStore } from "../../core/secrets.ts";
+import type { ModelRef } from "./cli.ts";
 import {
   activeModels,
   defaultModel,
@@ -21,7 +22,6 @@ import type { Effort, ModelReason } from "./types.ts";
  */
 interface Deps {
   readonly secrets: Pick<SecretStore, "get">;
-  now(): Date;
 }
 
 /**
@@ -63,7 +63,7 @@ async function providerProblem(
     const enabled = PROVIDERS.filter((p) => config.providers[p]?.enabled === true);
     return {
       reason: "provider_disabled",
-      message: `${provider} 沒有啟用：在 config.toml 的 [providers.${provider}] 設 enabled = true。啟用的：${enabled.join(", ") || "（沒有）"}`,
+      message: `${provider} 沒有啟用：執行 tars llm key set ${provider}，或在 config.toml 的 [providers.${provider}] 設 enabled = true。啟用的：${enabled.join(", ") || "（沒有）"}`,
     };
   }
   let key;
@@ -82,6 +82,18 @@ async function providerProblem(
       message: `沒有 ${provider} 的 API 金鑰。設定：tars llm key set ${provider}`,
     };
   return undefined;
+}
+
+export async function modelNamed(paths: TarsPaths, name: ModelRef | string): Promise<ModelRef> {
+  if (typeof name !== "string") return name;
+  const { aliases } = await loadCatalog(paths);
+  const found = aliases.find((a) => a.name === name);
+  if (found !== undefined) return { provider: found.provider, id: found.model };
+  const known = aliases.map((a) => a.name).join("、");
+  throw new TarsError(
+    `沒有別名 ${name}（現有：${known || "沒有"}）。也可以寫成 <provider>/<id>；查看：tars models list`,
+    EXIT.usage,
+  );
 }
 
 /** The terminal's check before it starts or switches: a TarsError says what to do. */
@@ -104,7 +116,7 @@ export async function usableModel(
       `${provider} 沒有預設模型。${active.length === 0 ? "清單上沒有 active 的模型；先執行 tars models refresh" : `active 的模型：\n${active.join("\n")}`}\n設定預設：tars models default ${provider}/<id>`,
     );
   }
-  const r = resolve(catalog, provider, model, config.limits, deps.now());
+  const r = resolve(catalog, provider, model);
   if (!r.ok) throw new TarsError(r.message);
   return { model, resolved: r.model };
 }
@@ -137,7 +149,6 @@ export async function modelChoices(
   const start = defaultStart(config, catalog);
   const problems = new Map<Provider, ProviderProblem | undefined>();
   for (const p of PROVIDERS) problems.set(p, await providerProblem(p, config, deps));
-  const now = deps.now();
   return activeModels(catalog).map((m) => {
     const isDefault = start.ok && start.provider === m.provider && start.model === m.id;
     const effort = effectiveEffort(m, config.chat.effort).effort;
@@ -151,7 +162,7 @@ export async function modelChoices(
     };
     const problem = problems.get(m.provider);
     if (problem !== undefined) return { ...base, unusable: problem.reason };
-    const r = resolve(catalog, m.provider, m.id, config.limits, now);
+    const r = resolve(catalog, m.provider, m.id);
     return r.ok
       ? { ...base, window: effectiveWindow(r.model, config.limits) }
       : { ...base, unusable: r.reason };

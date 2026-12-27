@@ -22,7 +22,8 @@ export type UsageState = "reserved" | "final" | "estimated" | "voided";
 
 /** The price snapshot a usage row keeps, so its cost can be redone from the row alone. */
 export interface PriceSnapshot extends Price {
-  readonly pricedAt: string;
+  /** Absent for a model without prices: its zero cost says nothing of the bill. */
+  readonly pricedAt?: string;
   readonly cacheTtl: CacheTtl;
 }
 
@@ -204,19 +205,17 @@ export type Reservation<X extends string = never> =
     }
   | { readonly ok: false; readonly reason: BudgetReason | X };
 
+export const estimatedInputUsd = (price: Price, ttl: CacheTtl, tokens: number) =>
+  (tokens * Math.max(price.input, cacheWritePrice(price, ttl))) / 1e6;
+
 /**
- * Prices the next request before it is sent. Input still in a warm cache is priced at the read
- * rate; the rest at the dearer of input and cache write. The output limit shrinks to what the
- * tightest of the three budgets can pay, instead of refusing outright. A compaction request, in
- * its own turn or inside a chat turn, is not held to the per-turn cap: it happens when the context
- * is nearly full, and refusing it would leave the conversation too long to continue and too dear
- * to shorten; a sync job is not held to it either, as each is one request.
+ * Wiki sync's budget: prices its next request before it is sent. The output limit shrinks to what
+ * the tightest budget can pay, instead of refusing outright.
  */
 export function reserve<X extends string = never>(r: ReserveInput<X>): Reservation<X> {
   const { limits, model, provider: cfg, now } = r;
   const price = model.price;
-  const inputUsd =
-    (r.estInput * Math.max(price.input, cacheWritePrice(price, limits.cache_ttl))) / 1e6;
+  const inputUsd = estimatedInputUsd(price, limits.cache_ttl, r.estInput);
   const other = r.other ?? { period: 0, today: 0 };
   const caps: (readonly [BudgetReason | X, number])[] = [
     [
@@ -258,7 +257,7 @@ export function insertReserved(
   const reserved = u.inputUsd + (u.maxTokens * u.model.price.output) / 1e6;
   const snapshot: PriceSnapshot = {
     ...u.model.price,
-    pricedAt: u.model.pricedAt,
+    ...(u.model.pricedAt === undefined ? {} : { pricedAt: u.model.pricedAt }),
     cacheTtl: u.cacheTtl,
   };
   const insert = db.query(
@@ -504,26 +503,6 @@ export function reconcileLedger(db: Database, now: Date): { usage: number; turns
     [now.getTime()],
   ).changes;
   return { usage, turns };
-}
-
-/** Before a tool runs: the first budget line already reached, or null. */
-export function limitReached(
-  db: Database,
-  s: {
-    provider: Provider;
-    cfg: ProviderConfig;
-    limits: Limits;
-    turnId: string;
-    now: Date;
-    other?: OtherSpend;
-  },
-): BudgetReason | null {
-  const other = s.other ?? { period: 0, today: 0 };
-  if (spent(db, s.provider, s.cfg, s.now) + other.period >= s.cfg.quota_usd * s.cfg.stop_ratio)
-    return "budget_stopped";
-  if (spentToday(db, s.provider, s.now) + other.today >= s.cfg.daily_cap_usd) return "daily_cap";
-  if (turnSpent(db, s.turnId) >= s.limits.turn_cap_usd) return "turn_cap";
-  return null;
 }
 
 /**

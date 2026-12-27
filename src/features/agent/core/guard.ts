@@ -15,18 +15,18 @@ import {
 } from "@earendil-works/pi-ai/utils/event-stream";
 import { utf8Bytes } from "../bytes.ts";
 import {
+  estimatedInputUsd,
   estimateInput,
   insertReserved,
   recordEnd,
   recordEstimatedEnd,
   recordFailure,
-  reserve,
 } from "../ledger.ts";
 import { ProviderError, type ProviderErrorKind } from "../provider.ts";
 import { failureOf, retryWait, type ModelSetup } from "../request.ts";
 import * as store from "../store.ts";
 import { isToolName, type FailReason, type TurnKind, type Usage } from "../types.ts";
-import { SIGNATURE_LIMIT } from "../openai-compat.ts";
+import { SIGNATURE_LIMIT, type CompatProvider } from "../openai-compat.ts";
 import type { Frontend } from "../frontend.ts";
 import { compatTap, withSignatures } from "./compat-tap.ts";
 import type { CoreDeps } from "./deps.ts";
@@ -92,9 +92,13 @@ interface ErrorBody {
   readonly code?: string;
 }
 
-/** pi-ai's errorMessage for an HTTP error is "<status> <body>"; the body is the provider's JSON. */
+/**
+ * pi-ai's errorMessage for an HTTP error is "<status> <body>", or from Responses
+ * "OpenAI API error (<status>): <body>"; the body is the provider's JSON, which the OpenAI SDK
+ * gives without the "error" around it.
+ */
 function parseError(errorMessage: string): ErrorBody {
-  const m = /^(\d{3})\s+([\s\S]*)$/.exec(errorMessage);
+  const m = /^(?:OpenAI API error \()?(\d{3})(?:\):)?\s+([\s\S]*)$/.exec(errorMessage);
   const rest = m?.[2] ?? errorMessage;
   let json: unknown;
   try {
@@ -103,7 +107,8 @@ function parseError(errorMessage: string): ErrorBody {
     json = undefined;
   }
   const raw = Array.isArray(json) ? json[0] : json;
-  const err = (raw as { error?: Record<string, unknown> } | undefined)?.error;
+  const outer = raw as Record<string, unknown> | undefined;
+  const err = (outer?.error ?? outer) as Record<string, unknown> | undefined;
   const str = (v: unknown) => (typeof v === "string" ? v : undefined);
   const details = err?.details as { error_code?: unknown } | undefined;
   const message = str(err?.message) ?? (json === undefined ? rest : undefined);
@@ -130,7 +135,11 @@ function classify(
   body: ErrorBody,
 ): { kind: ProviderErrorKind; detail?: string } {
   const says = (words: string) => (body.message ?? "").toLowerCase().includes(words);
-  if (body.code === "enforced_spend_limit_reached" || status === 402)
+  // insufficient_quota is OpenAI's, under a 429: no wait helps.
+  if (
+    ["enforced_spend_limit_reached", "insufficient_quota"].includes(body.code ?? "") ||
+    status === 402
+  )
     return { kind: "spend_limit" };
   if (status === 429 || body.type === "rate_limit_error") return { kind: "rate_limit" };
   if (status === 529 || status === 503 || body.type === "overloaded_error")
@@ -250,7 +259,7 @@ type StreamFn = (
   options?: SimpleStreamOptions,
 ) => AssistantMessageEventStream;
 
-/** Wraps one API's two entry points with tars's budget, retries and settlement. */
+/** Wraps one API's two entry points with tars's request limit, retries and settlement. */
 export function guardApi(api: ProviderStreams, host: GuardHost): ProviderStreams {
   const wrap =
     (inner: StreamFn): StreamFn =>
@@ -325,57 +334,34 @@ async function guarded(
       : Math.min(limits.max_output_tokens, s.model.maxOutput);
 
   const compat =
-    model.provider === "gemini" || model.provider === "openrouter" ? model.provider : undefined;
+    model.api === "openai-completions" ? (model.provider as CompatProvider) : undefined;
+  const inputUsd = estimatedInputUsd(s.model.price, limits.cache_ttl, estInput);
   let step = 0;
   for (let attempt = 1; ; attempt++) {
     // A retry is a request too.
     if (store.turnRequests(db, t.turnId) >= limits.max_requests_per_turn)
       return fail("request_limit", undefined, true);
-    const other = deps.otherSpend(s.model.provider, s.cfg, deps.now());
-    if (other === undefined) return fail("budget_unreadable", undefined, true);
-    // Reading the spend and writing the reservation in one IMMEDIATE transaction: cost adjust
-    // writes with IMMEDIATE too, so SQLite puts the two in line (invariant 2).
-    const reserved = db
+    const usageId = db
       .transaction(() => {
         if (attempt === 1)
           step = summary
             ? -(store.summarySteps(db, t.turnId) + 1)
             : store.requestSteps(db, t.turnId) + 1;
-        const r = reserve({
-          other,
-          db,
-          provider: s.cfg,
-          limits,
-          model: s.model,
-          estInput,
-          turnId: t.turnId,
-          turnKind: kind,
-          maxOutput,
-          now: deps.now(),
-        });
-        if (!r.ok) return r;
-        const usageId = insertReserved(db, {
+        const row = insertReserved(db, {
           turnId: t.turnId,
           convId: t.convId,
           step,
           attempt,
           model: s.model,
           cacheTtl: limits.cache_ttl,
-          maxTokens: r.maxTokens,
-          inputUsd: r.inputUsd,
+          maxTokens: maxOutput,
+          inputUsd,
           now: deps.now(),
         });
         store.addTurnRequest(db, t.turnId);
-        return { ...r, usageId };
+        return row;
       })
       .immediate();
-    if (!reserved.ok) return fail(reserved.reason, undefined, true);
-    if (reserved.capped && kind === "chat")
-      t.frontend.emit({
-        type: "notice",
-        code: "output_capped",
-        data: { maxTokens: reserved.maxTokens },
-      });
     deps.log.log("request", { turn: t.turnId, step, attempt });
 
     let response: { status: number; headers: Record<string, string> } | undefined;
@@ -384,7 +370,7 @@ async function guarded(
     const payload = options.onPayload;
     const stream = inner(model, sent, {
       ...options,
-      maxTokens: reserved.maxTokens,
+      maxTokens: maxOutput,
       onResponse: async (r, m) => {
         response = { status: r.status, headers: r.headers };
         await upstream?.(r, m);
@@ -441,10 +427,10 @@ async function guarded(
       const settled = tap === undefined ? piUsage(ended.message) : tap.usage();
       db.transaction(() => {
         if (settled === undefined)
-          recordEstimatedEnd(db, { usageId: reserved.usageId, textBytes: outputBytes, reasoning });
+          recordEstimatedEnd(db, { usageId, textBytes: outputBytes, reasoning });
         else
           recordEnd(db, {
-            usageId: reserved.usageId,
+            usageId,
             usage: settled.usage,
             ...(settled.costUsd === undefined ? {} : { costUsd: settled.costUsd }),
             turnKind: kind,
@@ -493,7 +479,7 @@ async function guarded(
       ...("detail" in c && c.detail !== undefined ? { detail: c.detail } : {}),
     });
     recordFailure(db, {
-      usageId: reserved.usageId,
+      usageId,
       ...(status === undefined ? {} : { status }),
       ...(tap === undefined
         ? { receivedStart: started }

@@ -1,6 +1,7 @@
 import { TarsError } from "../../core/exit.ts";
 import type { Env } from "../../core/paths.ts";
 import type { Provider } from "../../core/secrets.ts";
+import { endpointFetch } from "./endpoints.ts";
 import type { ListedModel, ModelRequest, ProviderEvent } from "./types.ts";
 
 export interface ProviderAdapter {
@@ -99,6 +100,7 @@ export function scrubDetail(message: string, apiKey: string, limit = DETAIL_LIMI
 export const ANTHROPIC_API = "https://api.anthropic.com";
 /** Kept here rather than in openai-compat.ts so naming them does not load the SDK. */
 export const COMPAT_ENDPOINTS = {
+  openai: "https://api.openai.com/v1",
   gemini: "https://generativelanguage.googleapis.com/v1beta/openai/",
   openrouter: "https://openrouter.ai/api/v1",
 } as const;
@@ -108,6 +110,7 @@ export const E2E_BASE_URL_VAR = "TARS_E2E_ANTHROPIC_BASE_URL";
 export const E2E_BASE_URL_VARS: Readonly<Record<Provider, string>> = {
   anthropic: E2E_BASE_URL_VAR,
   gemini: "TARS_E2E_GEMINI_BASE_URL",
+  openai: "TARS_E2E_OPENAI_BASE_URL",
   openrouter: "TARS_E2E_OPENROUTER_BASE_URL",
 };
 
@@ -144,17 +147,34 @@ export function loopbackUrl(
   return value;
 }
 
+export const officialUrl = (provider: Provider): string =>
+  provider === "anthropic" ? ANTHROPIC_API : COMPAT_ENDPOINTS[provider];
+
+export interface Endpoint {
+  readonly url: string;
+  readonly fetch?: typeof fetch;
+}
+
 /**
- * The real endpoint, or the e2e fake its variable names. The fake is announced on stderr for
- * every provider alike: the variable sends the key wherever it points.
+ * The provider's own endpoint, the owner's (`custom`, ProviderConfig.baseUrl), or the e2e fake its
+ * variable names. The fake is announced on stderr for every provider alike: the variable sends
+ * the key wherever it points.
  */
-export function baseUrlFor(provider: Provider, env: Env, warn: (line: string) => void): string {
+export function endpointFor(
+  provider: Provider,
+  env: Env,
+  warn: (line: string) => void,
+  custom?: string,
+): Endpoint {
   const name = E2E_BASE_URL_VARS[provider];
   const fake = loopbackUrl(name, env[name], "http");
-  if (fake === undefined)
-    return provider === "anthropic" ? ANTHROPIC_API : COMPAT_ENDPOINTS[provider];
-  warn(`${name} 把 ${provider} 導到 ${fake}`);
-  return fake;
+  if (fake !== undefined) {
+    warn(`${name} 把 ${provider} 導到 ${fake}`);
+    return { url: fake };
+  }
+  return custom === undefined
+    ? { url: officialUrl(provider) }
+    : { url: custom, fetch: endpointFetch };
 }
 
 export function resolveAnthropicBaseUrl(env: Env): string {
@@ -166,19 +186,14 @@ export type AdapterFor = (
   apiKey: string,
   env: Env,
   warn: (line: string) => void,
+  baseUrl?: string,
 ) => Promise<ProviderAdapter>;
 
 /** The SDK is imported on demand: loaded at the top it adds ~30 ms to every other command (P5). */
-export const adapterFor: AdapterFor = async (provider, apiKey, env, warn) => {
-  if (provider !== "anthropic") {
-    const compat = await import("./openai-compat.ts");
-    return compat.createCompatAdapter({
-      provider,
-      apiKey,
-      baseURL: baseUrlFor(provider, env, warn),
-      warn,
-    });
-  }
-  const baseURL = baseUrlFor(provider, env, warn);
-  return (await import("./anthropic.ts")).createAnthropicAdapter({ apiKey, baseURL, warn });
+export const adapterFor: AdapterFor = async (provider, apiKey, env, warn, baseUrl) => {
+  const { url, fetch } = endpointFor(provider, env, warn, baseUrl);
+  const options = { apiKey, baseURL: url, warn, ...(fetch === undefined ? {} : { fetch }) };
+  if (provider !== "anthropic")
+    return (await import("./openai-compat.ts")).createCompatAdapter({ provider, ...options });
+  return (await import("./anthropic.ts")).createAnthropicAdapter(options);
 };

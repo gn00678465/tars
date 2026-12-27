@@ -81,6 +81,7 @@ const write = (path: string, data: string) => {
   writeFileSync(path, data);
 };
 
+const PROVIDERS_JSON = '{"version":1,"providers":{"openai":{"enabled":true}}}\n';
 const CONFIG = `[providers.anthropic]
 enabled = true
 quota_usd = 50
@@ -112,6 +113,7 @@ async function sourceMachine(): Promise<Machine & { turnRowids: unknown[] }> {
   write(p.memory, "# memory\n");
   write(p.configFile, CONFIG);
   write(p.modelsFile, '{"models":[]}\n');
+  write(join(p.config, "providers.json"), PROVIDERS_JSON);
 
   const ok = sampleScript({ name: "bark-push" });
   const dir = installSample(p.scripts, "bark-push", ok);
@@ -273,6 +275,7 @@ describe("tars export → tars import", () => {
     );
     expect(readFileSync(p.configFile, "utf8")).toBe(CONFIG);
     expect(readFileSync(p.modelsFile, "utf8")).toBe('{"models":[]}\n');
+    expect(readFileSync(join(p.config, "providers.json"), "utf8")).toBe(PROVIDERS_JSON);
     expect([...(await readApproved(p.scripts))].map(String).toSorted()).toEqual(["anyio", "httpx"]);
 
     if (!WINDOWS) {
@@ -297,6 +300,7 @@ describe("tars export → tars import", () => {
     expect(d.io.stdout.join("\n")).not.toContain("bark-push：");
     expect(d.io.stdout.filter((l) => l.startsWith("  - tars"))).toEqual([
       "  - tars llm key set anthropic",
+      "  - tars llm key set openai",
       "  - tars secret set bark",
       "  - tars secret login gmail",
       "  - tars mcp sign-in search（原本用 --client-id 加入的，client 也留在舊電腦的 keyring：先 tars mcp remove search，再重新 add）",
@@ -1081,6 +1085,7 @@ describe("import never overwrites", () => {
           join(p.wiki, "people", "王小明.md"),
           p.configFile,
           p.modelsFile,
+          join(p.config, "providers.json"),
         ]
           .toSorted()
           .map((t) => `  ${t}`),

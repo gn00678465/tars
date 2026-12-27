@@ -137,15 +137,13 @@ bark = "https://push.example.invalid"
 calendar = "https://calendar.example.invalid"
 `;
 
-export function configText(turnCapUsd: number): string {
+export function configText(): string {
   const enabled = CONFIG_TEMPLATE.replace(
     "[providers.gemini]\nenabled = false",
     "[providers.gemini]\nenabled = true",
   );
-  const capped = enabled.replace(/^turn_cap_usd = .*$/m, `turn_cap_usd = ${turnCapUsd.toFixed(4)}`);
-  if (enabled === CONFIG_TEMPLATE || capped === enabled)
-    throw new Error("CONFIG_TEMPLATE changed: gemini or turn_cap_usd was not found");
-  return `${capped}${HOSTS}`;
+  if (enabled === CONFIG_TEMPLATE) throw new Error("CONFIG_TEMPLATE changed: gemini was not found");
+  return `${enabled}${HOSTS}`;
 }
 
 const SOUL = `# SOUL
@@ -184,7 +182,7 @@ export function buildWorld(dir: string, opts: WorldOptions, extraEnv: Env = {}):
   };
   const paths = resolvePaths(env);
   mkdirSync(paths.config, { recursive: true });
-  writeFileSync(paths.configFile, configText(1));
+  writeFileSync(paths.configFile, configText());
   writeFileSync(
     paths.modelsFile,
     `${JSON.stringify({ version: 1, models: opts.models }, null, 2)}\n`,

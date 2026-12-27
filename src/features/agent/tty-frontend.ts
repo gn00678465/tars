@@ -24,14 +24,9 @@ const NOTICE_TEXT: Readonly<Record<NoticeCode, (d: Data) => string>> = {
   compact_skipped: () => "上下文接近上限，但沒有可以壓縮的部分",
   compact_failed: (d) => `壓縮失敗：${reasonText(d.reason)}`,
   blocked: (d) => `已擋下：${d.reason}`,
-  budget_warn: (d) =>
-    `本期已用 ${usd(Number(d.spentUsd))} USD，超過提醒門檻（額度 ${usd(Number(d.quotaUsd))} USD）`,
-  prices_warn: (d) =>
-    `模型價目已 ${d.days} 天沒有確認。到 Console 核對後執行：tars models confirm-prices`,
   context_warn: (d) => `上下文已用 ${d.percent}%（自動壓縮：${d.autoCompact}）`,
   retrying: (d) =>
     `provider 暫時無法回應，${Number(d.waitMs) / 1000} 秒後重試（第 ${d.attempt} 次失敗）`,
-  output_capped: (d) => `預算不夠，這次的輸出上限降到 ${d.maxTokens} tokens`,
   effort_unsupported: () => "這個模型不支援推理強度，不送這個參數",
   effort_clamped: (d) => `模型不支援這個推理強度，這個回合用 ${d.effort}`,
   effort_truncated: () => "輸出上限被思考用完，請降低推理強度或調高 max_output_tokens",
