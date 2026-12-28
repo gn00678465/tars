@@ -19,14 +19,18 @@ import { sampleScript } from "./sample.ts";
 // Runs only where a real sandbox can start and run a script: the platform's sandbox applies here
 // (not, say, inside another Seatbelt profile), the venv's Python and uv exist, and /tmp/claude,
 // which runSandboxed refuses, is absent.
+const linuxSandboxWorks = () =>
+  Bun.which("bwrap") !== null &&
+  Bun.which("socat") !== null &&
+  Bun.spawnSync(["bwrap", "--ro-bind", "/", "/", "--unshare-user", "unshare", "-r", "true"])
+    .exitCode === 0;
+
 const sandboxApplies =
   process.platform === "darwin"
     ? Bun.which("sandbox-exec") !== null &&
       Bun.spawnSync(["sandbox-exec", "-p", "(version 1)(allow default)", "/usr/bin/true"])
         .exitCode === 0
-    : Bun.which("bwrap") !== null &&
-      Bun.which("socat") !== null &&
-      Bun.spawnSync(["bwrap", "--ro-bind", "/", "/", "true"]).exitCode === 0;
+    : linuxSandboxWorks();
 const sandboxed =
   sandboxApplies &&
   existsSync(SYSTEM_PYTHON) &&
