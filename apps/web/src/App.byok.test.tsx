@@ -420,6 +420,72 @@ test("a second request waits for the first: the local end takes one at a time", 
   expect(p.sent("byok.models.save")).toHaveLength(1);
 });
 
+/** Each of the page's other writes takes no press. */
+const lockedWrites = () => [
+  rowOf("金鑰")?.disabled,
+  rowOf("刪除")?.disabled,
+  rowOf("重新整理模型")?.disabled,
+  toggle("Claude B").getAttribute("aria-disabled") === "true",
+];
+const LOCKED = [true, true, true, true];
+const FREE = [false, false, false, false];
+
+async function movingHost() {
+  const p = await provider();
+  await fill(labelled("端點位址（僅支援 HTTPS）"), "llm.example.com/v1");
+  await fill(labelled("新主機的金鑰（留空則只換端點）"), TEST_KEY);
+  expect(lockedWrites()).toEqual(FREE);
+  await press(byText("儲存端點"));
+  expect(p.sent("byok.seal")).toHaveLength(1);
+  return p;
+}
+
+test("an endpoint's new key not sealed yet: no other write starts until it is saved", async () => {
+  const p = await movingHost();
+  expect(lockedWrites()).toEqual(LOCKED);
+  await press(toggle("Claude B"));
+  expect(p.sent("byok.models.save")).toEqual([]);
+  await p.answer("byok.seal.result", (await fakeSeal()).result, "byok.seal");
+  expect(p.sent("byok.provider.save")).toHaveLength(1);
+  expect(lockedWrites()).toEqual(LOCKED);
+  await p.outcome("byok.provider.save", { kind: "ok" });
+  expect(lockedWrites()).toEqual(FREE);
+});
+
+test("no seal came: the other writes are free again", async () => {
+  const p = await movingHost();
+  await p.answer("nack", { reason: "busy" }, "byok.seal");
+  expect(p.sent("byok.provider.save")).toEqual([]);
+  expect(lockedWrites()).toEqual(FREE);
+});
+
+test("更新金鑰 closed before the seal came: the page is locked until the key is dropped", async () => {
+  const p = await provider();
+  await press(rowOf("金鑰") as HTMLElement);
+  await fill(labelled("輸入 Anthropic API 金鑰"), TEST_KEY);
+  await press(byText("驗證並儲存"));
+  await press(byText("關閉"));
+  expect(lockedWrites()).toEqual(LOCKED);
+  await p.answer("byok.seal.result", (await fakeSeal()).result, "byok.seal");
+  expect(p.sent("byok.key.set")).toEqual([]);
+  expect(lockedWrites()).toEqual(FREE);
+});
+
+test("← 模型 closes a model's details, saves nothing and gives the keyboard back to its row", async () => {
+  const p = await provider();
+  const row = all(".set-model-name").find((b) => b.textContent?.startsWith("Claude B"));
+  row?.focus();
+  await press(row as HTMLElement);
+  await fill(labelled("名稱"), "我的 B");
+  const back = dialog()?.querySelector('[aria-label="回到模型"]') as HTMLElement;
+  expect(back.textContent).toBe("模型");
+  await press(back);
+  await wait();
+  expect(dialog()).toBeNull();
+  expect(p.sent("byok.models.save")).toEqual([]);
+  expect(document.activeElement).toBe(row);
+});
+
 test("busy at the local end: the key stays, and nothing says the sign-in ended", async () => {
   const p = await adding("Anthropic");
   await fill(p.field(), TEST_KEY);

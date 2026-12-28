@@ -588,6 +588,49 @@ async function assertTouchSizes(page: Page, root: string, label: string): Promis
   if (small.length > 0) throw new Error(`${label}: too small to touch: ${small.join("; ")}`);
 }
 
+/** Fully slid in: Playwright calls the drawer visible from the first, still transparent, frame. */
+async function openDrawer(page: Page) {
+  const drawer = page.locator('aside[aria-label="對話列表"]');
+  await page.locator('[aria-label="展開對話列表"]').click();
+  await drawer.waitFor({ state: "visible", timeout: 5_000 });
+  const settled = `(() => {
+    const el = document.querySelector('aside[aria-label="對話列表"]');
+    return el.getBoundingClientRect().left === 0 && getComputedStyle(el).opacity === "1";
+  })()`;
+  for (let i = 0; (await page.evaluate(settled)) !== true; i++) {
+    if (i === 50) throw new Error("the drawer did not slide in");
+    await page.waitForTimeout(100);
+  }
+  return drawer;
+}
+
+/** ← 模型 closes the details, and the keyboard is back on the row that opened them. */
+async function backToModels(page: Page, model: string) {
+  await page.getByRole("button", { name: "回到模型" }).click();
+  await page.getByRole("dialog").waitFor({ state: "hidden", timeout: 5_000 });
+  const focused = await page.locator(".set-model-name:focus").allInnerTexts();
+  if (!focused.join().startsWith(model))
+    throw new Error(`← 模型 left the focus on ${JSON.stringify(focused)}, not ${model}`);
+}
+
+/** The list shows each model whole: none is cut by its edge or left to a scroll inside the page. */
+async function assertModelsWhole(page: Page, label: string): Promise<void> {
+  const cut = (await page.evaluate(`
+    [...document.querySelectorAll(".set-models")].flatMap((list) => {
+      const { top, bottom } = list.getBoundingClientRect();
+      return [...list.children]
+        .filter((li) => {
+          const r = li.getBoundingClientRect();
+          return r.top < top - 0.5 || r.bottom > bottom + 0.5;
+        })
+        .map((li) => li.textContent.trim());
+    })
+  `)) as string[];
+  if ((await page.locator(".set-models > li").count()) === 0)
+    throw new Error(`${label}: no models listed`);
+  if (cut.length > 0) throw new Error(`${label}: cut by the list's edge: ${cut.join("; ")}`);
+}
+
 async function assertKeyNotLeaked(page: Page, relay: FakeRelayController): Promise<void> {
   const kept = (await page.evaluate(
     "document.documentElement.outerHTML + JSON.stringify([localStorage, sessionStorage])",
@@ -615,9 +658,14 @@ async function openSettings(page: Page, url: string, viewport: "desktop" | "mobi
   await page.getByRole("heading", { name: "設定", level: 1 }).waitFor({ timeout: 5_000 });
 }
 
-async function toKeyForm(page: Page, provider: string) {
+async function toProviders(page: Page) {
   await settingsRow(page, "在此新增").click();
   await inDialog(page, "模型供應商").click();
+  await page.getByRole("dialog").getByRole("heading", { name: "選擇模型供應商" }).waitFor();
+}
+
+async function toKeyForm(page: Page, provider: string) {
+  await toProviders(page);
   await inDialog(page, provider).click();
   return page.getByLabel(`輸入 ${provider} API 金鑰`);
 }
@@ -796,7 +844,14 @@ export const SCENARIOS: readonly WebE2eScenario[] = [
     contextOptions: DESKTOP,
     async run({ page, relay, url, capture }) {
       await openSettings(page, url, "desktop");
-      const field = await toKeyForm(page, "Anthropic");
+      await toProviders(page);
+      const choices = await page.getByRole("dialog").locator(".set-row .set-name").allInnerTexts();
+      if (choices.join() !== "Anthropic,Gemini,OpenAI,OpenRouter")
+        throw new Error(`providers to add: ${choices.join()}`);
+      if ((await page.getByText("需處理").count()) > 0) throw new Error("需處理 is shown");
+      await capture("desktop-settings-provider-pick");
+      await inDialog(page, "Anthropic").click();
+      const field = page.getByLabel("輸入 Anthropic API 金鑰");
       const go = page.getByRole("button", { name: "繼續" });
       const states = [
         [KEYS.rejected, "金鑰遭拒絕（401），請確認金鑰是否正確或已停用。", true, "rejected"],
@@ -866,7 +921,10 @@ export const SCENARIOS: readonly WebE2eScenario[] = [
       await capture("desktop-settings-provider-alias");
       await page.getByRole("button", { name: "儲存別名" }).click();
       await expectText(page, "別名「sonnet-default」已指向 Claude Sonnet 5.5。");
-      await page.locator(".set-model-name", { hasText: "Claude Sonnet 5.6" }).click();
+      const row = page.locator(".set-model-name", { hasText: "Claude Sonnet 5.6" });
+      await row.click();
+      await backToModels(page, "Claude Sonnet 5.6");
+      await row.click();
       await page.getByLabel("Context 視窗").fill("1M");
       await page.getByRole("switch", { name: "推理" }).click();
       await capture("desktop-settings-provider-models-and-detail");
@@ -889,6 +947,49 @@ export const SCENARIOS: readonly WebE2eScenario[] = [
       await capture("desktop-settings-provider-endpoint");
       await assertNoHorizontalOverflow(page, "provider page");
       return "switch, alias guard, alias, details and endpoint each reached the local end";
+    },
+  },
+  {
+    id: "desktop-settings-provider-key-and-delete",
+    name: "The key is replaced from 連線 > 金鑰; 刪除 asks first, and 取消 deletes nothing",
+    viewport: "desktop",
+    contextOptions: DESKTOP,
+    async run({ page, relay, url, capture }) {
+      relay.byok.connectAnthropic();
+      await openSettings(page, url, "desktop");
+      await settingsRow(page, "Anthropic").click();
+      await settingsRow(page, "金鑰").click();
+      const dialog = page.getByRole("dialog");
+      await dialog.getByRole("heading", { name: "更新 Anthropic API 金鑰" }).waitFor();
+      await capture("desktop-settings-provider-key-update");
+      await page.getByLabel("輸入 Anthropic API 金鑰").fill(KEYS.good);
+      await dialog.getByRole("button", { name: "驗證並儲存" }).click();
+      await expectText(page, "Anthropic 金鑰已驗證並儲存。");
+      if (relay.byok.opened.at(-1)?.key !== KEYS.good)
+        throw new Error("the local end did not open the sealed key");
+      await assertKeyNotLeaked(page, relay);
+      await page
+        .getByText("Anthropic 金鑰已驗證並儲存。")
+        .waitFor({ state: "hidden", timeout: 10_000 });
+
+      const deletes = () => relay.received.filter((m) => m.kind === "byok.key.delete").length;
+      const ask = async () => {
+        await settingsRow(page, "刪除").click();
+        await dialog.getByRole("heading", { name: "刪除 Anthropic？" }).waitFor();
+      };
+      await page.evaluate("document.querySelector('main.set-page .mcp-scroll').scrollTo(0, 1e6)");
+      await ask();
+      await capture("desktop-settings-provider-delete-confirm");
+      await dialog.getByRole("button", { name: "取消" }).click();
+      await dialog.waitFor({ state: "hidden", timeout: 5_000 });
+      await expectText(page, "已連線 · API 金鑰");
+      if (deletes() !== 0) throw new Error("取消 deleted the provider");
+      await ask();
+      await dialog.getByRole("button", { name: "刪除" }).click();
+      await page.getByRole("heading", { name: "設定", level: 1 }).waitFor({ timeout: 5_000 });
+      await settingsRow(page, "Anthropic").waitFor({ state: "hidden", timeout: 5_000 });
+      if (deletes() !== 1) throw new Error(`刪除 was sent ${deletes()} times`);
+      return "key replaced inside a JWE; 取消 sent no delete, 刪除 sent one and left the page";
     },
   },
   {
@@ -938,16 +1039,16 @@ export const SCENARIOS: readonly WebE2eScenario[] = [
       await page.getByRole("button", { name: "繼續" }).click();
       await expectText(page, "已驗證並新增 Anthropic");
       await assertKeyNotLeaked(page, relay);
+      await assertModelsWhole(page, "provider page");
       await check("settings-and-provider-drawer");
       await page.locator(".set-model-name", { hasText: "Claude Fable 5.1" }).click();
+      await page.getByRole("button", { name: "儲存變更" }).waitFor({ timeout: 5_000 });
       await check("settings-model-detail", '[role="dialog"]');
       const foot = await page.locator(".set-modal-foot").boundingBox();
       if (foot === null || Math.abs(foot.y + foot.height - 844) > 1)
         throw new Error(`the dialog's actions are not at the bottom: ${JSON.stringify(foot)}`);
-      await page.getByRole("button", { name: "取消" }).click();
-      await page.locator('[aria-label="展開對話列表"]').click();
-      await drawer.waitFor({ state: "visible", timeout: 5_000 });
-      await page.waitForTimeout(250);
+      await backToModels(page, "Claude Fable 5.1");
+      await openDrawer(page);
       await capture("mobile-settings-drawer-open");
       await drawer.locator('[aria-label="關閉選單"]').click();
       await drawer.waitFor({ state: "hidden", timeout: 5_000 });
@@ -979,9 +1080,7 @@ export const SCENARIOS: readonly WebE2eScenario[] = [
       await assertNoHorizontalOverflow(page, "mobile initial");
       await capture("mobile-app-shell");
 
-      await page.locator('[aria-label="展開對話列表"]').click({ timeout: 5_000 });
-      const drawer = page.locator('aside[aria-label="對話列表"]');
-      await drawer.waitFor({ state: "visible", timeout: 5_000 });
+      const drawer = await openDrawer(page);
       await assertNoHorizontalOverflow(page, "mobile drawer open");
       await capture("mobile-drawer-open");
 

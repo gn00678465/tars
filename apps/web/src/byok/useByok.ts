@@ -34,7 +34,10 @@ export interface Byok {
   /** Why the last byok.get brought no list. */
   readonly failed: "lost" | "local_error" | undefined;
   readonly live: boolean;
-  /** A write is on its way. Each moves the revision the next one names, so one at a time. */
+  /**
+   * A write is on its way, from the seal its key needs on. One at a time: each moves the revision
+   * the next one names, and the local end keeps only the last seal it gave.
+   */
   readonly busy: boolean;
   readonly reload: () => Promise<void>;
   readonly setKey: (p: NewKey) => Promise<ByokReply>;
@@ -139,17 +142,24 @@ export function useByok(p: {
   }, [live, wanted, reload]);
 
   const calls = useMemo(() => {
-    const write = async (kind: ClientKind, body: unknown): Promise<ByokReply> => {
+    const busyFor = async (job: () => Promise<ByokReply>): Promise<ByokReply> => {
       setWrites((n) => n + 1);
-      const a = await ask(kind, body);
-      const reply =
-        a === "lost" ? failedAs("lost") : a.kind === "byok.done" ? a.p.outcome : refusal(a);
-      // A refusal may be about something changed elsewhere, and a lost answer may have been done.
-      await reload();
-      setWrites((n) => n - 1);
-      if (reply.kind === "ok") socket.send("models.get");
-      return reply;
+      try {
+        return await job();
+      } finally {
+        setWrites((n) => n - 1);
+      }
     };
+    const write = (kind: ClientKind, body: unknown) =>
+      busyFor(async () => {
+        const a = await ask(kind, body);
+        const reply =
+          a === "lost" ? failedAs("lost") : a.kind === "byok.done" ? a.p.outcome : refusal(a);
+        // A refusal may be about something changed elsewhere, and a lost answer may have been done.
+        await reload();
+        if (reply.kind === "ok") socket.send("models.get");
+        return reply;
+      });
     const seal = async (n: NewKey) => {
       const left = () => n.signal?.aborted === true;
       const a = await ask("byok.seal");
@@ -163,18 +173,21 @@ export function useByok(p: {
       return { kind: "sealed" as const, key: { seal: a.p.seal, jwe } };
     };
     return {
-      setKey: async (n: NewKey) => {
-        const s = await seal(n);
-        if (s.kind !== "sealed") return s;
-        return write("byok.key.set", { provider: n.provider, revision: n.revision, ...s.key });
-      },
-      saveEndpoint: async ({ key, ...n }: Omit<NewKey, "key"> & { readonly key?: string }) => {
-        const { provider, revision, baseUrl } = n;
-        if (key === undefined) return write("byok.provider.save", { provider, revision, baseUrl });
-        const s = await seal({ ...n, key });
-        if (s.kind !== "sealed") return s;
-        return write("byok.provider.save", { provider, revision, baseUrl, key: s.key });
-      },
+      setKey: (n: NewKey) =>
+        busyFor(async () => {
+          const s = await seal(n);
+          if (s.kind !== "sealed") return s;
+          return write("byok.key.set", { provider: n.provider, revision: n.revision, ...s.key });
+        }),
+      saveEndpoint: ({ key, ...n }: Omit<NewKey, "key"> & { readonly key?: string }) =>
+        busyFor(async () => {
+          const { provider, revision, baseUrl } = n;
+          const body = { provider, revision, baseUrl };
+          if (key === undefined) return write("byok.provider.save", body);
+          const s = await seal({ ...n, key });
+          if (s.kind !== "sealed") return s;
+          return write("byok.provider.save", { ...body, key: s.key });
+        }),
       deleteKey: (provider: ByokProvider, revision: string) =>
         write("byok.key.delete", { provider, revision }),
       refresh: (provider: ByokProvider, add?: string) =>

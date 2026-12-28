@@ -45,6 +45,9 @@
 .set-back {
   margin-inline: -6px 8px;
 }
+.set-modal .set-back {
+  margin-inline-start: 0;
+}
 .phone .set-back {
   height: 44px;
   margin-inline: 0 4px;
@@ -297,6 +300,10 @@ button.set-row:disabled {
 }
 .set-model .set-switch {
   z-index: 1;
+}
+/* The page itself scrolls: a list that scrolls within it cuts a row at its edge. */
+.set-page.phone .set-models {
+  max-height: none;
 }
 .set-page.phone .set-model {
   padding-inline-end: 0;
@@ -594,7 +601,7 @@ button.set-row:disabled {
   padding: 8px 8px 8px 16px;
   border-bottom: 1px solid var(--line);
 }
-.set-modal-head:has(> .mcp-icon-btn:first-child) {
+.set-modal-head:has(> :is(.mcp-icon-btn, .set-back):first-child) {
   padding-inline-start: 8px;
 }
 .set-modal-title {

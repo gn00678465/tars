@@ -181,6 +181,8 @@ export function Modal(props: {
   full?: boolean;
   initialFocus?: RefObject<HTMLElement | null>;
   onBack?: () => void;
+  /** The list this was opened from, named on a way back that closes the dialog. */
+  from?: string;
   onClose: () => void;
   foot?: ReactNode;
   children: ReactNode;
@@ -194,6 +196,7 @@ export function Modal(props: {
         initialFocus={props.initialFocus ?? true}
       >
         <div className="set-modal-head">
+          {props.from === undefined ? null : <Back label={props.from} onClick={props.onClose} />}
           {props.onBack === undefined ? null : (
             <button
               className="mcp-icon-btn"

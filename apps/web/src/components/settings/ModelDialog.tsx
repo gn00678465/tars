@@ -101,6 +101,7 @@ export function ModelDialog(props: {
     <Modal
       phone={props.phone}
       full
+      from="模型"
       title={m.label}
       sub={`${props.provider.name} · ${m.id}`}
       onClose={props.onClose}
@@ -115,7 +116,7 @@ export function ModelDialog(props: {
             form={`${id}-form`}
             disabled={busy || props.locked}
           >
-            {props.phone ? "儲存" : "儲存變更"}
+            儲存變更
           </button>
         </>
       }
