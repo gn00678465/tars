@@ -93,7 +93,7 @@ export function SourceOverlay(props: {
           {found.deleted === true ? (
             <div className="task-notice">
               <div className="task-notice-body">
-                <div className="task-notice-desc">內容已刪除，只留花費紀錄</div>
+                <div className="task-notice-desc">內容已刪除，只留用量紀錄</div>
               </div>
             </div>
           ) : (

@@ -10,8 +10,7 @@ import {
   TRANSCRIPTIONS,
   useEffectSettings,
 } from "../../settings/effects.ts";
-import { Icon } from "../Icon.tsx";
-import "../plugin/plugin.css";
+import { Page, type Shell } from "./parts.tsx";
 import "./effects.css";
 
 const PALETTE_TEXT: Record<HaloPalette, { name: string; sub: string }> = {
@@ -39,7 +38,6 @@ interface Group<T extends string> {
   text: Record<T, { name: string; sub: string }>;
   patch: (v: T) => Partial<EffectSettings>;
   swatch?: true;
-  preview?: true;
 }
 
 const GROUPS: { [K in Setting]: Group<EffectSettings[K]> } = {
@@ -49,7 +47,6 @@ const GROUPS: { [K in Setting]: Group<EffectSettings[K]> } = {
     text: PALETTE_TEXT,
     patch: (palette) => ({ palette }),
     swatch: true,
-    preview: true,
   },
   origin: {
     title: "光環起點",
@@ -64,11 +61,6 @@ const GROUPS: { [K in Setting]: Group<EffectSettings[K]> } = {
     patch: (transcription) => ({ transcription }),
   },
 };
-
-const DOMAINS: readonly { key: string; title: string; groups: readonly Setting[] }[] = [
-  { key: "halo", title: "光環特效", groups: ["palette", "origin"] },
-  { key: "voice", title: "語音輸入", groups: ["transcription"] },
-];
 
 /** Native radios, so the arrow keys move between the choices. */
 function Choices<T extends string>(props: {
@@ -117,26 +109,28 @@ const centreOf = (el: Element): Point => {
 
 function SettingGroup<K extends Setting>(props: {
   setting: K;
-  onPreview: (point: Point | null) => void;
+  heading: "h2" | "h3";
+  onPreview?: (point: Point | null) => void;
 }) {
+  const { onPreview, heading: Heading } = props;
   const [fx, save] = useEffectSettings();
   const group: Group<EffectSettings[K]> = GROUPS[props.setting];
   const id = useId();
   return (
     <div className="mcp-section">
       <div className="mcp-sec">
-        <h3 id={id}>{group.title}</h3>
-        {group.preview === true ? (
+        <Heading id={id}>{group.title}</Heading>
+        {onPreview === undefined ? null : (
           <button
             className="mcp-btn pill"
             type="button"
             onClick={(e) =>
-              props.onPreview(fx.origin === "mic-radial" ? centreOf(e.currentTarget) : null)
+              onPreview(fx.origin === "mic-radial" ? centreOf(e.currentTarget) : null)
             }
           >
             預覽
           </button>
-        ) : null}
+        )}
       </div>
       <Choices
         options={group.options}
@@ -150,68 +144,33 @@ function SettingGroup<K extends Setting>(props: {
   );
 }
 
-export default function EffectsPage(props: {
-  phone: boolean;
-  onBack?: () => void;
-  onMenu?: () => void;
+const NOTE = "只存在這個瀏覽器，換裝置要重新設定";
+
+export function ThemePage(props: {
+  shell: Shell;
   onPreview: (point: Point | null) => void;
+  onBack: () => void;
 }) {
-  const { phone } = props;
   const id = useId();
   return (
-    <main
-      className={phone ? "mcp-page fx-page phone" : "mcp-page fx-page"}
-      aria-labelledby={`${id}-title`}
-    >
-      <header className="mcp-top">
-        {props.onBack === undefined ? null : (
-          <button className="mcp-icon-btn" type="button" aria-label="返回" onClick={props.onBack}>
-            <svg
-              className="mcp-glyph"
-              width={18}
-              height={18}
-              viewBox="0 0 24 24"
-              fill="none"
-              stroke="currentColor"
-              strokeWidth="1.75"
-              strokeLinecap="round"
-              strokeLinejoin="round"
-              aria-hidden="true"
-            >
-              <path d="m15 18-6-6 6-6" />
-            </svg>
-          </button>
-        )}
-        {props.onMenu === undefined ? null : (
-          <button
-            className="icon-btn"
-            type="button"
-            aria-label="展開對話列表"
-            onClick={props.onMenu}
-          >
-            <Icon name="menu" size={20} />
-          </button>
-        )}
-        <div className="mcp-title">
-          <h1 id={`${id}-title`}>設定</h1>
-          {phone ? null : <p>只存在這個瀏覽器，換裝置要重新設定</p>}
-        </div>
-      </header>
-      <div className="mcp-scroll">
-        <div className="mcp-col">
-          {DOMAINS.map((d) => (
-            <section key={d.key} className="fx-domain" aria-labelledby={`${id}-${d.key}`}>
-              <h2 className="fx-divider" id={`${id}-${d.key}`}>
-                {d.title}
-              </h2>
-              {d.groups.map((g) => (
-                <SettingGroup key={g} setting={g} onPreview={props.onPreview} />
-              ))}
-            </section>
-          ))}
-          {phone ? <p className="mcp-footnote">只存在這個瀏覽器，換裝置要重新設定</p> : null}
-        </div>
-      </div>
-    </main>
+    <Page shell={props.shell} title="主題設定" sub={`光環特效${NOTE}`} onBack={props.onBack}>
+      <section className="fx-domain" aria-labelledby={id}>
+        <h2 className="fx-divider" id={id}>
+          光環特效
+        </h2>
+        <SettingGroup setting="palette" heading="h3" onPreview={props.onPreview} />
+        <SettingGroup setting="origin" heading="h3" />
+      </section>
+      {props.shell.phone ? <p className="mcp-footnote">光環特效{NOTE}。</p> : null}
+    </Page>
+  );
+}
+
+export function VoicePage(props: { shell: Shell; onBack: () => void }) {
+  return (
+    <Page shell={props.shell} title="語音輸入" onBack={props.onBack}>
+      <SettingGroup setting="transcription" heading="h2" />
+      <p className="mcp-footnote">{NOTE}。</p>
+    </Page>
   );
 }

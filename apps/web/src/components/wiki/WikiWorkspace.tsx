@@ -207,7 +207,7 @@ function SearchCard(props: { wiki: WikiState; dispatch: (e: WikiEvent) => void }
         <span className="mono">
           {q === ""
             ? "輸入關鍵字直查 SQLite FTS5 + CJK 雙字元索引（同義詞擴寫僅於模型呼叫 tars wiki search 時執行）"
-            : `直查索引（不經模型、不花費）· FTS5 + CJK 雙字元比對「${q}」`}
+            : `直查索引（不經模型）· FTS5 + CJK 雙字元比對「${q}」`}
         </span>
       </div>
     </section>
@@ -388,7 +388,7 @@ function PageCard(props: { wiki: WikiState; dispatch: (e: WikiEvent) => void }) 
       <div className="wiki-ro-footer">
         <span>
           網頁端對 <code>MEMORY.md</code> 與 <code>wiki/</code> 嚴格唯讀；寫入與補洞只在本機的{" "}
-          <code>tars wiki sync</code> 執行，受每日／每月預算上限保護。看同步狀況：
+          <code>tars wiki sync</code> 執行，受每日／每月用量上限保護。看同步狀況：
         </span>
         <CopyCommand command="tars wiki status" />
       </div>

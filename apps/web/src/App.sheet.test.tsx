@@ -45,8 +45,7 @@ test("T122 the status sheet open as the window crosses the phone width: it close
   const { root, unmount } = await render(<App socket={h.socket} now={h.now} />);
   await act(async () => h.last().ready());
   await act(async () => h.last().receive(server("relay.status", { online: true })));
-  const more = () =>
-    root.querySelector('[aria-label="開啟系統狀態與花費面板"]') as HTMLButtonElement;
+  const more = () => root.querySelector('[aria-label="開啟系統狀態面板"]') as HTMLButtonElement;
   await press(more());
   await frame();
   expect(document.querySelector('[role="dialog"]')).not.toBeNull();
@@ -63,7 +62,7 @@ test("T122 the status sheet open as the window crosses the phone width: it close
   await press(more());
   await frame();
   const sheet = document.querySelector('[role="dialog"]');
-  expect(sheet?.textContent).toContain("花費、模型清單與價目表（唯讀）");
+  expect(sheet?.textContent).toContain("系統狀態");
   expect(sheet?.contains(document.activeElement)).toBe(true);
   unmount();
 });

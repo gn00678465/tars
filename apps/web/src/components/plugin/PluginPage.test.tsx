@@ -91,6 +91,7 @@ async function page(o: { phone?: boolean; servers?: WireMcpServer[] } = {}) {
       s,
       (e) => set((cur) => pluginReduce(cur, e)),
       true,
+      false,
       (u) => void assigned.push(u),
     );
     return (
@@ -134,11 +135,11 @@ const PHONE_NOTE = "僅支援遠端 HTTPS MCP 搭配 OAuth 2.1（PKCE），連�
 const DESK_NOTE =
   "全系統僅支援遠端 HTTPS MCP（Streamable HTTP）搭配 OAuth 2.1（PKCE），連線時釘選 tools/list SHA-256，模型透過 mcp_list / mcp_describe / mcp_call 呼叫。";
 
-test("T134(a) the phone page: its top bar, note and sections word for word; ‹ goes back", async () => {
+test("T134(a) the phone page: its top bar, note and sections word for word; ← 設定 goes back", async () => {
   const p = await page({ phone: true });
   const main = all().querySelector("main") as HTMLElement;
   const title = document.getElementById(main.getAttribute("aria-labelledby") ?? "");
-  expect(title?.textContent).toBe("Remote MCP 設定");
+  expect(title?.textContent).toBe("Remote MCP");
   expect(all().querySelector(".mcp-footnote")?.textContent).toBe(PHONE_NOTE);
   expect([...all().querySelectorAll(".mcp-footnote code")].map((c) => c.textContent)).toEqual([
     "tools/list",
@@ -152,7 +153,7 @@ test("T134(a) the phone page: its top bar, note and sections word for word; ‹ 
   expect(section("已啟用")?.textContent).toContain("6 項工具（唯讀 5）· sha256: 4c91e80b");
   expect(section("已啟用")?.textContent).not.toContain("https://");
   expect(byLabel("新增伺服器").tagName).toBe("BUTTON");
-  const back = byLabel("返回");
+  const back = byLabel("回到設定");
   expect(back.tagName).toBe("BUTTON");
   await act(async () => back.click());
   expect(p.backs()).toBe(1);
@@ -160,12 +161,12 @@ test("T134(a) the phone page: its top bar, note and sections word for word; ‹ 
 
 test("T134(a) the desktop page: subtitle, pill button, the long note with its code, the urls", async () => {
   await page();
-  expect(all().querySelector("main h1")?.textContent).toBe("Remote MCP 設定");
+  expect(all().querySelector("main h1")?.textContent).toBe("Remote MCP");
   expect(all().querySelector(".mcp-title p")?.textContent).toBe(
     "僅支援遠端 HTTPS 搭配 OAuth 2.1（PKCE）",
   );
   expect(byText("新增伺服器")?.className).toContain("pill");
-  expect(byLabel("返回")).toBeNull();
+  expect(byLabel("回到設定").textContent).toBe("設定");
   expect(all().querySelector(".mcp-footnote")?.textContent).toBe(DESK_NOTE);
   expect([...all().querySelectorAll(".mcp-footnote code")].map((c) => c.textContent)).toEqual([
     "tools/list",
@@ -333,7 +334,8 @@ test("T134(c) the add dialog's fields and words; no checkbox, no button", async 
   expect(d.dialog.querySelector('[aria-label="關閉"]')?.tagName).toBe("BUTTON");
   expect(d.field("名稱").tagName).toBe("INPUT");
   expect(d.field("說明（選填）").placeholder).toBe("簡短說明此伺服器的用途");
-  expect(d.field("MCP 伺服器 URL").type).toBe("url");
+  expect(d.dialog.querySelector(".set-url > span")?.textContent).toBe("https://");
+  expect(d.field("MCP 伺服器 URL").value).toBe("");
   expect(d.dialog.textContent).toContain("MCP 伺服器 URL僅限 HTTPS（Streamable HTTP）");
   // 身分驗證 is said, not asked: no control to type into.
   const auth = d.dialog.querySelector('[role="group"]') as HTMLElement;
@@ -356,6 +358,10 @@ test("T134(c) the add dialog's fields and words; no checkbox, no button", async 
   // The title checks it too: the whole box is the label.
   await act(async () => (ack.querySelector("b") as HTMLElement).click());
   expect(d.trust.checked).toBe(true);
+  // Not before there is a server to add.
+  expect(d.go.disabled).toBe(true);
+  await d.fill("名稱", "notes");
+  await d.fill("MCP 伺服器 URL", "mcp.example.com/mcp");
   expect(d.go.disabled).toBe(false);
   await act(async () => d.trust.click());
   expect(d.go.disabled).toBe(true);
@@ -550,11 +556,11 @@ test("a tool's setting and a group's go as mcp.tool.policy; a group's allow skip
 
 test("back goes to the list; a server removed elsewhere closes its page", async () => {
   const p = await serverPage();
-  await press(byLabel("回到伺服器列表"));
+  await press(byText("回到伺服器清單") as HTMLElement);
   expect(section("已啟用")).toBeTruthy();
   await press(byText("search") as HTMLElement);
   await p.push(SERVERS.filter((s) => s.name !== "search"));
-  expect(all().querySelector("h1")?.textContent).toBe("Remote MCP 設定");
+  expect(all().querySelector("h1")?.textContent).toBe("Remote MCP");
 });
 
 test("a server never signed in has no tools to list, and offers 重新連線", async () => {

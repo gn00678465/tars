@@ -219,14 +219,8 @@ test("A1, mobile-01: the usage line in short; opened, cache reads are taken out 
   expect(
     await usageOpen(usage({ cacheReadTokens: 18_920, thinkingTokens: 92, effort: "medium" })),
   ).toEqual({
-    text: "in 19.3k · out 216 · $0.010 估",
-    spans: [
-      "輸入 420",
-      "快取讀 18,920",
-      "輸出 216（含思考 92）",
-      `推理：${effortName("medium")}`,
-      "0.010 USD 估",
-    ],
+    text: "in 19.3k · out 216",
+    spans: ["輸入 420", "快取讀 18,920", "輸出 216（含思考 92）", `推理：${effortName("medium")}`],
   });
   document.body.innerHTML = "";
   expect(
@@ -240,13 +234,13 @@ test("A1, mobile-01: the usage line in short; opened, cache reads are taken out 
       }),
     ),
   ).toEqual({
-    text: "in 3.2k · out 410 · $0.004",
-    spans: ["輸入 3,200", "快取讀 0", "輸出 410", "0.004 USD"],
+    text: "in 3.2k · out 410",
+    spans: ["輸入 3,200", "快取讀 0", "輸出 410"],
   });
 });
 
 test("A1: a local end older than the fields: no 快取讀, no thinking, no effort, never a made-up 0", async () => {
-  expect((await usageOpen(usage({}))).spans).toEqual(["輸入 19,340", "輸出 216", "0.010 USD 估"]);
+  expect((await usageOpen(usage({}))).spans).toEqual(["輸入 19,340", "輸出 216"]);
 });
 
 const withResult = (extra: Record<string, unknown>): State => {
@@ -290,7 +284,7 @@ test("B3: a refused call says why when the local end does; 沒有執行 when it 
   };
   expect(await tags("not_offered")).toBe("這個入口不提供");
   expect(await tags("changed")).toBe("腳本已變更，沒有執行");
-  expect(await tags("budget")).toBe("預算已到上限，沒有執行");
+  expect(await tags("budget")).toBe("已達用量上限，沒有執行");
   expect(await tags(undefined)).toBe("沒有執行");
 });
 
@@ -610,15 +604,15 @@ test("C1: a failed turn's figures come from turn.data when no error item carries
       state={turnState({
         state: "failed",
         turn: T,
-        reason: "turn_cap",
-        data: { turnUsd: 1.02, turnCapUsd: 1 },
+        reason: "request_limit",
+        data: { max: 20 },
       })}
     />,
   );
   expect(root.querySelector(".task-notice-title")?.textContent).toBe(
-    "這個回合的花費已到上限（1.00 USD）",
+    "達到單回合請求次數上限（20 次）",
   );
-  expect(root.querySelector(".task-notice-desc")?.textContent).toContain("這個回合累計 1.02 USD");
+  expect(root.querySelector(".task-notice-desc")?.textContent).toContain("已執行 20 次模型請求");
 });
 
 /* ---- Records (mobile-05) ---- */
@@ -1148,14 +1142,14 @@ test("E4: the dividers sit where the latest summary ends; what it summarized is 
   );
 });
 
-test("E4: the summary opens to its sections, headings in Chinese, figures and cost above", async () => {
+test("E4: the summary opens to its sections, headings in Chinese, figures above", async () => {
   const { root } = await render(<Thread state={compacted()} />);
   const open = root.querySelector("button.compaction-trigger") as HTMLButtonElement;
   expect(open.textContent).toContain("展開摘要");
   await click(open);
   const body = root.querySelector(".compaction-body") as HTMLElement;
   expect(body.querySelector(".compaction-meta")?.textContent).toBe(
-    "本次摘要花費 0.014 USD（估）· 原始 14 則紀錄仍完整保存於本機資料庫。",
+    "原始 14 則紀錄仍完整保存於本機資料庫。",
   );
   expect([...body.querySelectorAll("h2")].map((h) => h.textContent)).toEqual([
     "目標",
@@ -1315,18 +1309,13 @@ test("a turn's usage is one line, its steps added up, above its last reply's but
       })}
     />,
   );
-  expect(usageOrder(root)).toEqual([
-    "reply msg-assistant-text",
-    "in 20 · out 4 · $0.003 估",
-    "acts",
-  ]);
+  expect(usageOrder(root)).toEqual(["reply msg-assistant-text", "in 20 · out 4", "acts"]);
   await click(root.querySelector("button.usage"));
   expect([...root.querySelectorAll(".msg-usage-line span")].map((e) => e.textContent)).toEqual([
     "輸入 10",
     "快取讀 10",
     "輸出 4",
     "模型呼叫 2 次",
-    "0.003 USD 估",
   ]);
 });
 
@@ -1346,7 +1335,7 @@ test("a turn that went on calling tools after its last reply has its usage at it
       })}
     />,
   );
-  expect(usageOrder(root)).toEqual(["reply msg-assistant-text", "acts", "in 20 · out 4 · $0.003"]);
+  expect(usageOrder(root)).toEqual(["reply msg-assistant-text", "acts", "in 20 · out 4"]);
 });
 
 test("the empty page keeps its sprite and has no style", async () => {

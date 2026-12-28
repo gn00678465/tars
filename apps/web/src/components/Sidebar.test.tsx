@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import type { WireConv, WireStatus } from "@tars/protocol";
+import type { WireConv } from "@tars/protocol";
 import type { ComponentProps } from "react";
 import { expect, test } from "vite-plus/test";
 import { button, render } from "../render.ts";
@@ -15,17 +15,6 @@ const conv = (id: string, title: string): WireConv => ({
 });
 
 const CONVS = [conv("c1", "專案週報整理"), conv("c2", "2026 旅遊行程規劃"), conv("c3", "週末閱讀")];
-
-const provider = (extra: Partial<WireStatus["providers"][number]>) => ({
-  name: "anthropic",
-  spentUsd: 3,
-  quotaUsd: 15,
-  warnUsd: 12,
-  stopUsd: 14,
-  stopped: false,
-  period: "month" as const,
-  ...extra,
-});
 
 /** The sidebar as App draws it on desktop, with what each press asked for. */
 async function sidebar(extra: Partial<ComponentProps<typeof Sidebar>> = {}) {
@@ -44,11 +33,11 @@ async function sidebar(extra: Partial<ComponentProps<typeof Sidebar>> = {}) {
       onOpen={(c) => asked.push(`open ${c}`)}
       onNew={() => asked.push("new")}
       onWiki={() => asked.push("wiki")}
-      onMcp={() => asked.push("mcp")}
-      onEffects={() => asked.push("effects")}
+      plugins={{ count: 1, onOpen: () => asked.push("plugins") }}
+      scripts={{ count: 0, onOpen: () => asked.push("scripts") }}
+      onSettings={() => asked.push("settings")}
       onCollapse={() => asked.push("collapse")}
       reach="online"
-      status={undefined}
       {...extra}
     />,
   );
@@ -61,11 +50,17 @@ const foot = (root: HTMLElement) => root.querySelector(".foot2")?.textContent;
 test("T129: the navigation's items word for word, each asking for its screen", async () => {
   const { root, asked } = await sidebar();
   const items = [...nav(root).querySelectorAll("button")];
-  expect(items.map((b) => b.textContent)).toEqual(["新對話", "Knowledge", "MCP 設定", "設定"]);
+  expect(items.map((b) => b.textContent)).toEqual([
+    "新對話",
+    "Knowledge",
+    "Plugin1",
+    "待核可腳本0",
+    "設定",
+  ]);
   expect(items[0]?.querySelector("svg")).not.toBeNull();
-  expect(items[3]?.className).toBe(items[2]?.className);
+  expect(items[4]?.className).toBe(items[2]?.className);
   for (const b of items) await press(b);
-  expect(asked).toEqual(["new", "wiki", "mcp", "effects"]);
+  expect(asked).toEqual(["new", "wiki", "plugins", "scripts", "settings"]);
 });
 
 test("T129: the item for the screen shown is on", async () => {
@@ -81,12 +76,15 @@ test("T129: the item for the screen shown is on", async () => {
   expect(await on({})).toEqual([]);
   expect(await on({ current: undefined })).toEqual([["新對話", "page"]]);
   expect(await on({ view: "wiki" })).toEqual([["Knowledge", "page"]]);
-  expect(await on({ view: "mcp" })).toEqual([["MCP 設定", "page"]]);
-  expect(await on({ view: "effects" })).toEqual([["設定", "page"]]);
+  expect(await on({ view: "settings" })).toEqual([["設定", "page"]]);
 });
 
-test("T129: without a knowledge base or MCP settings, 新對話 and this browser's 設定", async () => {
-  const { root } = await sidebar({ onWiki: undefined, onMcp: undefined });
+test("T129: without a knowledge base, plugins or scripts, 新對話 and this browser's 設定", async () => {
+  const { root } = await sidebar({
+    onWiki: undefined,
+    plugins: undefined,
+    scripts: undefined,
+  });
   expect([...nav(root).querySelectorAll("button")].map((b) => b.textContent)).toEqual([
     "新對話",
     "設定",
@@ -123,32 +121,19 @@ test("T129: a conversation waiting on an approval says 待核准, on a question 
   expect(pend).toEqual(["待核准", "待回答", null]);
 });
 
-test("T129: the foot says 本機在線 and this month's spending; no latency until it is measured", async () => {
-  const status = {
-    providers: [provider({}), provider({ name: "openrouter", spentUsd: 1.23, quotaUsd: 5 })],
-  } as WireStatus;
-  const { root, unmount } = await sidebar({ status });
-  expect(foot(root)).toBe("本機在線本月花費 $4.23 ／ 預算 $20");
-  expect(foot(root)).not.toContain("延遲");
+test("T129: the foot says only 本機在線; no latency until it is measured", async () => {
+  const { root, unmount } = await sidebar();
+  expect(foot(root)).toBe("本機在線");
   expect(root.querySelector(".foot2 .dot")?.className).toBe("dot");
   unmount();
-  const measured = await sidebar({ status, rtt: 84.4 });
-  expect(measured.root.querySelector(".foot2 > span")?.textContent).toBe("本機在線 · 延遲 84 ms");
+  const measured = await sidebar({ rtt: 84.4 });
+  expect(foot(measured.root)).toBe("本機在線 · 延遲 84 ms");
 });
 
 test("T129: offline, the foot says so on a warn dot and drops the latency", async () => {
   const { root } = await sidebar({ reach: "offline", rtt: 84 });
   expect(root.querySelector(".foot2 > span")?.textContent).toBe("本機離線");
   expect(root.querySelector(".foot2 .dot")?.className).toBe("dot off");
-});
-
-test("T129: spending counted since the start, or by a local end that does not say, is not this month's", async () => {
-  const { root } = await sidebar({
-    status: {
-      providers: [provider({ period: "cumulative" }), provider({ period: undefined })],
-    } as WireStatus,
-  });
-  expect(foot(root)).toBe("本機在線");
 });
 
 test("T125 (b): the sidebar's landmark is 知識庫 on the knowledge base, else 對話列表", async () => {

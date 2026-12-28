@@ -9,7 +9,7 @@ import {
 } from "@/components/ui/slider";
 import { reasonText } from "../reasons.ts";
 import { Icon } from "./Icon.tsx";
-import { type ForkFrom, type ModelRef, type Spend, usd } from "./ModelSheet.tsx";
+import type { ForkFrom, ModelRef } from "./ModelSheet.tsx";
 import { Panel } from "./Panel.tsx";
 import {
   type ApprovalMode,
@@ -82,7 +82,7 @@ function EffortSlider(props: {
           </span>
         ))}
       </div>
-      <p className="note">越往右，想得越久，花費越多。</p>
+      <p className="note">越往右，想得越久。</p>
       {e.movedFrom === undefined || e.current === undefined ? null : (
         <p className="note t-warn">
           這個模型不支援推理 {effortShort(e.movedFrom)}，改用 {effortShort(e.current)}
@@ -100,15 +100,13 @@ const matches = (m: WireModel, q: string) =>
 
 /**
  * The model menu (mobile-08, desktop-02): a sheet on a phone, a 340px popover over its button
- * elsewhere. Models grouped by provider with the provider's spending; a provider past its stop
- * line has its models faded and off. In a conversation with content the models are listed and
+ * elsewhere. Models grouped by provider. In a conversation with content the models are listed and
  * off, the effort still set here (D8 4). Opened from a reply's fork button it is 從此處分叉: a
  * pick forks from that reply (D8 1, 2).
  */
 export function ModelMenu(props: {
   models: readonly WireModel[];
   current: ModelRef | undefined;
-  spend: (provider: string) => Spend | undefined;
   /** The conversation has content: its model is fixed. */
   bound?: boolean;
   /** The level the next message goes with; absent from a local end that lists none. */
@@ -159,24 +157,16 @@ export function ModelMenu(props: {
             <p className="empty note">找不到符合的模型</p>
           ) : (
             providers.map((p) => {
-              const spend = props.spend(p);
-              const stopped = spend?.stopped === true;
               return (
                 <div key={p} role="group" aria-label={providerName(p)}>
                   <div className="grp">
                     <span>{providerName(p)}</span>
-                    {spend === undefined ? null : (
-                      <span className={stopped ? "num t-warn" : "num"}>
-                        {spend.period} ${spend.spentUsd.toFixed(2)}
-                        {stopped ? " · 達上限" : ""}
-                      </span>
-                    )}
                   </div>
                   {shown
                     .filter((x) => x.provider === p)
                     .map((x) => {
                       const on = isModel(x, props.current);
-                      const faded = stopped || x.unusable !== undefined;
+                      const faded = x.unusable !== undefined;
                       return (
                         <button
                           key={x.id}
@@ -189,21 +179,11 @@ export function ModelMenu(props: {
                           }
                         >
                           <b>{x.label}</b>
-                          {/* A stopped provider's tag says why; serve also marks its models
-                              budget_stopped (mobile-08 draws the tag alone). */}
-                          {x.unusable === undefined || stopped ? null : (
+                          {x.unusable === undefined ? null : (
                             <span className="sub">{reasonText(x.unusable)}</span>
                           )}
                           <span className="sp" />
-                          {stopped && spend !== undefined ? (
-                            <span className="tag">
-                              {props.phone
-                                ? `超過${spend.period} ${usd(spend.capUsd)} 上限`
-                                : `達${spend.period} ${usd(spend.capUsd)} 上限`}
-                            </span>
-                          ) : on ? (
-                            <Icon name="check" size={14} />
-                          ) : null}
+                          {on ? <Icon name="check" size={14} /> : null}
                         </button>
                       );
                     })}
@@ -369,7 +349,6 @@ export function FullAccessConfirm(props: {
         <li>之後不再出卡，只擋危險清單。</li>
         <li>若對話讀過外部網頁或搜尋結果，一般寫入也會直接送出不問你。</li>
         <li>MCP 破壞性或定義變更呼叫、腳本危險子指令與重送仍會問你。</li>
-        <li>花費上限照樣擋。</li>
         <li>
           {props.title === undefined
             ? "只對這個新對話有效；本機端重開後回到原本模式。"

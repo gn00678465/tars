@@ -4,6 +4,7 @@ import type { PluginKit } from "../../plugin/kit.ts";
 import type { PluginAsk } from "../../plugin/requests.ts";
 import type { PluginNotice, PluginState, ServerTools } from "../../plugin/state.ts";
 import "./plugin.css";
+import "../settings/settings.css";
 
 /** The checkbox's words (M5-D16): the owner's trust, which mcp.add carries as trusted: true. */
 export const TRUST_TITLE = "我已瞭解並希望繼續";
@@ -14,7 +15,7 @@ export const NOT_HTTPS = "授權網址不是 HTTPS，已取消";
 export const CHANGED_TEXT = (name: string) =>
   `${name} 的工具定義和釘選時不同，呼叫時都會出核准卡。確認新定義後，用「⋯」的「重新整理定義」`;
 
-const TITLE = "Remote MCP 設定";
+const TITLE = "Remote MCP";
 
 type Confirm = { readonly kind: "refresh" | "unlink" | "remove"; readonly server: string };
 
@@ -48,7 +49,19 @@ const KIND: Record<Confirm["kind"], "mcp.refresh" | "mcp.unlink" | "mcp.remove">
  * give this chunk a module of its own beside the kit (see kit.ts).
  */
 const GLYPHS = {
-  back: <path d="m15 18-6-6 6-6" />,
+  arrow: (
+    <>
+      <path d="m12 19-7-7 7-7" />
+      <path d="M19 12H5" />
+    </>
+  ),
+  menu: (
+    <>
+      <path d="M4 5h16" />
+      <path d="M4 12h16" />
+      <path d="M4 19h16" />
+    </>
+  ),
   plus: (
     <>
       <path d="M5 12h14" />
@@ -171,6 +184,10 @@ export default function PluginPage(props: {
   phone: boolean;
   ask: PluginAsk;
   kit: PluginKit;
+  startAdding?: boolean;
+  /** ☰, where the sidebar is not shown. */
+  onMenu?: () => void;
+  /** To 設定, which this page is under. */
   onBack: () => void;
   /** Opens one server's page, or goes back to the list. */
   onServer: (server: string | undefined) => void;
@@ -181,7 +198,7 @@ export default function PluginPage(props: {
   const { useId, useState, Dialog, DialogContent, DialogTitle } = kit;
   const { Popover, PopoverClose, PopoverContent, PopoverTrigger } = kit;
   const id = useId();
-  const [adding, setAdding] = useState(false);
+  const [adding, setAdding] = useState(props.startAdding === true);
   const [confirm, setConfirm] = useState<Confirm | undefined>(undefined);
   // T87(c): needs_auth alone needs the owner; an active server with an error stays in use.
   const waiting = plugin.servers.filter((s) => s.status === "needs_auth");
@@ -226,6 +243,25 @@ export default function PluginPage(props: {
   const sha = (s: WireMcpServer) =>
     s.toolsSha256 === undefined ? "" : `· sha256: ${s.toolsSha256.slice(0, 8)}`;
 
+  const backBar = (
+    <>
+      {props.onMenu === undefined ? null : (
+        <button
+          className="mcp-icon-btn"
+          type="button"
+          aria-label="展開對話列表"
+          onClick={props.onMenu}
+        >
+          <Glyph name="menu" size={20} />
+        </button>
+      )}
+      <button className="set-back" type="button" aria-label="回到設定" onClick={props.onBack}>
+        <Glyph name="arrow" />
+        <span>設定</span>
+      </button>
+    </>
+  );
+
   return (
     <main className={phone ? "mcp-page phone" : "mcp-page"} aria-labelledby={`${id}-title`}>
       {open !== undefined ? (
@@ -237,6 +273,7 @@ export default function PluginPage(props: {
           phone={phone}
           busy={busy}
           titleId={`${id}-title`}
+          way={backBar}
           menu={menu(open)}
           onBack={() => props.onServer(undefined)}
           onSignIn={() => ask("signin", "mcp.signin.start", { server: open.name })}
@@ -249,16 +286,7 @@ export default function PluginPage(props: {
       ) : (
         <>
           <header className="mcp-top">
-            {phone ? (
-              <button
-                className="mcp-icon-btn"
-                type="button"
-                aria-label="返回"
-                onClick={props.onBack}
-              >
-                <Glyph name="back" size={18} />
-              </button>
-            ) : null}
+            {backBar}
             <div className="mcp-title">
               <h1 id={`${id}-title`}>{TITLE}</h1>
               {phone ? null : <p>僅支援遠端 HTTPS 搭配 OAuth 2.1（PKCE）</p>}
@@ -374,8 +402,10 @@ export default function PluginPage(props: {
                             >
                               {s.name}
                             </button>
-                            {s.lastError === undefined ? null : (
-                              <span className="mcp-tag warn">連線錯誤</span>
+                            {s.lastError === undefined ? (
+                              <span className="mcp-tag ok">● 已連線</span>
+                            ) : (
+                              <span className="mcp-tag warn">● 連線錯誤</span>
                             )}
                           </div>
                           <span className="mcp-sub">
@@ -458,7 +488,9 @@ function AddDialog(props: {
   const id = useId();
   const [name, setName] = useState("");
   const [description, setDescription] = useState("");
-  const [url, setUrl] = useState("");
+  const [address, setAddress] = useState("");
+  // https:// is drawn before the field, so one pasted with it loses it.
+  const url = `https://${address.trim().replace(/^https:\/\//i, "")}`;
   const [clientId, setClientId] = useState("");
   const [clientSecret, setClientSecret] = useState("");
   const [trusted, setTrusted] = useState(false);
@@ -483,7 +515,7 @@ function AddDialog(props: {
             if (!trusted) return;
             props.onAdd({
               name: name.trim(),
-              url: url.trim(),
+              url,
               ...(description.trim() === "" ? {} : { description: description.trim() }),
               ...(ownId === "" ? {} : { clientId: ownId }),
               ...(ownId === "" || clientSecret === "" ? {} : { clientSecret }),
@@ -525,18 +557,24 @@ function AddDialog(props: {
               <label htmlFor={`${id}-url`}>MCP 伺服器 URL</label>
               <span className="mcp-dim">僅限 HTTPS（Streamable HTTP）</span>
             </div>
-            <input
-              id={`${id}-url`}
-              className="mcp-input"
-              type="url"
-              required
-              maxLength={2048}
-              placeholder="https://"
-              autoComplete="off"
-              spellCheck={false}
-              value={url}
-              onChange={(e) => setUrl(e.target.value)}
-            />
+            <div className="set-url">
+              <span aria-hidden="true">https://</span>
+              <input
+                id={`${id}-url`}
+                className="mcp-input"
+                inputMode="url"
+                required
+                pattern="(https://)?((?!://).)+"
+                title="只接受 https:// 的伺服器網址"
+                maxLength={2040}
+                placeholder="mcp.example.com/mcp"
+                autoComplete="off"
+                autoCapitalize="none"
+                spellCheck={false}
+                value={address}
+                onChange={(e) => setAddress(e.target.value)}
+              />
+            </div>
           </div>
           <div className="mcp-field">
             <span className="mcp-field-label" id={`${id}-auth`}>
@@ -613,7 +651,11 @@ function AddDialog(props: {
             <button className="mcp-btn pill" type="button" onClick={props.onClose}>
               取消
             </button>
-            <button className="mcp-btn go pill" type="submit" disabled={!trusted || props.busy}>
+            <button
+              className="mcp-btn go pill"
+              type="submit"
+              disabled={!trusted || props.busy || name.trim() === "" || address.trim() === ""}
+            >
               建立並前往授權
             </button>
           </div>
@@ -625,7 +667,7 @@ function AddDialog(props: {
 
 /** Each setting in words; default says what M4-D7 does for this tool. */
 const POLICY_TEXT = (p: McpToolPolicy, readOnly: boolean) =>
-  p === "ask" ? "一律詢問" : p === "allow" ? "一律允許" : readOnly ? "預設：不詢問" : "預設：詢問";
+  p === "ask" ? "每次詢問" : p === "allow" ? "自動放行" : readOnly ? "預設：不詢問" : "預設：詢問";
 
 /** A native select dressed as a pill: the platform's own picker on a phone. */
 function PolicySelect(props: {
@@ -651,8 +693,8 @@ function PolicySelect(props: {
           </option>
         ) : null}
         <option value="default">{POLICY_TEXT("default", props.readOnly)}</option>
-        <option value="ask">一律詢問</option>
-        {props.noAllow ? null : <option value="allow">一律允許</option>}
+        <option value="ask">每次詢問</option>
+        {props.noAllow ? null : <option value="allow">自動放行</option>}
       </select>
     </span>
   );
@@ -727,6 +769,14 @@ function ToolGroup(props: {
   );
 }
 
+/** How many tools ask first, as M4-D7 decides it: by their setting, else by what they say they do. */
+function toolsSummary(tools: readonly WireMcpTool[]): string {
+  const asks = tools.filter(
+    (t) => t.policy === "ask" || (t.policy === "default" && !t.readOnly),
+  ).length;
+  return `${tools.length} 項工具 · 會詢問 ${asks} · 不詢問 ${tools.length - asks}`;
+}
+
 const when = (ms: number) =>
   new Date(ms).toLocaleString("zh-TW", { dateStyle: "medium", timeStyle: "short" });
 
@@ -742,6 +792,7 @@ function ServerPage(props: {
   phone: boolean;
   busy: boolean;
   titleId: string;
+  way: ReactNode;
   menu: ReactNode;
   onBack: () => void;
   onSignIn: () => void;
@@ -784,14 +835,7 @@ function ServerPage(props: {
   return (
     <>
       <header className="mcp-top">
-        <button
-          className="mcp-icon-btn"
-          type="button"
-          aria-label="回到伺服器列表"
-          onClick={props.onBack}
-        >
-          <Glyph name="back" size={18} />
-        </button>
+        {props.way}
         <div className="mcp-title">
           <h1 id={props.titleId}>{s.name}</h1>
           {phone ? null : <p>{s.url}</p>}
@@ -803,35 +847,15 @@ function ServerPage(props: {
       </header>
       <div className="mcp-scroll">
         <div className="mcp-col">
+          <button className="mcp-to-list" type="button" onClick={props.onBack}>
+            <Glyph name="arrow" size={14} />
+            回到伺服器清單
+          </button>
           {props.notice === undefined ? null : <Notice notice={props.notice} />}
           {/* On a phone the ⋯ holds 取消連結; only a state that needs the owner gets a button. */}
           {phone && (s.status === "needs_auth" || s.lastError !== undefined) ? (
             <div className="mcp-phone-acts">{primary}</div>
           ) : null}
-
-          <section className="mcp-section" aria-labelledby={`${props.titleId}-tools`}>
-            <h2 className="mcp-sec" id={`${props.titleId}-tools`}>
-              工具權限
-            </h2>
-            <p className="mcp-text">
-              tars
-              呼叫這些工具前要不要先問你。唯讀依伺服器的標示；定義和釘選不同時一律詢問，標示會刪改資料的工具不能一律允許。
-            </p>
-            {s.pinnedAt === undefined ? (
-              <p className="mcp-empty">授權並連線後才會列出工具</p>
-            ) : tools === undefined ? (
-              <p className="mcp-empty" role="status">
-                載入工具中…
-              </p>
-            ) : tools.tools.length === 0 ? (
-              <p className="mcp-empty">這個伺服器沒有提供工具</p>
-            ) : (
-              <div className="mcp-list mcp-groups">
-                {group("唯讀", true, read)}
-                {group("寫入／刪除", false, write)}
-              </div>
-            )}
-          </section>
 
           <section className="mcp-section" aria-labelledby={`${props.titleId}-info`}>
             <h2 className="mcp-sec" id={`${props.titleId}-info`}>
@@ -910,6 +934,33 @@ function ServerPage(props: {
                 </div>
               )}
             </dl>
+          </section>
+
+          <section className="mcp-section" aria-labelledby={`${props.titleId}-tools`}>
+            <div className="mcp-sec">
+              <h2 id={`${props.titleId}-tools`}>工具權限</h2>
+              {tools === undefined || tools.tools.length === 0 ? null : (
+                <span>{toolsSummary(tools.tools)}</span>
+              )}
+            </div>
+            <p className="mcp-text">
+              tars
+              呼叫這些工具前要不要先問你。唯讀依伺服器的標示；定義和釘選不同時一律詢問，標示會刪改資料的工具不能自動放行。
+            </p>
+            {s.pinnedAt === undefined ? (
+              <p className="mcp-empty">授權並連線後才會列出工具</p>
+            ) : tools === undefined ? (
+              <p className="mcp-empty" role="status">
+                載入工具中…
+              </p>
+            ) : tools.tools.length === 0 ? (
+              <p className="mcp-empty">這個伺服器沒有提供工具</p>
+            ) : (
+              <div className="mcp-list mcp-groups">
+                {group("唯讀", true, read)}
+                {group("寫入／刪除", false, write)}
+              </div>
+            )}
           </section>
         </div>
       </div>

@@ -1,7 +1,7 @@
 import type { WireModel } from "@tars/protocol";
 import { useEffect, useRef, useState } from "react";
 import { Icon } from "./Icon.tsx";
-import type { ModelRef, Spend } from "./ModelSheet.tsx";
+import type { ModelRef } from "./ModelSheet.tsx";
 import "./composer.css";
 
 /** The local end's levels, lowest first: how a level the model lacks is moved, as it moves it. */
@@ -18,8 +18,8 @@ const NAMES: Readonly<Record<string, string>> = {
 const NOTES: Readonly<Record<string, string>> = {
   low: "回應最快，思考最少",
   medium: "預設平衡（建議）",
-  high: "較仔細，花費較高",
-  xhigh: "深度推理，等待較久",
+  high: "較仔細，等待較久",
+  xhigh: "深度推理，等待更久",
   max: "最高推理上限",
 };
 
@@ -69,7 +69,6 @@ export interface ModelControl {
   readonly models: readonly WireModel[];
   /** The model the next message goes to. */
   readonly current: ModelRef | undefined;
-  readonly spend: (provider: string) => Spend | undefined;
   /**
    * The conversation has content: its model is fixed, the list shows but cannot be picked from;
    * another model is a fork from a reply (D8 4).
@@ -263,7 +262,6 @@ export function RunSetup(props: {
             <menus.ModelMenu
               models={m.models}
               current={m.current}
-              spend={m.spend}
               bound={m.bound}
               {...(e === undefined ? {} : { effort: e })}
               toEffort={e?.open === true && !m.open}

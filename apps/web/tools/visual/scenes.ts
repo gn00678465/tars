@@ -135,8 +135,8 @@ export const MODE_BUTTON = "button.pill.mode";
 export const CONTEXT_BUTTON = '[aria-label^="Context 已用"]';
 export const MIC_BUTTON = '[aria-label="語音輸入"]';
 export const COMPOSER = "textarea";
-/** The side panel's entry to the MCP page. */
-export const MCP_ENTRY = 'button:has-text("MCP 設定"), a:has-text("MCP 設定")';
+export const SETTINGS_ENTRY = 'nav[aria-label="主要導覽"] button:has(> span:text-is("設定"))';
+export const MCP_ROW = 'main.set-page .set-row:has(.set-name:text-is("mcp"))';
 
 /** The conversation csp.ts fills the ledger form (A2UI) in, and the scene that lists it. */
 export const FORM_SCENE = "mobile-10-sidebar";
@@ -1233,7 +1233,7 @@ export const M5_SCENES: Scene[] = [
       { label: "複製回覆" },
       { label: "從此處分叉" },
       "11:42",
-      "in 3.2k · out 410 · $0.004",
+      "in 3.2k · out 410",
       { absent: "※" },
     ],
   },
@@ -1359,7 +1359,7 @@ export const M5_SCENES: Scene[] = [
     relay: online,
     answers: answers({}),
     steps: [{ fill: COMPOSER, text: "/co" }],
-    expect: ["/cost", "coffee-log", { absent: "以另一個模型接續對話" }],
+    expect: [{ absent: "/cost" }, "coffee-log", { absent: "以另一個模型接續對話" }],
   },
   {
     name: "mobile-07-mode",
@@ -1385,7 +1385,6 @@ export const M5_SCENES: Scene[] = [
       "之後不再出卡，只擋危險清單。",
       "若對話讀過外部網頁或搜尋結果，一般寫入也會直接送出不問你。",
       "MCP 破壞性或定義變更呼叫、腳本危險子指令與重送仍會問你。",
-      "花費上限照樣擋。",
       `只對「${TITLES.camp}」有效；本機端重開後回到原本模式。`,
       "取消（預設）",
       "開啟全面放行",
@@ -1401,14 +1400,13 @@ export const M5_SCENES: Scene[] = [
       { visible: 'input[placeholder="搜尋模型…"]' },
       "Sonnet 5.5",
       "Opus 5.5",
-      { re: "本月 \\$[0-9.]+ · 達上限" },
-      { re: "超過本月 \\$[0-9.]+ 上限" },
+      { absent: "上限" },
       "推理強度",
       "low",
       "med",
       "high",
       "xhigh",
-      "越往右，想得越久，花費越多。",
+      "越往右，想得越久。",
       "推理強度可隨時調整；已有內容的對話若要換模型，請點回覆下方的分叉鈕。",
     ],
   },
@@ -1433,11 +1431,12 @@ export const M5_SCENES: Scene[] = [
       "TARS",
       "新對話",
       "Knowledge",
-      "MCP 設定",
+      "設定",
       "最近項目",
       "待核准",
       "本機在線",
-      { re: "本月花費 \\$[0-9.]+ ／ 預算 \\$[0-9.]+" },
+      { absent: "MCP 設定" },
+      { absent: "花費" },
       { absent: "對話／知識庫" },
     ],
   },
@@ -1516,12 +1515,13 @@ export const M5_SCENES: Scene[] = [
     answers: answers({}),
     steps: [
       { click: DRAWER },
-      { click: MCP_ENTRY },
+      { click: SETTINGS_ENTRY },
+      { click: MCP_ROW },
       { click: '[aria-label="notes-archive 的更多動作"]' },
     ],
     expect: [
-      "Remote MCP 設定",
-      { label: "返回" },
+      "Remote MCP",
+      { label: "回到設定" },
       { label: "新增伺服器" },
       "僅支援遠端 HTTPS MCP 搭配 OAuth 2.1（PKCE），連線時釘選 tools/list SHA-256。",
       "需處理",
@@ -1534,7 +1534,6 @@ export const M5_SCENES: Scene[] = [
       "重新整理定義",
       "取消連結",
       "刪除",
-      "內建 Plugin",
     ],
   },
   {
@@ -1585,7 +1584,7 @@ export const M5_SCENES: Scene[] = [
       "Sonnet 5.5 · med",
       { visible: 'input[placeholder="搜尋模型…"]' },
       "推理強度",
-      "越往右，想得越久，花費越多。",
+      "越往右，想得越久。",
       "推理強度可隨時調整；已有內容的對話若要換模型，請點回覆下方的分叉鈕。",
     ],
   },
@@ -1593,9 +1592,13 @@ export const M5_SCENES: Scene[] = [
     name: "desktop-03-mcp-settings",
     relay: online,
     answers: answers({ servers: [EXPIRED, CALENDAR, NOTES, PHOTOS] }),
-    steps: [{ click: MCP_ENTRY }, { click: '[aria-label="photo-index 的更多動作"]' }],
+    steps: [
+      { click: SETTINGS_ENTRY },
+      { click: MCP_ROW },
+      { click: '[aria-label="photo-index 的更多動作"]' },
+    ],
     expect: [
-      "Remote MCP 設定",
+      "Remote MCP",
       "僅支援遠端 HTTPS 搭配 OAuth 2.1（PKCE）",
       "新增伺服器",
       "全系統僅支援遠端 HTTPS MCP（Streamable HTTP）搭配 OAuth 2.1（PKCE），連線時釘選 tools/list SHA-256，模型透過 mcp_list / mcp_describe / mcp_call 呼叫。",
@@ -1608,7 +1611,6 @@ export const M5_SCENES: Scene[] = [
       "重新整理定義",
       "取消連結",
       "刪除",
-      "內建 Plugin",
       { absent: "github" },
     ],
   },
@@ -1617,10 +1619,11 @@ export const M5_SCENES: Scene[] = [
     relay: online,
     answers: answers({ servers: [EXPIRED, CALENDAR, PHOTOS] }),
     steps: [
-      { click: MCP_ENTRY },
+      { click: SETTINGS_ENTRY },
+      { click: MCP_ROW },
       { click: 'button:has-text("新增伺服器")' },
       { fill: '[role="dialog"] input >> nth=0', text: "notes-archive" },
-      { fill: '[role="dialog"] input[type="url"]', text: NOTES_URL },
+      { fill: '[role="dialog"] input[inputmode="url"]', text: NOTES_URL },
       // The design draws the box ticked, which is what lets 建立並前往授權 be pressed.
       { click: '[role="dialog"] >> text=我已瞭解並希望繼續' },
     ],

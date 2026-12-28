@@ -8,6 +8,7 @@ import {
   useRef,
   useState,
 } from "react";
+import type { ByokProvider } from "../byok/providers.ts";
 import { drawnText } from "../drawn/state.ts";
 import type { State, Thought } from "../state.ts";
 import { useCopy } from "./copy.ts";
@@ -83,7 +84,7 @@ const RESULT: Record<string, { text: string; tone: "ok" | "error" | "warn" | "" 
 const REFUSAL: Record<string, string> = {
   not_offered: "這個入口不提供",
   changed: "腳本已變更，沒有執行",
-  budget: "預算已到上限，沒有執行",
+  budget: "已達用量上限，沒有執行",
 };
 
 /** A tool's time as the prototype writes it: seconds, two decimals. */
@@ -99,6 +100,7 @@ interface Ctx {
   readonly timeZone: string | undefined;
   readonly localNow: () => number;
   readonly provider: string | undefined;
+  readonly onProvider: ((provider: ByokProvider) => void) | undefined;
   readonly forms: Forms;
   readonly onFork: ((entry: number, anchor: HTMLElement) => void) | undefined;
 }
@@ -369,7 +371,7 @@ function tokens(v: number): string {
 type UsageItem = Extract<WireItem, { kind: "usage" }>;
 
 /** A turn's usage items added up: `steps` is how many model calls wrote them. */
-type TurnUsage = Omit<UsageItem, "seq" | "kind"> & { steps: number };
+type TurnUsage = Omit<UsageItem, "seq" | "kind" | "costUsd" | "costSource"> & { steps: number };
 
 /** A field an older local end does not send stays absent in the sum, never a made-up 0. */
 const sumOf = (us: readonly UsageItem[], pick: (u: UsageItem) => number | undefined) =>
@@ -383,9 +385,6 @@ function addUp(us: readonly UsageItem[]): TurnUsage {
     turn: last.turn,
     inputTokens: us.reduce((a, u) => a + u.inputTokens, 0),
     outputTokens: us.reduce((a, u) => a + u.outputTokens, 0),
-    costUsd: us.reduce((a, u) => a + u.costUsd, 0),
-    // Exact only when the provider reported every step's cost.
-    costSource: us.find((u) => u.costSource !== "provider")?.costSource ?? "provider",
     ...(cacheReadTokens === undefined ? {} : { cacheReadTokens }),
     ...(thinkingTokens === undefined ? {} : { thinkingTokens }),
     ...(last.effort === undefined ? {} : { effort: last.effort }),
@@ -396,13 +395,12 @@ function addUp(us: readonly UsageItem[]): TurnUsage {
 /**
  * The usage line (mobile-01), opening to the figures as A1 wrote them: inputTokens counts cache
  * reads too, so there they are taken out of 輸入 and said apart. Fields an older local end does
- * not send are left out, never shown as 0. Only a cost the provider reported is exact.
+ * not send are left out, never shown as 0.
  */
 function Usage({ item }: { item: TurnUsage }) {
   const [open, setOpen] = useState(false);
   const body = useId();
   const read = item.cacheReadTokens;
-  const est = item.costSource === "provider" ? "" : " 估";
   return (
     <div className="usage-wrap">
       <button
@@ -414,7 +412,7 @@ function Usage({ item }: { item: TurnUsage }) {
       >
         <Icon name="database" />
         <span className="num">
-          {`in ${tokens(item.inputTokens)} · out ${tokens(item.outputTokens)} · $${item.costUsd.toFixed(3)}${est}`}
+          {`in ${tokens(item.inputTokens)} · out ${tokens(item.outputTokens)}`}
         </span>
         <Icon name={open ? "chevron" : "chevron-right"} />
       </button>
@@ -428,9 +426,6 @@ function Usage({ item }: { item: TurnUsage }) {
           </span>
           {item.effort === undefined ? null : <span>推理：{effortName(item.effort)}</span>}
           {item.steps > 1 ? <span>模型呼叫 {item.steps} 次</span> : null}
-          <span>
-            {item.costUsd.toFixed(3)} USD{est}
-          </span>
         </div>
       ) : null}
     </div>
@@ -524,6 +519,7 @@ function One({
         <ErrorCard
           code={item.code}
           provider={ctx.provider}
+          onProvider={ctx.onProvider}
           {...(item.data === undefined ? {} : { data: item.data })}
         />
       );
@@ -914,9 +910,6 @@ function Compaction({ item, merged }: { item: CompactionItem; merged: boolean })
       {open ? (
         <div className="compaction-body">
           <div className="compaction-meta">
-            {item.costUsd === undefined
-              ? ""
-              : `本次摘要花費 ${item.costUsd.toFixed(3)} USD（估）· `}
             {item.count === undefined
               ? "原始紀錄仍完整保存於本機資料庫。"
               : `原始 ${n(item.count)} 則紀錄仍完整保存於本機資料庫。`}
@@ -1040,6 +1033,8 @@ export interface ThreadProps {
   localNow?: () => number;
   /** Opens the fork menu (D8) for the reply at this Pi entry, by its button; absent: no fork. */
   onFork?: (entry: number, anchor: HTMLElement) => void;
+  /** Opens a provider's settings page; absent from a local end that takes no byok.*. */
+  onProvider?: (provider: ByokProvider) => void;
   /** Sends a message as typed (turn.submit): Continue and the uncertain box's buttons. */
   onSend?: (text: string) => void;
   /** Why a message cannot go now: those buttons are off and say why. */
@@ -1071,7 +1066,9 @@ export function Thread(props: ThreadProps) {
             <h2>新對話</h2>
             <p>
               {props.model === ""
-                ? "還沒有可用的模型。請先在本機終端更新模型清單。"
+                ? props.onProvider === undefined
+                  ? "還沒有可用的模型。請先在本機終端更新模型清單。"
+                  : "還沒有可用的模型。請先到「設定」新增供應商並啟用模型。"
                 : `${props.model === undefined ? "模型用本機端設定的預設。" : `目前用 ${props.model}。要換模型或推理強度，在輸入框左下角選。`}送出第一則訊息後，模型就綁在這個對話上。`}
             </p>
           </>
@@ -1090,6 +1087,7 @@ export function Thread(props: ThreadProps) {
     timeZone: props.state.status?.timeZone,
     localNow: props.localNow ?? Date.now,
     provider: here?.provider,
+    onProvider: props.onProvider,
     // A message a form sent names it: that form is drawn as sent, after a reload too.
     forms: {
       hooks: props.forms,
@@ -1168,6 +1166,7 @@ export function Thread(props: ThreadProps) {
           <ErrorCard
             code={card}
             provider={ctx.provider}
+            onProvider={ctx.onProvider}
             {...(turn?.data === undefined ? {} : { data: turn.data })}
           />
           {ending}

@@ -49,9 +49,9 @@ const foot = (root: HTMLElement) => root.querySelector(".side-bar .foot2") as HT
 /** ⋯ in the top bar: the status and spending sheet. */
 const more = (root: HTMLElement) =>
   root.querySelector<HTMLButtonElement>(
-    '.top-bar [aria-label="開啟系統狀態與花費面板"]',
+    '.top-bar [aria-label="開啟系統狀態面板"]',
   ) as HTMLButtonElement;
-const MORE = '[aria-label="開啟系統狀態與花費面板"]';
+const MORE = '[aria-label="開啟系統狀態面板"]';
 
 test("connects, asks for the list after hello, and shows what the relay says", async () => {
   const h = socketHarness();
@@ -1024,34 +1024,19 @@ describe("the sidebar and the open conversation", () => {
   });
 });
 
-test("spend says 本期 and 估 until status says the period and source; a table-priced turn is 估", async () => {
+test("no spending anywhere: the foot, the sheet and a turn's usage line", async () => {
   const h = socketHarness();
   const { root, unmount } = await render(<App socket={h.socket} now={h.now} />);
   await act(async () => h.last().ready());
+  const spent = { spentUsd: 97, quotaUsd: 100, warnUsd: 80, stopUsd: 95, stopped: true };
   await act(async () => {
     h.last().receive(server("relay.status", { online: true }));
     h.last().receive(
       server("status", {
         now: 1,
-        providers: [
-          {
-            name: "anthropic",
-            spentUsd: 1,
-            quotaUsd: 100,
-            warnUsd: 80,
-            stopUsd: 95,
-            stopped: false,
-          },
-          {
-            name: "openrouter",
-            spentUsd: 1,
-            quotaUsd: 10,
-            warnUsd: 8,
-            stopUsd: 9.5,
-            stopped: false,
-          },
-        ],
-        pricesWarn: false,
+        providers: [{ name: "anthropic", period: "month", ...spent }],
+        pricesWarn: true,
+        prices: [{ provider: "anthropic", model: "m", ageDays: 34, state: "stale" }],
         pendingApprovals: 0,
         turnRunning: false,
         notify: "ok",
@@ -1063,50 +1048,28 @@ test("spend says 本期 and 估 until status says the period and source; a table
       }),
     );
   });
-  await act(async () => more(root).click());
-  const sheet = document.querySelector(".sheet-panel") as HTMLElement;
-  expect(sheet.textContent).not.toMatch(/本月|累計/);
-  expect(sheet.textContent?.match(/本期 1\.00 \/ [0-9,]+ USD 估/g)).toHaveLength(2);
-  await act(async () => document.querySelector<HTMLButtonElement>('[aria-label="關閉"]')?.click());
-  await frame();
+  expect(more(root).querySelector(".dot")).toBeNull();
   await act(async () => convRow("甲").click());
-  const usage = (costSource: string) => ({
-    seq: 2,
-    turn: "t",
-    kind: "usage",
-    inputTokens: 1,
-    outputTokens: 1,
-    costUsd: 0.01,
-    costSource,
-  });
+  const usage = { kind: "usage", inputTokens: 1240, outputTokens: 318, costUsd: 0.008 };
   await act(async () =>
-    h
-      .last()
-      .receive(
-        server(
-          "conv.snapshot",
-          { epoch: "epoch-1", more: false, items: [usage("table")] },
-          { conv: "conv-1" },
-        ),
+    h.last().receive(
+      server(
+        "conv.snapshot",
+        {
+          epoch: "epoch-1",
+          more: false,
+          items: [{ seq: 2, turn: "t", costSource: "table", ...usage }],
+        },
+        { conv: "conv-1" },
       ),
+    ),
   );
-  const line = () => root.querySelector<HTMLButtonElement>(".thread-scroll button.usage");
-  expect(line()?.textContent).toContain("估");
-  // Its figures open from the line.
-  await act(async () => line()?.click());
-  expect(root.querySelector(".msg-usage-line")?.textContent).toContain("USD 估");
-  await act(async () =>
-    h
-      .last()
-      .receive(
-        server(
-          "conv.snapshot",
-          { epoch: "epoch-1", more: false, items: [usage("provider")] },
-          { conv: "conv-1" },
-        ),
-      ),
-  );
-  expect(line()?.textContent).not.toContain("估");
+  const line = root.querySelector<HTMLButtonElement>(".thread-scroll button.usage");
+  await act(async () => line?.click());
+  await act(async () => more(root).click());
+  expect(document.querySelector(".sheet-panel")).not.toBeNull();
+  expect(document.body.textContent).toContain("in 1.2k · out 318");
+  expect(document.body.textContent).not.toMatch(/花費|預算|單價|價目|USD|\$|估/);
   unmount();
 });
 
@@ -1155,7 +1118,7 @@ describe("the / menu and the certificate, from status", () => {
     });
     await type("/");
     const names = [...root.querySelectorAll(".composer .slash .cmd")].map((e) => e.textContent);
-    expect(names).toEqual(["/new", "/cost", "/help", "/tars-mode", "/memory"]);
+    expect(names).toEqual(["/new", "/help", "/tars-mode", "/memory"]);
     await type("/tars-mode 記一筆");
     await key("Enter");
     const sent = h
@@ -1165,14 +1128,6 @@ describe("the / menu and the certificate, from status", () => {
     expect((sent.at(-1)?.p as { text?: string } | undefined)?.text).toBe(
       skillInvocationText("tars-mode", "記一筆"),
     );
-    unmount();
-  });
-
-  test("/cost opens the status sheet", async () => {
-    const { type, key, unmount } = await ready({});
-    await type("/cost");
-    await key("Enter");
-    expect(document.querySelector(".sheet-panel")).not.toBeNull();
     unmount();
   });
 
@@ -2300,7 +2255,7 @@ describe("effort: the level beside the model, its menu, and what the message car
   });
 });
 
-describe("the model menu: spending by provider, each model's levels, a menu on a desktop", () => {
+describe("the model menu: each model's levels, a menu on a desktop", () => {
   const MODELS = [
     {
       provider: "anthropic",
@@ -2393,7 +2348,7 @@ describe("the model menu: spending by provider, each model's levels, a menu on a
       o.disabled,
     ]);
 
-  test("a new conversation: groups with their spending, a stopped one's models off and saying why", async () => {
+  test("a new conversation: the models by provider, whatever was spent on one", async () => {
     const { seg, key, unmount } = await ready();
     // A press focuses the button; jsdom's click does not.
     seg().focus();
@@ -2401,20 +2356,14 @@ describe("the model menu: spending by provider, each model's levels, a menu on a
     await frame();
     expect(seg().getAttribute("aria-expanded")).toBe("true");
     const heads = [...document.querySelectorAll(".model-menu .grp")].map((e) => e.textContent);
-    expect(heads).toEqual(["Anthropic本期 $12.40", "Gemini本期 $96.00 · 達上限"]);
-    expect(document.querySelector(".model-menu .grp .t-warn")?.textContent).toBe(
-      "本期 $96.00 · 達上限",
-    );
+    expect(heads).toEqual(["Anthropic", "Gemini"]);
     expect(options()).toEqual([
       ["Model A", "true", false],
       ["Model C", "false", false],
-      ["G達本期 $95 上限", "false", true],
+      ["G", "false", false],
     ]);
     // A new conversation has no note: its model can still be changed.
     expect(document.querySelector(".switch-banner")).toBeNull();
-    // A model that is off does nothing when pressed.
-    await act(async () => modelItem("G").click());
-    expect([modelMenu() === null, seg().textContent]).toEqual([false, "Model A · med"]);
     await key("Escape");
     expect(modelMenu()).toBeNull();
     expect(document.activeElement).toBe(seg());
@@ -2431,7 +2380,7 @@ describe("the model menu: spending by provider, each model's levels, a menu on a
     expect(options()).toEqual([
       ["Model A", "true", true],
       ["Model C", "false", true],
-      ["G達本期 $95 上限", "false", true],
+      ["G", "false", true],
     ]);
     // The level is still set here.
     expect(
@@ -2514,7 +2463,7 @@ describe("the sidebar, the top bar and the offline banner, through the page", ()
         ),
       );
     });
-    expect(items()).toEqual(["新對話", "Knowledge", "MCP 設定", "Plugin1", "設定"]);
+    expect(items()).toEqual(["新對話", "Knowledge", "Plugin1", "設定"]);
     await act(async () => {
       h.last().receive(
         server("approval.request", {

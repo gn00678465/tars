@@ -206,7 +206,7 @@ test("no query, no tracks; with one, both tracks and the phone's two tabs", asyn
     "對話紀錄（2）",
   ]);
   expect(root.querySelector(".wiki-search-engine-note .mono")?.textContent).toBe(
-    "直查索引（不經模型、不花費）· FTS5 + CJK 雙字元比對「備份」",
+    "直查索引（不經模型）· FTS5 + CJK 雙字元比對「備份」",
   );
   // A record whose conversation is gone is not a way into it.
   const raw = panels[1] as HTMLElement;
@@ -334,7 +334,7 @@ test("a turn whose content was deleted: one line says so, and no way to the conv
     />,
   );
   const root = document.body;
-  expect(root.textContent).toContain("內容已刪除，只留花費紀錄");
+  expect(root.textContent).toContain("內容已刪除，只留用量紀錄");
   expect(root.querySelector(".wiki-turn-text")).toBeNull();
   expect([...root.querySelectorAll("button")].map((b) => b.textContent)).not.toContain(
     "前往原對話",

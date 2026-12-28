@@ -17,7 +17,6 @@ const BUILTINS = [
   { name: "model", description: "選擇模型與推理強度" },
   { name: "effort", description: "切換推理強度或展開選單（預設中）", args: "<等級>" },
   { name: "new", description: "開啟新對話（模型與推理強度在輸入框選）" },
-  { name: "cost", description: "檢視三家 Provider 花費與模型清單狀態" },
   { name: "help", description: "列出這裡能用的指令與 skills" },
 ] as const;
 

@@ -1,8 +1,8 @@
-import type { WireConv, WireStatus } from "@tars/protocol";
+import type { WireConv } from "@tars/protocol";
 import { type ReactNode, useId, useState } from "react";
 import { Sheet, SheetContent } from "@/components/ui/sheet";
 import { Icon } from "./Icon.tsx";
-import { monthSpendText, REACH_TEXT, type Reach, reachDot } from "./StatusBar.tsx";
+import { REACH_TEXT, type Reach, reachDot } from "./StatusBar.tsx";
 import { TarsMark } from "./TarsMark.tsx";
 import "./shell.css";
 
@@ -12,7 +12,7 @@ const titleOf = (c: WireConv) => (c.title === "" ? "（沒有標題）" : c.titl
 export type Waiting = "approval" | "question";
 
 /** The screen the workspace shows, for the navigation's current item. */
-export type SideView = "chat" | "wiki" | "mcp" | "plugins" | "scripts" | "effects";
+export type SideView = "chat" | "wiki" | "plugins" | "scripts" | "settings";
 
 const PEND: Record<Waiting, string> = { approval: "待核准", question: "待回答" };
 
@@ -20,7 +20,7 @@ const PEND: Record<Waiting, string> = { approval: "待核准", question: "待回
  * The sidebar (mobile-10, desktop-01): a 272px column on desktop that can fold, a drawer from the
  * left below 1024px (shadcn's sheet: it holds the focus, Esc or a press outside closes it).
  * Navigation, then the recent conversations or, on the knowledge base, its pages; the foot says
- * whether the local end is there and this month's spending.
+ * whether the local end is there.
  */
 export function Sidebar(props: {
   convs: readonly WireConv[];
@@ -40,20 +40,17 @@ export function Sidebar(props: {
   onNew: () => void;
   /** Knowledge; absent while the local end offers no knowledge base. */
   onWiki?: () => void;
-  /** MCP 設定; absent until the local end answered plugin.list. */
-  onMcp?: () => void;
   /** Plugin, with how many are built in; absent until the local end answered plugin.list. */
   plugins?: { readonly count: number; readonly onOpen: () => void };
   /** 入庫核可, with how many wait for it; absent while the local end offers none. */
   scripts?: { readonly count: number; readonly onOpen: () => void };
-  /** 設定: kept in this browser, so there whether or not the local end is. */
-  onEffects: () => void;
+  /** 設定: some of it is kept in this browser, so there whether or not the local end is. */
+  onSettings: () => void;
   /** Folds the column, or closes the drawer. */
   onCollapse: () => void;
   reach: Reach;
   /** 往返延遲 in ms; absent until measured, and then not drawn. */
   rtt?: number;
-  status: WireStatus | undefined;
   /** The knowledge base's pages, in place of the conversations while it is shown. */
   wiki?: ReactNode;
   /** With `wiki`: back to the conversation the page had open, or to a new one. */
@@ -72,7 +69,6 @@ export function Sidebar(props: {
   const name = props.wiki === undefined ? "對話列表" : "知識庫";
   const item = (on: boolean, sub: boolean) => `nav-item${sub ? " sub" : ""}${on ? " on" : ""}`;
   const newOn = props.view === "chat" && props.current === undefined;
-  const spend = monthSpendText(props.status);
   const recent = !props.listed ? (
     <div className="skeleton" aria-label="載入對話列表中">
       <span />
@@ -153,17 +149,6 @@ export function Sidebar(props: {
             <span>Knowledge</span>
           </button>
         )}
-        {props.onMcp === undefined ? null : (
-          <button
-            className={item(props.view === "mcp", true)}
-            type="button"
-            aria-current={props.view === "mcp" ? "page" : undefined}
-            onClick={props.onMcp}
-          >
-            <Icon name="settings" size={16} />
-            <span>MCP 設定</span>
-          </button>
-        )}
         {props.plugins === undefined ? null : (
           <button
             className={item(props.view === "plugins", true)}
@@ -189,12 +174,12 @@ export function Sidebar(props: {
           </button>
         )}
         <button
-          className={item(props.view === "effects", true)}
+          className={item(props.view === "settings", true)}
           type="button"
-          aria-current={props.view === "effects" ? "page" : undefined}
-          onClick={props.onEffects}
+          aria-current={props.view === "settings" ? "page" : undefined}
+          onClick={props.onSettings}
         >
-          <Icon name="zap" size={16} />
+          <Icon name="settings" size={16} />
           <span>設定</span>
         </button>
       </nav>
@@ -239,7 +224,6 @@ export function Sidebar(props: {
             ? ` · 延遲 ${Math.round(props.rtt)} ms`
             : null}
         </span>
-        {spend === undefined ? null : <span>{spend}</span>}
       </div>
     </>
   );

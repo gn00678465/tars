@@ -35,7 +35,11 @@ const LOOKS = {
 };
 
 const ENTRY = 'nav[aria-label="主要導覽"] button:has(> span:text-is("設定"))';
-const PREVIEW = 'main.fx-page button:has-text("預覽")';
+const row = (name: string) => `main.set-page .set-row:has(.set-name:text-is("${name}"))`;
+const BACK = 'main.set-page [aria-label="回到設定"]';
+const THEME = "main.set-page:has(.fx-domain)";
+const NEW_CHAT = 'nav[aria-label="主要導覽"] button:has-text("新對話")';
+const PREVIEW = 'main.set-page button:has-text("預覽")';
 const choice = (name: string) => `label.fx-choice:has(.fx-name:text-is("${name}"))`;
 
 async function opened(
@@ -62,7 +66,8 @@ async function opened(
   await page.waitForTimeout(400);
   if (width < 1024) await page.locator(drawer).click();
   await page.locator(ENTRY).click();
-  await page.locator("main.fx-page").waitFor();
+  await page.locator(row("主題設定")).click();
+  await page.locator(THEME).waitFor();
   return { context, page };
 }
 
@@ -160,6 +165,7 @@ for (const scheme of ["dark", "light"] as const) {
     await page.reload({ waitUntil: "load" });
     await page.waitForTimeout(300);
     await page.locator(ENTRY).click();
+    await page.locator(row("主題設定")).click();
     check(
       (await page.locator(`${choice("麥克風擴散")} input`).isChecked()) &&
         (await page.locator(`${choice("極光")} input`).isChecked()),
@@ -184,11 +190,11 @@ for (const scheme of ["dark", "light"] as const) {
 {
   const { context, page } = await opened("dark", "tablet");
   await page.screenshot({ path: join(shots, "settings-dark-tablet.png") });
-  await page.locator('main.fx-page [aria-label="返回"]').click();
-  check(
-    (await page.locator("main.fx-page").count()) === 0,
-    "tablet 抽屜收起後，設定頁的返回回到對話",
-  );
+  await page.locator(BACK).click();
+  check(await page.locator(row("主題設定")).isVisible(), "tablet 主題設定的 ← 設定回到設定");
+  await page.locator(drawer).click();
+  await page.locator(NEW_CHAT).click();
+  check((await page.locator("main.set-page").count()) === 0, "tablet 從抽屜選新對話回到對話");
   await violations(page, "tablet");
   await context.close();
 }
@@ -196,13 +202,13 @@ for (const scheme of ["dark", "light"] as const) {
 {
   const { context, page } = await opened("dark", "desktop");
   await page.locator('[aria-label="收合側邊欄"]').click();
-  const unfold = page.locator('main.fx-page [aria-label="展開對話列表"]');
+  const unfold = page.locator('main.set-page [aria-label="展開對話列表"]');
   await unfold.waitFor();
   await page.screenshot({ path: join(shots, "settings-dark-folded.png") });
   await unfold.click();
-  await page.locator('nav[aria-label="主要導覽"] button:has-text("新對話")').click();
+  await page.locator(NEW_CHAT).click();
   check(
-    (await page.locator("main.fx-page").count()) === 0,
+    (await page.locator("main.set-page").count()) === 0,
     "desktop 側欄收合後，設定頁的展開對話列表打開側欄，選新對話回到對話",
   );
   await violations(page, "desktop folded");
@@ -231,33 +237,27 @@ for (const width of [375, 767, 768, 1023, 1024, 1440]) {
     hasTouch: drawn,
   });
   await page.screenshot({ path: join(shots, `settings-dark-${width}.png`), fullPage: true });
-  const titles = await page.locator("main.fx-page section > h2").allInnerTexts();
-  check(
-    titles.join() === "光環特效,語音輸入",
-    `${at} 領域依序是光環特效、語音輸入（${titles.join("、")}）`,
-  );
   const rules = await page.evaluate(() =>
-    [...document.querySelectorAll("main.fx-page h2.fx-divider")].flatMap((h) =>
+    [...document.querySelectorAll("main.set-page h2.fx-divider")].flatMap((h) =>
       ["::before", "::after"].map((pseudo) => {
         const s = getComputedStyle(h, pseudo);
         return s.borderTopStyle === "solid" && Number.parseFloat(s.width) >= 8;
       }),
     ),
   );
-  check(rules.length === 4 && rules.every(Boolean), `${at} 每個領域標題兩側都有分隔線`);
-  const tree = await page.locator("main.fx-page").ariaSnapshot();
+  check(rules.length === 2 && rules.every(Boolean), `${at} 光環特效標題兩側都有分隔線`);
+  const tree = await page.locator(THEME).ariaSnapshot();
   const levels = [1, 2, 3].map((n) =>
     tree.match(new RegExp(`heading "[^"]*" \\[level=${n}\\]`, "g")),
   );
   check(
-    levels.map((l) => l?.length ?? 0).join() === "1,2,3" &&
-      tree.includes('heading "設定" [level=1]') &&
-      tree.includes('heading "光環特效" [level=2]') &&
-      tree.includes('heading "語音輸入" [level=2]'),
-    `${at} 讀屏看到一個 h1、兩個 h2、三個 h3，分隔線不念`,
+    levels.map((l) => l?.length ?? 0).join() === "1,1,2" &&
+      tree.includes('heading "主題設定" [level=1]') &&
+      tree.includes('heading "光環特效" [level=2]'),
+    `${at} 讀屏看到一個 h1、一個 h2、兩個 h3，分隔線不念`,
   );
   const wide = await page.evaluate(() => {
-    const scroll = document.querySelector("main.fx-page .mcp-scroll") as HTMLElement;
+    const scroll = document.querySelector("main.set-page .mcp-scroll") as HTMLElement;
     return Math.max(
       document.documentElement.scrollWidth - innerWidth,
       scroll.scrollWidth - scroll.clientWidth,
@@ -265,13 +265,17 @@ for (const width of [375, 767, 768, 1023, 1024, 1440]) {
   });
   check(wide <= 0, `${at} 不橫向溢位（${wide}px）`);
   if (drawn) {
-    await page.locator('main.fx-page [aria-label="返回"]').click();
+    await page.locator(drawer).click();
+    await page.locator(NEW_CHAT).click();
   } else {
     await page.locator('[aria-label="收合側邊欄"]').click();
-    await page.locator('main.fx-page [aria-label="展開對話列表"]').click();
-    await page.locator('nav[aria-label="主要導覽"] button:has-text("新對話")').click();
+    await page.locator('main.set-page [aria-label="展開對話列表"]').click();
+    await page.locator(NEW_CHAT).click();
   }
-  check((await page.locator("main.fx-page").count()) === 0, `${at} 返回或展開對話列表能回到對話`);
+  check(
+    (await page.locator("main.set-page").count()) === 0,
+    `${at} 從抽屜或展開對話列表能回到對話`,
+  );
   await violations(page, at);
   await context.close();
 }
@@ -280,7 +284,7 @@ for (const width of [375, 767, 768, 1023, 1024, 1440]) {
   const { context, page } = await opened("dark", "desktop");
   await page.locator(PREVIEW).focus();
   const stops: string[] = [];
-  for (let i = 0; i < 3; i++) {
+  for (let i = 0; i < 2; i++) {
     await page.keyboard.press("Tab");
     stops.push(
       await page.evaluate(() => {
@@ -291,10 +295,7 @@ for (const width of [375, 767, 768, 1023, 1024, 1440]) {
       }),
     );
   }
-  check(
-    stops.join() === "光環特效/配色,光環特效/光環起點,語音輸入/轉寫模式",
-    `Tab 依序經過 ${stops.join("、")}`,
-  );
+  check(stops.join() === "光環特效/配色,光環特效/光環起點", `Tab 依序經過 ${stops.join("、")}`);
   await page.locator(`${choice("極光")} input`).focus();
   await page.keyboard.press("ArrowRight");
   check(await page.locator(`${choice("日暈")} input`).isChecked(), "配色組內方向鍵移到日暈");

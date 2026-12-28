@@ -23,11 +23,18 @@ const byText = (t: string) =>
   [...document.body.querySelectorAll("button")].find((b) => b.textContent?.trim() === t);
 const entry = () => byText("設定") as HTMLButtonElement;
 const domains = () =>
-  [...document.querySelectorAll("main.fx-page section > h2")].map((h) => h.textContent);
+  [...document.querySelectorAll("main.set-page section h2")].map((h) => h.textContent);
+
+const drill = async (name: string) => {
+  const row = [...document.querySelectorAll<HTMLButtonElement>("main.set-page .set-row")].find(
+    (b) => b.querySelector(".set-name")?.textContent === name,
+  );
+  await act(async () => row?.click());
+};
 
 const settle = async () => {
   await act(async () => {
-    await import("./components/settings/EffectsPage.tsx");
+    await import("./components/settings/SettingsPage.tsx");
     await import("./halo/engine.ts");
   });
   await act(async () => new Promise((res) => setTimeout(res, 0)));
@@ -51,7 +58,7 @@ test("the sidebar's 設定 opens the page in the workspace, and 新對話 leaves
   expect(entry().getAttribute("aria-current")).toBeNull();
   await act(async () => entry().click());
   await settle();
-  const main = document.body.querySelector("main.fx-page") as HTMLElement;
+  const main = document.body.querySelector("main.set-page") as HTMLElement;
   expect(document.getElementById(main.getAttribute("aria-labelledby") ?? "")?.textContent).toBe(
     "設定",
   );
@@ -59,7 +66,7 @@ test("the sidebar's 設定 opens the page in the workspace, and 新對話 leaves
   expect(document.body.querySelector(".top-bar")).toBeNull();
   expect(document.body.querySelector('textarea[aria-label="訊息"]')).toBeNull();
   await act(async () => (byText("新對話") as HTMLButtonElement).click());
-  expect(document.body.querySelector("main.fx-page")).toBeNull();
+  expect(document.body.querySelector("main.set-page")).toBeNull();
   expect(document.body.querySelector(".top-bar")).not.toBeNull();
   expect(entry().getAttribute("aria-current")).toBeNull();
 });
@@ -68,7 +75,7 @@ test("the page is there before the local end answers: the settings live in this 
   await page(false);
   await act(async () => entry().click());
   await settle();
-  expect(document.body.querySelector("main.fx-page")).not.toBeNull();
+  expect(document.body.querySelector("main.set-page")).not.toBeNull();
 });
 
 test("預覽 plays the halo over the app, with the colour picked", async () => {
@@ -80,6 +87,7 @@ test("預覽 plays the halo over the app, with the colour picked", async () => {
   expect(canvases).toHaveLength(2);
   await act(async () => entry().click());
   await settle();
+  await drill("主題設定");
   const star = [...document.body.querySelectorAll("label.fx-choice")]
     .find((l) => l.querySelector(".fx-name")?.textContent === "星芒")
     ?.querySelector("input") as HTMLInputElement;
@@ -101,31 +109,46 @@ const widthIs = (width: number) =>
   }));
 
 test.each([375, 767, 768, 1023])(
-  "at %ipx the drawer closes on the page, which offers 返回 back to the chat",
+  "at %ipx 設定 and its pages keep ☰ for the drawer, and ← 設定 leads back to 設定",
   async (width) => {
     widthIs(width);
     await page();
-    await act(async () =>
-      (document.querySelector('[aria-label="展開對話列表"]') as HTMLElement).click(),
-    );
+    const menu = () => document.querySelector<HTMLElement>('[aria-label="展開對話列表"]');
+    await act(async () => menu()?.click());
     await act(async () => entry().click());
     await settle();
-    expect(domains()).toEqual(["光環特效", "語音輸入"]);
+    expect(domains()).toEqual(["偏好設定", "項目"]);
+    expect(menu()?.closest("main.set-page")).not.toBeNull();
+    await drill("主題設定");
+    expect(domains()).toEqual(["光環特效"]);
+    expect(document.activeElement?.textContent).toBe("主題設定");
+    expect(menu()?.closest("main.set-page")).not.toBeNull();
     await act(async () =>
-      (document.querySelector('main.fx-page [aria-label="返回"]') as HTMLButtonElement).click(),
+      document.querySelector<HTMLButtonElement>('[aria-label="回到設定"]')?.click(),
     );
-    expect(document.body.querySelector("main.fx-page")).toBeNull();
-    expect(document.body.querySelector(".top-bar")).not.toBeNull();
+    expect(domains()).toEqual(["偏好設定", "項目"]);
   },
 );
 
-test.each([1024, 1440])("at %ipx the sidebar stays, and the page has no 返回", async (width) => {
+test.each([1024, 1440])("at %ipx the sidebar stays, so 設定 offers no ☰", async (width) => {
   widthIs(width);
   await page();
   await act(async () => entry().click());
   await settle();
-  expect(domains()).toEqual(["光環特效", "語音輸入"]);
-  expect(document.body.querySelector('[aria-label="返回"]')).toBeNull();
+  expect(domains()).toEqual(["偏好設定", "項目"]);
+  expect(document.body.querySelector('[aria-label="展開對話列表"]')).toBeNull();
+});
+
+test("only the two preferences are said to be in this browser; without byok no provider is offered", async () => {
+  await page();
+  await act(async () => entry().click());
+  await settle();
+  const names = [...document.querySelectorAll("main.set-page .set-name")].map((n) => n.textContent);
+  expect(names).toEqual(["主題設定", "語音輸入", "Skills"]);
+  const notes = [...document.querySelectorAll("main.set-page section")].map((x) =>
+    x.textContent?.includes("只存在這個瀏覽器"),
+  );
+  expect(notes).toEqual([true, false]);
 });
 
 test("opened from Knowledge, a page picked in the sidebar or 回到對話 leaves it", async () => {
@@ -142,7 +165,7 @@ test("opened from Knowledge, a page picked in the sidebar or 回到對話 leaves
   await act(async () =>
     h.last().receive(server("wiki.list.result", LIST, { re: asked("wiki.list") })),
   );
-  const fx = () => document.body.querySelector("main.fx-page");
+  const fx = () => document.body.querySelector("main.set-page");
   await act(async () => entry().click());
   await settle();
   expect(fx()).not.toBeNull();
@@ -162,6 +185,7 @@ test("a colour picked in another tab is the one checked here and the one 預覽 
   await page();
   await act(async () => entry().click());
   await settle();
+  await drill("主題設定");
   await act(async () => {
     const newValue = JSON.stringify({ palette: "spark" });
     localStorage.setItem(EFFECTS_KEY, newValue);
@@ -171,7 +195,7 @@ test("a colour picked in another tab is the one checked here and the one 預覽 
   });
   await act(async () => (byText("預覽") as HTMLButtonElement).click());
   await settle();
-  const checked = document.querySelector<HTMLInputElement>(".fx-page input:checked")?.value;
+  const checked = document.querySelector<HTMLInputElement>(".set-page input:checked")?.value;
   expect(checked).toBe("spark");
   expect((document.querySelector(".app-shell") as HTMLElement).dataset.haloPalette).toBe("spark");
 });
@@ -185,16 +209,15 @@ test("at 1024px with the sidebar folded, the page offers the chat's 展開對話
     (document.querySelector('[aria-label="收合側邊欄"]') as HTMLButtonElement).click(),
   );
   expect(document.body.querySelector('[aria-label="收合側邊欄"]')).toBeNull();
-  expect(document.body.querySelector('[aria-label="返回"]')).toBeNull();
   await act(async () =>
     (
-      document.querySelector('main.fx-page [aria-label="展開對話列表"]') as HTMLButtonElement
+      document.querySelector('main.set-page [aria-label="展開對話列表"]') as HTMLButtonElement
     ).click(),
   );
   expect(document.body.querySelector('[aria-label="收合側邊欄"]')).not.toBeNull();
-  expect(document.body.querySelector('main.fx-page [aria-label="展開對話列表"]')).toBeNull();
+  expect(document.body.querySelector('main.set-page [aria-label="展開對話列表"]')).toBeNull();
   await act(async () => (byText("新對話") as HTMLButtonElement).click());
-  expect(document.body.querySelector("main.fx-page")).toBeNull();
+  expect(document.body.querySelector("main.set-page")).toBeNull();
   expect(document.body.querySelector(".top-bar")).not.toBeNull();
 });
 

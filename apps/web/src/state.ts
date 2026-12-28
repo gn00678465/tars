@@ -37,13 +37,13 @@ import {
   renamed,
   type Screen,
 } from "./voice/drafts.ts";
+import type { SettingsRoute } from "./settings/route.ts";
 import type {
   NackReason,
   Phase,
   ServerMessage,
   WireApproval,
   WireContext,
-  WireCatalogEntry,
   WireConv,
   WireItem,
   WireModel,
@@ -165,23 +165,15 @@ export interface State {
    * page offers no other model, since such a local end refuses a turn.submit that names one.
    */
   readonly models?: readonly WireModel[];
-  /**
-   * The read-only price table, with models.result: every model the local list has, active first
-   * (total: how many there are, more than entries when it was cut), and the UTC date the list
-   * last saw a model. Absent from a local end older than it.
-   */
-  readonly catalog?: {
-    readonly entries: readonly WireCatalogEntry[];
-    readonly total?: number;
-    readonly updatedAt?: string;
-  };
+  /** The UTC date the local list last saw a model of any provider, with models.result. */
+  readonly modelsAt?: string;
   readonly convs: readonly WireConv[];
   /** conv.list.result came at least once: an empty list is empty, not still loading. */
   readonly listed?: boolean;
   /** The open conversation; undefined is a new one. */
   readonly conv?: string;
-  /** The effects settings page is open: it takes the composer's place, as the scripts page does. */
-  readonly effects?: true;
+  /** The settings page open: it takes the composer's place, as the scripts page does. */
+  readonly settings?: SettingsRoute;
   /** How many times a conversation was opened (open_conv): a visit of the new conversation. */
   readonly visits?: number;
   readonly items: readonly WireItem[];
@@ -332,7 +324,7 @@ export type Event =
   | { readonly type: "scripts"; readonly e: ScriptsEvent }
   | { readonly type: "drawn"; readonly e: DrawnEvent }
   | { readonly type: "draft"; readonly e: DraftEvent }
-  | { readonly type: "effects"; readonly open: boolean };
+  | { readonly type: "settings"; readonly to: SettingsRoute | undefined };
 
 export const initial: State = {
   connection: "connecting",
@@ -501,19 +493,11 @@ function message(s: State, m: ServerMessage, at: number): State {
         ? fresh(s, m.p.epoch)
         : { ...s, epoch: m.p.epoch };
     case "models.result": {
-      const { catalog, catalogTotal, updatedAt } = m.p;
+      const { updatedAt } = m.p;
       return {
-        ...withoutKeys(s, "catalog"),
+        ...withoutKeys(s, "modelsAt"),
         models: m.p.models,
-        ...(catalog === undefined && updatedAt === undefined
-          ? {}
-          : {
-              catalog: {
-                entries: catalog ?? [],
-                ...(catalogTotal === undefined ? {} : { total: catalogTotal }),
-                ...(updatedAt === undefined ? {} : { updatedAt }),
-              },
-            }),
+        ...(updatedAt === undefined ? {} : { modelsAt: updatedAt }),
       };
     }
     // An answer no request waits on any more: it waited too long, or the connection dropped.
@@ -984,7 +968,7 @@ export const waitingApprovals = (s: State): string[] =>
     .map((x) => x.id);
 
 export const composerShown = (s: State): boolean =>
-  s.effects !== true &&
+  s.settings === undefined &&
   !(s.plugin.available && s.plugin.page !== undefined) &&
   !(s.status?.scriptsAwaiting !== undefined && s.scripts.open);
 
@@ -1046,9 +1030,9 @@ function step(s: State, e: Event): State {
   switch (e.type) {
     case "draft":
       return { ...s, drafts: reduceDrafts(s.drafts, screenOf(s), sourced(s, e.e)) };
-    case "effects":
-      if (e.open === (s.effects === true)) return s;
-      return e.open ? { ...s, effects: true } : withoutKeys(s, "effects");
+    case "settings":
+      if (e.to === s.settings) return s;
+      return e.to === undefined ? withoutKeys(s, "settings") : { ...s, settings: e.to };
     case "connection": {
       // Back after a drop: a decision sent but never acked may not have arrived. It can be sent
       // again (the local end answers already_decided if it had). One acked keeps waiting: no
@@ -1058,7 +1042,7 @@ function step(s: State, e: Event): State {
         // A measurement belongs to the connection it was made on.
         // models too: the local end the page reconnects to may be one that does not list them.
         ...withoutKeys(
-          e.connection === "open" ? s : withoutKeys(s, "ping", "rtt", "models", "catalog"),
+          e.connection === "open" ? s : withoutKeys(s, "ping", "rtt", "models", "modelsAt"),
           "reconnect",
           "need",
         ),

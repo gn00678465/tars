@@ -1,5 +1,3 @@
-import { clock } from "./components/time.ts";
-
 /** The local end's figures behind a code (an error's or a turn's data). */
 export type Data = Readonly<Record<string, string | number>>;
 
@@ -17,13 +15,24 @@ export interface Reason {
   readonly desc?: (provider: string, d: Data) => string;
   readonly tone?: "warn";
   readonly fix?: (provider: string) => string;
+  /** The provider's settings page fixes it: said there, in place of desc, with a button to it. */
+  readonly settings?: (provider: string) => string;
 }
 
-const usd = (v: string | number | undefined) => Number(v).toFixed(2);
 const has = (d: Data, ...keys: string[]) => keys.every((k) => d[k] !== undefined);
-const period = (d: Data) =>
-  d.period === "month" ? "本月" : d.period === "cumulative" ? "累計" : "本期";
+const LIMITED: Reason = { text: "舊版本機端的用量限制停止了這個回合，可以再送一次", tone: "warn" };
+
+/** Only an older local end, or a conversation it wrote, has these. */
+const RETIRED: Record<string, Reason> = {
+  price_incomplete: { text: "模型的資料不完整" },
+  prices_stale: { text: "舊版本機端暫停了這個模型，可以再送一次", tone: "warn" },
+  budget_stopped: LIMITED,
+  daily_cap: LIMITED,
+  turn_cap: LIMITED,
+};
+
 export const REASONS: Record<string, Reason> = {
+  ...RETIRED,
   aborted: { text: "已取消" },
   config_invalid: { text: "本機的 config.toml 有問題，請在終端檢查" },
   catalog_invalid: { text: "本機的 models.json 有問題，請在終端檢查" },
@@ -33,56 +42,14 @@ export const REASONS: Record<string, Reason> = {
     text: "這家 provider 沒有 API 金鑰",
     desc: (p) => `本機的系統金鑰庫沒有 ${p} 的金鑰。請在本機終端設定。`,
     fix: (p) => `tars llm key set ${p}`,
+    settings: (p) => `本機的系統金鑰庫沒有 ${p} 的金鑰。到供應商設定新增金鑰後，再送一次。`,
   },
   unknown_model: {
     text: "模型不在清單上，或沒有啟用",
     fix: (p) => `tars models refresh --provider ${p}`,
   },
-  price_incomplete: {
-    text: "模型的上限或單價不完整",
-    fix: (p) => `tars models refresh --provider ${p}`,
-  },
-  prices_stale: {
-    text: "模型的價目太久沒有確認",
-    desc: (p) => `${p} 的價目已過期，暫停送出請求。核對官方價目後，在本機終端確認。`,
-    tone: "warn",
-    fix: (p) => `tars models confirm-prices --provider ${p}`,
-  },
   fork_point_invalid: {
     text: "這個對話還沒有可以分叉的完整回覆，例如最後的回合都失敗或中斷。回原對話再送一次，有完整的回覆後再換模型",
-    tone: "warn",
-  },
-  budget_stopped: {
-    text: "本期花費已到停用門檻",
-    title: (_, d) =>
-      has(d, "stopUsd", "quotaUsd")
-        ? `本機端達停用門檻（${Math.round((Number(d.stopUsd) / Number(d.quotaUsd)) * 100)}%）`
-        : undefined,
-    desc: (p, d) =>
-      has(d, "spentUsd", "quotaUsd")
-        ? `${p} ${period(d)}已用 ${usd(d.spentUsd)} / ${Number(d.quotaUsd).toLocaleString("en-US")} USD（估）。若帳單頁實際較低，請在本機終端校正。`
-        : `${p} 暫停使用。若帳單頁的實際花費較低，請在本機終端校正。`,
-    fix: (p) => `tars cost adjust ${p} --spent <金額>`,
-  },
-  daily_cap: {
-    text: "今日花費已到上限，明天重算",
-    title: (_, d) =>
-      has(d, "dailyCapUsd") ? `今日花費已到上限（${usd(d.dailyCapUsd)} USD）` : undefined,
-    // The local end counts a day in UTC (ledger.ts spentToday): resetAt is the next UTC midnight.
-    desc: (p, d) =>
-      has(d, "todayUsd", "resetAt")
-        ? `${p} 今日已用 ${usd(d.todayUsd)} USD，這個回合已自動結束。UTC 00:00（這台裝置的 ${clock(Number(d.resetAt))}）重算，或在本機的設定檔調整上限。`
-        : "這個回合已自動結束。要提高上限，請在本機的設定檔調整。",
-    tone: "warn",
-  },
-  turn_cap: {
-    text: "這個回合的花費已到上限",
-    title: (_, d) =>
-      has(d, "turnCapUsd") ? `這個回合的花費已到上限（${usd(d.turnCapUsd)} USD）` : undefined,
-    desc: (_, d) =>
-      has(d, "turnUsd")
-        ? `這個回合累計 ${usd(d.turnUsd)} USD，已自動結束。要提高上限，請在本機的設定檔調整。`
-        : "這個回合已自動結束。要提高上限，請在本機的設定檔調整。",
     tone: "warn",
   },
   budget_unreadable: { text: "本機端讀不到用量帳，請更新 tars" },
@@ -96,17 +63,16 @@ export const REASONS: Record<string, Reason> = {
     tone: "warn",
   },
   provider_spend_limit: {
-    text: "provider 端的花費上限已到",
-    title: (p, d) => (has(d, "provider") ? `${p} 伺服端已達 Spend Limit` : undefined),
-    desc: (p) => `這個回合已停止。${p} 在下次重算或調高上限前無法使用，其他 provider 不受影響。`,
+    text: "provider 帳號的用量上限已到",
+    title: (p, d) => (has(d, "provider") ? `${p} 帳號的用量上限已到` : undefined),
+    desc: (p) => `這個回合已停止。請到 ${p} 的帳號頁調整上限，或改用其他 provider。`,
   },
   rate_limited: {
     text: "流量限制（HTTP 429）",
-    // A refused request is voided at no cost (ledger settleFailure).
     desc: (_, d) =>
       has(d, "attempts")
-        ? `已退避重試 ${Number(d.attempts) - 1} 次仍被限流，被拒的請求沒有計費。請稍後再試。`
-        : "重試用完仍被限流，被拒的請求沒有計費。請稍後再試。",
+        ? `已退避重試 ${Number(d.attempts) - 1} 次仍被限流，請稍後再試。`
+        : "重試用完仍被限流，請稍後再試。",
     tone: "warn",
   },
   keyring_unavailable: {
@@ -126,9 +92,10 @@ export const REASONS: Record<string, Reason> = {
     tone: "warn",
   },
   auth: {
-    text: "provider 拒絕了 API 金鑰",
+    text: "供應商拒絕了 API 金鑰（401）",
     desc: (p) => `${p} 回絕這個金鑰。請在本機終端重新設定金鑰。`,
     fix: (p) => `tars llm key set ${p}`,
+    settings: (p) => `${p} 回絕這個金鑰。到供應商設定更新金鑰後，再送一次。`,
   },
   bad_request: { text: "provider 拒絕了這個請求" },
   // A turn that failed with no reason the local end named (it threw before ending the turn).

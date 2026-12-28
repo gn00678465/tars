@@ -78,6 +78,7 @@ async function page(o: { plugins?: boolean; callback?: McpCallback } = {}) {
     await act(async () => {
       await import("./components/plugin/PluginPage.tsx");
       await import("./components/plugin/PluginsPage.tsx");
+      await import("./components/settings/SettingsPage.tsx");
     });
     await act(async () => new Promise((res) => setTimeout(res, 0)));
   };
@@ -85,9 +86,19 @@ async function page(o: { plugins?: boolean; callback?: McpCallback } = {}) {
   return { h, ...r, sent, asked, answer, push, settle, assigned };
 }
 
+const mcpRow = () =>
+  [...all().querySelectorAll<HTMLButtonElement>("main.set-page .set-row")].find(
+    (b) => b.querySelector(".set-name")?.textContent === "MCP",
+  );
+async function toSettings(p: Awaited<ReturnType<typeof page>>) {
+  await act(async () => (byText("設定") as HTMLButtonElement).click());
+  await p.settle();
+}
+
 async function opened() {
   const p = await page();
-  await act(async () => (byText("MCP 設定") as HTMLButtonElement).click());
+  await toSettings(p);
+  await act(async () => mcpRow()?.click());
   await p.settle();
   await p.answer("mcp.list.result", { servers: SERVERS }, "mcp.list");
   return p;
@@ -108,39 +119,56 @@ async function menuOf(name: string) {
   return [...all().querySelectorAll(".mcp-menu-item")].map((b) => b.textContent);
 }
 
-test("T87(a) no entry until plugin.list.result; an older local end's bad_message shows none", async () => {
+test("T87(a) no mcp row in 設定 until plugin.list.result; an older local end's bad_message shows none", async () => {
   const old = await page({ plugins: false });
   expect(old.sent().filter((m) => m.kind === "plugin.list")).toHaveLength(1);
-  expect(byText("MCP 設定")).toBeUndefined();
+  await toSettings(old);
+  expect(mcpRow()).toBeUndefined();
   await old.answer("nack", { reason: "bad_message" }, "plugin.list");
-  expect(byText("MCP 設定")).toBeUndefined();
+  expect(mcpRow()).toBeUndefined();
   expect(text()).not.toContain("錯誤");
   document.body.innerHTML = "";
-  await page();
-  expect(byText("MCP 設定")).toBeDefined();
+  await toSettings(await page());
+  expect(mcpRow()).toBeDefined();
 });
 
-test("T134 (a) the sidebar's MCP 設定 opens the page", async () => {
+test("設定 counts the servers, and its mcp row opens the page under it", async () => {
   const p = await page();
-  const entry = () => byText("MCP 設定") as HTMLButtonElement;
-  expect(entry().closest('nav[aria-label="主要導覽"]')).not.toBeNull();
-  expect(entry().getAttribute("aria-current")).toBeNull();
-  await act(async () => entry().click());
+  await toSettings(p);
+  await p.answer("mcp.list.result", { servers: SERVERS }, "mcp.list");
+  expect(mcpRow()?.querySelector(".set-value")?.textContent).toBe("4");
+  await act(async () => mcpRow()?.click());
   await p.settle();
-  expect(p.asked("mcp.list")).toBeDefined();
   // The page takes the workspace: no top bar, thread or composer beside it.
   const main = all().querySelector("main.mcp-page") as HTMLElement;
   expect(document.getElementById(main.getAttribute("aria-labelledby") ?? "")?.textContent).toBe(
-    "Remote MCP 設定",
+    "Remote MCP",
   );
-  expect(entry().getAttribute("aria-current")).toBe("page");
+  expect(all().querySelector('nav [aria-current="page"]')?.textContent).toBe("設定");
   expect(all().querySelector(".top-bar")).toBeNull();
   expect(all().querySelector('textarea[aria-label="訊息"]')).toBeNull();
+  await act(async () => all().querySelector<HTMLElement>('[aria-label="回到設定"]')?.click());
+  expect(mcpRow()).toBeDefined();
   // 新對話 goes back to the conversations.
   await act(async () => (byText("新對話") as HTMLButtonElement).click());
   expect(all().querySelector("main.mcp-page")).toBeNull();
   expect(all().querySelector('textarea[aria-label="訊息"]')).not.toBeNull();
-  expect(entry().getAttribute("aria-current")).toBeNull();
+});
+
+test("在此新增 > MCP 伺服器 opens the page with its form open; from the row it is shut", async () => {
+  const p = await page();
+  await toSettings(p);
+  await press(byText("在此新增") as HTMLElement);
+  await press(
+    [...all().querySelectorAll('[role="dialog"] .set-row')].find((b) =>
+      b.textContent?.startsWith("MCP 伺服器"),
+    ) as HTMLElement,
+  );
+  await p.settle();
+  expect(all().querySelector('[role="dialog"] h2')?.textContent).toBe("新增 Remote MCP 伺服器");
+  p.unmount();
+  await opened();
+  expect(all().querySelector('[role="dialog"]')).toBeNull();
 });
 
 test("the sidebar's Plugin opens the built-in plugins, apart from the MCP page", async () => {
@@ -162,10 +190,7 @@ test("the sidebar's Plugin opens the built-in plugins, apart from the MCP page",
   expect(names(section("內建 Plugin"))).toEqual(["MCP"]);
   expect(section("內建 Plugin")?.textContent).toContain("@earendil-works/pi-mcp@1.7.0");
   expect(all().querySelector('textarea[aria-label="訊息"]')).toBeNull();
-  // MCP 設定 takes its place; 新對話 goes back to the conversations.
-  await act(async () => (byText("MCP 設定") as HTMLButtonElement).click());
-  await p.settle();
-  expect(p.asked("mcp.list")).toBeDefined();
+  await toSettings(p);
   expect(section("內建 Plugin")).toBeUndefined();
   expect(entry().getAttribute("aria-current")).toBeNull();
   await act(async () => (byText("新對話") as HTMLButtonElement).click());

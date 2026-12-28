@@ -57,7 +57,7 @@ const PAGES = [
   { name: "知識庫", desktop: scene("知識庫的一頁"), phone: scene("知識庫的一頁") },
   { name: "核准卡", desktop: scene("核准卡：等待中"), phone: scene("核准卡：等待中") },
   {
-    name: "MCP 設定（Plugin CSS）",
+    name: "Remote MCP（Plugin CSS）",
     desktop: scene("desktop-03-mcp-settings"),
     phone: scene("mobile-14-mcp-settings"),
   },

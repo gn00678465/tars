@@ -19,12 +19,3 @@ test("halo.css glints each palette in its second ring, dark and light", () => {
     expect(ring("\\.dark "), p).toBe(rgb(HALO_RINGS[p].dark[1]));
   }
 });
-
-test("the settings page's swatches are each palette's dark rings, inside to outside", () => {
-  const rules = css("../components/settings/effects.css");
-  for (const p of PALETTES) {
-    const body = new RegExp(`\\.fx-swatch\\[data-palette="${p}"\\] \\{([^}]*)\\}`).exec(rules)?.[1];
-    const stops = [...(body ?? "").matchAll(/rgb\(([\d ]+)\)/g)].map((m) => m[1]);
-    expect(stops, p).toEqual(HALO_RINGS[p].dark.map(rgb));
-  }
-});

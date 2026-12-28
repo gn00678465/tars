@@ -26,7 +26,8 @@ const ours = [
   "Thread.tsx",
   "Composer.tsx",
   "RunSetupMenus.tsx",
-  "settings/EffectsPage.tsx",
+  "settings/EffectPages.tsx",
+  "settings/parts.tsx",
   "../halo/Halo.tsx",
 ].map((f) => join(dir, "..", f));
 
