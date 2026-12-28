@@ -12,3 +12,21 @@
 id = "GHSA-mrhx-c7xc-m3w5"
 ignoreUntil = 2027-02-23
 reason = "zod 3 parses no outside input in sandbox-runtime's library path (r54); in the browser A2UI chunk it parses ui_show input capped at 16 KiB, memory bound not measured; no zod 3 fix"
+
+# node-forge 1.5.0 (fixing all three advisories) was published 2026-12-27T18:29Z and is blocked by
+# bunfig.toml minimumReleaseAge (7 days) until 2027-01-04. Re-check and bump overrides["node-forge"]
+# to 1.5.0 once the cooldown expires.
+[[IgnoredVulns]]
+id = "GHSA-4f24-j528-49r3"
+effectiveUntil = 2027-01-04
+reason = "node-forge 1.5.0 published 2026-12-27 is within bunfig.toml 7-day minimumReleaseAge cooldown; upgrade after 2027-01-04"
+
+[[IgnoredVulns]]
+id = "GHSA-8vcw-c7rf-mfwq"
+effectiveUntil = 2027-01-04
+reason = "node-forge 1.5.0 published 2026-12-27 is within bunfig.toml 7-day minimumReleaseAge cooldown; upgrade after 2027-01-04"
+
+[[IgnoredVulns]]
+id = "GHSA-v27q-xm59-5w47"
+effectiveUntil = 2027-01-04
+reason = "node-forge 1.5.0 published 2026-12-27 is within bunfig.toml 7-day minimumReleaseAge cooldown; upgrade after 2027-01-04"
