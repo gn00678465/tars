@@ -801,7 +801,7 @@ export const SCENARIOS: readonly WebE2eScenario[] = [
       await openSettings(page, url, "desktop");
       await settingsRow(page, "Anthropic").waitFor({ timeout: 5_000 });
       const rows = await page.locator("main.set-page .set-name").allInnerTexts();
-      const expected = "主題設定,語音輸入,Anthropic,mcp,Skills,在此新增";
+      const expected = "主題設定,語音輸入,Anthropic,MCP,Skills,在此新增";
       if (rows.join() !== expected) throw new Error(`settings rows: ${rows.join()}`);
       await capture("desktop-settings-home");
       await settingsRow(page, "在此新增").click();
@@ -824,7 +824,9 @@ export const SCENARIOS: readonly WebE2eScenario[] = [
       await settingsRow(page, "主題設定").click();
       await page.locator(".fx-choice", { hasText: "霜影" }).click();
       await page.getByRole("button", { name: "預覽" }).click();
-      await expectText(page, "已觸發 1 次");
+      if ((await page.locator(".fx-now").count()) !== 0) {
+        throw new Error("theme page should not render preview counter bar");
+      }
       await page.waitForTimeout(1_500);
       await capture("desktop-settings-theme-and-voice");
       await page.getByRole("button", { name: "回到設定" }).click();
@@ -999,7 +1001,7 @@ export const SCENARIOS: readonly WebE2eScenario[] = [
     contextOptions: DESKTOP,
     async run({ page, url, capture }) {
       await openSettings(page, url, "desktop");
-      await settingsRow(page, "mcp").click();
+      await settingsRow(page, "MCP").click();
       await expectText(page, "● 已連線");
       await capture("desktop-settings-mcp");
       await page.getByRole("button", { name: "browser", exact: true }).click();
@@ -1056,7 +1058,7 @@ export const SCENARIOS: readonly WebE2eScenario[] = [
         ["主題設定", "settings-theme", "主題設定"],
         ["語音輸入", "settings-voice", "語音輸入"],
         ["Skills", "settings-skills", "Skills"],
-        ["mcp", "settings-mcp", "Remote MCP"],
+        ["MCP", "settings-mcp", "Remote MCP"],
       ] as const) {
         await page.getByRole("button", { name: "回到設定" }).click();
         await settingsRow(page, name).click();

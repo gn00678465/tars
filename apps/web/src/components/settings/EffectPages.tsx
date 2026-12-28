@@ -1,4 +1,4 @@
-import { useId, useState } from "react";
+import { useId } from "react";
 import type { Point } from "../../halo/Halo.tsx";
 import {
   type EffectSettings,
@@ -89,12 +89,7 @@ function Choices<T extends string>(props: {
             onChange={() => props.onPick(v)}
           />
           {props.swatch === true ? (
-            <span className="fx-swatch" data-palette={v} aria-hidden="true">
-              <i />
-              <i />
-              <i />
-              <i />
-            </span>
+            <span className="fx-swatch" data-palette={v} aria-hidden="true" />
           ) : null}
           <span className="fx-text">
             <span className="fx-name">{props.text[v].name}</span>
@@ -156,35 +151,15 @@ export function ThemePage(props: {
   onPreview: (point: Point | null) => void;
   onBack: () => void;
 }) {
-  const [fx] = useEffectSettings();
-  const [previews, setPreviews] = useState(0);
   const id = useId();
-  const { name, sub } = PALETTE_TEXT[fx.palette];
   return (
     <Page shell={props.shell} title="主題設定" sub={`光環特效${NOTE}`} onBack={props.onBack}>
       <section className="fx-domain" aria-labelledby={id}>
         <h2 className="fx-divider" id={id}>
           光環特效
         </h2>
-        <SettingGroup
-          setting="palette"
-          heading="h3"
-          onPreview={(point) => {
-            setPreviews((n) => n + 1);
-            props.onPreview(point);
-          }}
-        />
+        <SettingGroup setting="palette" heading="h3" onPreview={props.onPreview} />
         <SettingGroup setting="origin" heading="h3" />
-        <p className="fx-now" role="status">
-          <span className={previews === 0 ? "dot idle" : "dot"} aria-hidden="true" />
-          <span>
-            {previews === 0 ? "待命" : "已預覽"} · 目前組合：{name} {sub} ·{" "}
-            {ORIGIN_TEXT[fx.origin].name}
-          </span>
-          <span className="fx-count">
-            {previews === 0 ? "尚未觸發預覽" : `已觸發 ${previews} 次`}
-          </span>
-        </p>
       </section>
       {props.shell.phone ? <p className="mcp-footnote">光環特效{NOTE}。</p> : null}
     </Page>

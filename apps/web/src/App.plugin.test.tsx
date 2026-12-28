@@ -88,7 +88,7 @@ async function page(o: { plugins?: boolean; callback?: McpCallback } = {}) {
 
 const mcpRow = () =>
   [...all().querySelectorAll<HTMLButtonElement>("main.set-page .set-row")].find(
-    (b) => b.querySelector(".set-name")?.textContent === "mcp",
+    (b) => b.querySelector(".set-name")?.textContent === "MCP",
   );
 async function toSettings(p: Awaited<ReturnType<typeof page>>) {
   await act(async () => (byText("設定") as HTMLButtonElement).click());

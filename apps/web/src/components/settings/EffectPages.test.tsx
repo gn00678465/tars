@@ -108,13 +108,9 @@ test("預覽 plays from the bottom, or from the button itself under mic-radial",
   expect(p.previews).toEqual([null, { x: 730, y: 97 }]);
 });
 
-test("the line under the choices says the combination, and how often it was played", async () => {
+test("theme page does not render a preview counter bar", async () => {
   const p = await page();
-  const line = () => p.root.querySelector(".fx-now")?.textContent;
-  expect(line()).toBe("待命 · 目前組合：極光 Aurora · 底部弧形尚未觸發預覽");
-  await act(async () => (p.group("配色")[3] as HTMLInputElement).click());
-  await press(button(p.root, "預覽"));
-  expect(line()).toBe("已預覽 · 目前組合：星芒 Spark · 底部弧形已觸發 1 次");
+  expect(p.root.querySelector(".fx-now")).toBeNull();
 });
 
 test("← 設定 goes back, on a phone and on a desktop", async () => {

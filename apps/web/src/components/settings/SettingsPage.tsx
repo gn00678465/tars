@@ -156,7 +156,7 @@ function Home(props: {
             </div>
           )}
           {mcp === undefined ? null : (
-            <RowButton icon="globe" name="mcp" value={mcp.count} onClick={mcp.onOpen} />
+            <RowButton icon="globe" name="MCP" value={mcp.count} onClick={mcp.onOpen} />
           )}
           <RowButton
             icon="puzzle"
