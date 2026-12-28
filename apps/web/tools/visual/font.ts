@@ -21,6 +21,7 @@
 import { readdirSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { chromium, type Browser } from "playwright-core";
+import { resolveChromium } from "../chromium.ts";
 import { buildTree, COLLECT, serve, takeStep, type Violation, zodProbe } from "./page.ts";
 import { NOW, SCENES } from "./scenes.ts";
 
@@ -249,7 +250,7 @@ async function measure(browser: Browser) {
 }
 
 const browser = await chromium.launch({
-  executablePath: process.env.CHROMIUM ?? "/usr/bin/chromium",
+  executablePath: resolveChromium(),
   headless: true,
 });
 await measure(browser);

@@ -20,6 +20,7 @@ import { mkdirSync } from "node:fs";
 import { join, resolve } from "node:path";
 import type { WireApproval } from "@tars/protocol";
 import { chromium, type Page } from "playwright-core";
+import { resolveChromium } from "../chromium.ts";
 import { buildTree, COLLECT, serve, takeStep, type Violation, zodProbe } from "./page.ts";
 import { approval, NOW, SCENES } from "./scenes.ts";
 
@@ -55,7 +56,7 @@ const two = (layout: Layout): WireApproval[] => {
 };
 
 const browser = await chromium.launch({
-  executablePath: process.env.CHROMIUM ?? "/usr/bin/chromium",
+  executablePath: resolveChromium(),
   headless: true,
 });
 const WIDTHS = [

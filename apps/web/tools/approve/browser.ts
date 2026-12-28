@@ -2,9 +2,12 @@
 // and a headless Chromium. Here so that playwright-core and vite resolve from apps/web.
 import tailwindcss from "@tailwindcss/vite";
 import react from "@vitejs/plugin-react";
-import { chromium, type Browser, type Page } from "playwright-core";
+import { chromium, type Browser, type BrowserContextOptions, type Page } from "playwright-core";
 import { build } from "vite-plus";
 import { assetsInlineLimit } from "../../headers.ts";
+import { resolveChromium } from "../chromium.ts";
+
+export type { Browser, BrowserContextOptions, Page };
 
 const web = new URL("../..", import.meta.url).pathname;
 
@@ -25,7 +28,7 @@ export async function buildApp(out: string): Promise<void> {
 /** Chromium as tools/visual uses it; CHROMIUM overrides the path. HOME is the run's own. */
 export function launch(home: string): Promise<Browser> {
   return chromium.launch({
-    executablePath: process.env.CHROMIUM ?? "/usr/bin/chromium",
+    executablePath: resolveChromium(),
     headless: true,
     env: { ...process.env, HOME: home },
   });

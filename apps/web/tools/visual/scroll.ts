@@ -25,6 +25,7 @@ import { copyFileSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { type Browser, chromium, type Page } from "playwright-core";
+import { resolveChromium } from "../chromium.ts";
 import { conv, drawer, WIDTHS } from "./overlays.ts";
 import { buildTree, COLLECT, serve, type Violation, zodProbe } from "./page.ts";
 import { approval, SCENES, STREAM_TURN } from "./scenes.ts";
@@ -49,7 +50,7 @@ await buildTree(web, join(dir, "head"), true);
 const head = await serve(join(dir, "head"));
 const { isProbe } = zodProbe(join(dir, "head"), head.url);
 const browser = await chromium.launch({
-  executablePath: process.env.CHROMIUM ?? "/usr/bin/chromium",
+  executablePath: resolveChromium(),
   headless: true,
 });
 

@@ -4,6 +4,7 @@
 // Needs Chromium (CHROMIUM, default /usr/bin/chromium). Writes to .visual/dashboard/.
 import { join, resolve } from "node:path";
 import { chromium } from "playwright-core";
+import { resolveChromium } from "../chromium.ts";
 import { sceneOf, WIDTHS } from "./overlays.ts";
 import { buildTree, COLLECT, serve, takeStep, type Violation, zodProbe } from "./page.ts";
 import { SCENES } from "./scenes.ts";
@@ -17,7 +18,7 @@ await buildTree(web, dir, true);
 const { url, server } = await serve(dir);
 const { isProbe } = zodProbe(dir, url);
 const browser = await chromium.launch({
-  executablePath: process.env.CHROMIUM ?? "/usr/bin/chromium",
+  executablePath: resolveChromium(),
   headless: true,
 });
 const SCENE = sceneOf("儀表板：持有與關注的股票");

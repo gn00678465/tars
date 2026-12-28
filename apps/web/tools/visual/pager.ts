@@ -28,6 +28,7 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import type { WireApproval } from "@tars/protocol";
 import { type Browser, chromium, type Page } from "playwright-core";
+import { resolveChromium } from "../chromium.ts";
 import { buildTree, COLLECT, serve, takeStep, type Violation, zodProbe } from "./page.ts";
 import { approval, NOW, SCENES } from "./scenes.ts";
 
@@ -45,7 +46,7 @@ const FIRST = (SCENES[scene - 1]?.pushes?.[0]?.p as { approval?: WireApproval })
 if (FIRST === undefined) throw new Error("the scene pushes no card");
 
 const browser: Browser = await chromium.launch({
-  executablePath: process.env.CHROMIUM ?? "/usr/bin/chromium",
+  executablePath: resolveChromium(),
   headless: true,
 });
 const WIDTHS = [

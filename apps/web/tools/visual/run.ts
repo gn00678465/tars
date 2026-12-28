@@ -10,6 +10,7 @@ import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { chromium, type Browser, type Page } from "playwright-core";
+import { resolveChromium } from "../chromium.ts";
 import { buildTree, CSP_LISTENER, serve, takeStep, watch } from "./page.ts";
 import { NOW, SCENES, type Step } from "./scenes.ts";
 
@@ -119,7 +120,7 @@ if (!args.control) await buildTree(web, built.head, true);
 await buildTree(web, join(out, "head-app"), false);
 
 const browser = await chromium.launch({
-  executablePath: process.env.CHROMIUM ?? "/usr/bin/chromium",
+  executablePath: resolveChromium(),
   headless: true,
 });
 const servers = Object.fromEntries(

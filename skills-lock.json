@@ -32,6 +32,12 @@
       "source": "GoogleChrome/modern-web-guidance",
       "sourceType": "github"
     },
+    "tars-code-review": {
+      "computedHash": "f444ccf00bb6e1075a1c2cb1c494c166b51f3c944cfd661ab42fa596779e4935",
+      "installMode": "copy",
+      "source": "./.agents/skills/tars-code-review",
+      "sourceType": "local"
+    },
     "ts-bun-conventions": {
       "computedHash": "c21bd6eb26fe4652ae0633d1102124c525bfe8d71a5bf988b87e9af38a67c4c2",
       "installMode": "copy",
@@ -45,6 +51,12 @@
       "skillPath": "skills/typescript-magician/SKILL.md",
       "source": "mcollina/skills",
       "sourceType": "github"
+    },
+    "verify-tars-web": {
+      "computedHash": "3932f951f9220e1c99e5550ab338992fb21cb9f97a9e19deb3814d4f4a3a67c1",
+      "installMode": "copy",
+      "source": "./.agents/skills/verify-tars-web",
+      "sourceType": "local"
     },
     "verify-voice-drafts": {
       "computedHash": "c47844f2fbd30892e5385d284deb2ee7231d2ed7a62cf7eec4006e39a329f751",

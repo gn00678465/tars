@@ -1,0 +1,57 @@
+name: t2-deep-verify
+
+on:
+  workflow_dispatch:
+  schedule:
+    # Weekly Sunday 18:00 UTC (Monday 02:00 Asia/Taipei). Not run on everyday PRs.
+    - cron: "0 18 * * 0"
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  oracles-and-mutants:
+    name: T2 Oracles & Voice Drafts Mutation Gate
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.5
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+      - run: bun install --frozen-lockfile
+      - name: Run apps/web verification oracles
+        run: bun run --cwd apps/web test -- src/verification
+      - name: Run voice-drafts mutation gate (G1c)
+        run: sh verification/voice-drafts/mutants.sh
+
+  linux-sandbox-e2e:
+    name: T2 Linux Sandbox E2E
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.5
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+      - name: Install Linux sandbox prerequisites
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y bubblewrap dbus gnome-keyring libsecret-tools iproute2
+      - run: bun install --frozen-lockfile
+      - name: Run e2e:providers
+        run: bun run e2e:providers
+      - name: Run e2e:serve
+        run: bun run e2e:serve
+      - name: Run e2e:chat
+        run: bun run e2e:chat

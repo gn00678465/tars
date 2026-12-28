@@ -7,6 +7,7 @@ import { mkdirSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { type BrowserContextOptions, chromium, type Page } from "playwright-core";
+import { resolveChromium } from "../chromium.ts";
 import { drawer, WIDTHS } from "./overlays.ts";
 import { buildTree, COLLECT, serve, type Violation, zodProbe } from "./page.ts";
 import { NOW } from "./scenes.ts";
@@ -20,7 +21,7 @@ await buildTree(web, dir, true);
 const { url, server } = await serve(dir);
 const { isProbe } = zodProbe(dir, url);
 const browser = await chromium.launch({
-  executablePath: process.env.CHROMIUM ?? "/usr/bin/chromium",
+  executablePath: resolveChromium(),
   headless: true,
 });
 const failures: string[] = [];

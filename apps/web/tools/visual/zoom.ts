@@ -8,6 +8,7 @@
 import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { chromium } from "playwright-core";
+import { resolveChromium } from "../chromium.ts";
 import { buildTree, serve, takeStep } from "./page.ts";
 import { M5_SCENES, NOW } from "./scenes.ts";
 
@@ -17,7 +18,7 @@ const dir = join(web, ".visual", "zoom");
 await buildTree(web, dir, true);
 const { url, server } = await serve(dir);
 const browser = await chromium.launch({
-  executablePath: process.env.CHROMIUM ?? "/usr/bin/chromium",
+  executablePath: resolveChromium(),
   headless: true,
 });
 const context = await browser.newContext({
