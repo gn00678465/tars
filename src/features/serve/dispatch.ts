@@ -23,7 +23,7 @@ import { sha256 } from "../../core/hash.ts";
 import type { Env, TarsPaths } from "../../core/paths.ts";
 import * as approvals from "../agent/approvals.ts";
 import * as questions from "../agent/questions.ts";
-import { findModel, loadCatalog, resolve, type Catalog } from "../agent/catalog.ts";
+import { findModel, loadCatalog } from "../agent/catalog.ts";
 import { isEffort, supported } from "../agent/effort.ts";
 import { defaultStart, modelChoices } from "../agent/start.ts";
 import { PROVIDERS, type SecretStore } from "../../core/secrets.ts";
@@ -52,7 +52,8 @@ import { answerWiki, type WikiRequest } from "./wiki.ts";
 import { LOCAL_FAILURE, type ScriptGate } from "./scripts.ts";
 import type { ReasonData, UserItem } from "../agent/types.ts";
 import { convContext } from "./context.ts";
-import { catalogTable, priceWarnings } from "./prices.ts";
+import { ByokDesk, type ByokRequest } from "./byok.ts";
+import { catalogCounts, catalogTable } from "./prices.ts";
 import {
   toWire,
   wireApproval,
@@ -104,8 +105,8 @@ export interface DispatchDeps {
   changed(): void;
   /** The link certificate's expiry (epoch ms), once it was read; undefined before or without. */
   certExpiresAt?(): number | undefined;
-  /** The keyring, to tell models.get which providers have a key. */
-  readonly secrets: Pick<SecretStore, "get">;
+  /** The keyring: which providers have a key, and byok.*'s writes. */
+  readonly secrets: SecretStore;
   /** The owner's MCP servers, for the Plugin page. */
   readonly mcp: McpService;
   readonly scripts: ScriptGate;
@@ -178,8 +179,21 @@ export class Dispatch {
     { readonly id: string; readonly session: VoiceSession }
   >();
 
+  private readonly desk: ByokDesk;
+  private readonly byokBusy = new Set<string>();
+
   constructor(private readonly d: DispatchDeps) {
     this.epoch = store.readEpoch(d.db);
+    this.desk = new ByokDesk({
+      paths: d.paths,
+      secrets: d.secrets,
+      env: d.env,
+      log: d.log,
+      now: () => d.now(),
+      newId: () => d.hub.newId(),
+      warn: (line) => d.warn(line),
+      authorized: (conn) => this.registry.valid(conn),
+    });
     // Every page, not only the one that asked: full access shows on each device (M5-D5).
     d.engine.onAccessChange((conv) =>
       broadcast(d.hub, () => message(d.hub, "conv.access", this.accessOf(conv))),
@@ -266,6 +280,7 @@ export class Dispatch {
     for (const q of this.queues.values()) q.cancelled = true;
     this.queues.clear();
     this.registry.clear();
+    this.desk.clear();
     this.d.scripts.clear();
   }
 
@@ -277,6 +292,7 @@ export class Dispatch {
         this.registry.remove(frame.conn);
         this.voices.get(frame.conn)?.session.close();
         this.d.scripts.forget(frame.conn);
+        this.desk.forget(frame.conn);
         this.d.log.log("conn", { state: "closed", connId: store.shortId(frame.conn) });
         this.d.changed();
       } else await this.message(frame.conn, frame.m);
@@ -469,7 +485,44 @@ export class Dispatch {
       case "script.decide":
       case "script.state":
         return this.script(conn, m);
+      case "byok.get":
+      case "byok.seal":
+      case "byok.key.set":
+      case "byok.key.delete":
+      case "byok.models.refresh":
+      case "byok.models.save":
+      case "byok.provider.save":
+        return this.byok(conn, m);
     }
+  }
+
+  /**
+   * Providers, keys, models and aliases (serve/byok.ts), one request per connection at a time and
+   * beside its queue: a provider may take longer to answer than the page waits for a pong.
+   */
+  private byok(conn: string, m: ByokRequest): void {
+    if (!this.registry.valid(conn)) return this.reply(conn, "nack", "auth_expired", m.id);
+    if (this.byokBusy.has(conn)) return this.reply(conn, "nack", "busy", m.id);
+    this.byokBusy.add(conn);
+    const re = { re: m.id };
+    void this.desk
+      .answer(conn, m)
+      .catch((err: unknown) => {
+        this.d.log.log("warning", { kind: m.kind, ...errorName(err) });
+        return {
+          kind: "byok.done" as const,
+          p: { outcome: { kind: "failed" as const, code: "local_error" as const } },
+        };
+      })
+      .then(async (a) => {
+        this.byokBusy.delete(conn);
+        if (a === "unauthorized") return this.reply(conn, "nack", "auth_expired", m.id);
+        this.d.hub.send(conn, message(this.d.hub, a.kind, a.p, re));
+        if (a.kind !== "byok.done" || a.p.outcome.kind !== "ok") return;
+        // Voice input takes Gemini's key: ask for it again.
+        this.voiceCache = undefined;
+        await this.broadcastStatus();
+      });
   }
 
   /**
@@ -603,7 +656,6 @@ export class Dispatch {
     const catalog = await loadCatalog(this.d.paths);
     const choices = await modelChoices(await this.d.config(), catalog, {
       secrets: this.d.secrets,
-      now: () => new Date(this.d.now()),
     });
     const models = choices.slice(0, MODELS).map((c) => ({
       provider: c.provider,
@@ -814,7 +866,7 @@ export class Dispatch {
 
   /**
    * conv.compact: the terminal's /compact from a page. It bills a model request, so it is one
-   * at a time with turns (busy), its budget is the ledger's reservation as a turn's is, and
+   * at a time with turns (busy), its requests are booked as a turn's are, and
    * turn.abort stops it. A failure or a stop leaves the conversation as it was: compactWith
    * writes the summary only on success.
    */
@@ -1168,7 +1220,7 @@ export class Dispatch {
           return this.rejected(conn, requestId, "effort_unsupported", conv?.id);
         }
         input = { ...input, effort };
-        // Kept from this turn on, as /effort keeps it: a turn the engine then refuses (a budget)
+        // Kept from this turn on, as /effort keeps it: a turn the engine then refuses
         // does not undo the owner's choice.
         if (conv !== undefined) store.setConversationEffort(this.d.db, conv.id, effort);
       }
@@ -1263,12 +1315,14 @@ export class Dispatch {
         quotaUsd: b.quotaUsd,
         warnUsd: b.warnUsd,
         stopUsd: b.stopUsd,
-        stopped: b.state === "stopped",
+        // Budgets and prices hold wiki sync and voice input only; the page warns of these two for a
+        // conversation.
+        stopped: false,
         period: b.period === "utc-month" ? "month" : "cumulative",
         estimated: this.estimated(config, b, now),
       })),
-      pricesWarn: catalog === undefined ? false : this.pricesWarn(config, catalog, now),
-      ...(catalog === undefined ? {} : priceWarnings(catalog, config.limits, now)),
+      pricesWarn: false,
+      ...(catalog === undefined ? {} : catalogCounts(catalog)),
       pendingApprovals: approvals.listPending(this.d.db).length,
       turnRunning: this.current !== undefined,
       notify: this.d.hub.notifier.configured ? "ok" : "not_configured",
@@ -1279,6 +1333,7 @@ export class Dispatch {
       timeZone: this.d.engine.timeZone.slice(0, 64),
       voice,
       scriptsAwaiting,
+      byok: true,
       ...(this.d.certExpiresAt?.() === undefined
         ? {}
         : { certExpiresAt: this.d.certExpiresAt() as number }),
@@ -1396,14 +1451,6 @@ export class Dispatch {
     if (cfg === undefined || (b.wiki?.period ?? 0) > 0) return true;
     const adj = latestAdjustment(this.d.db, b.provider, cfg, now);
     return adj === null || spent(this.d.db, b.provider, cfg, now) !== adj.spentUsd;
-  }
-
-  /** For the model a new conversation would use. */
-  private pricesWarn(config: TarsConfig, catalog: Catalog, now: Date): boolean {
-    const start = defaultStart(config, catalog);
-    if (!start.ok) return false;
-    const r = resolve(catalog, start.provider, start.model, config.limits, now);
-    return r.ok && r.warn === "prices_warn";
   }
 
   /** SIGINT, SIGTERM: stop the running turn and wait for it, at most `ms`. */

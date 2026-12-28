@@ -1,7 +1,6 @@
-// The Pi engine (contracts 2–8, 11, 12): tars owns turns, budgets and approvals; Pi owns the
+// The Pi engine (contracts 2–8, 11, 12): tars owns turns, usage and approvals; Pi owns the
 // model context, the agent loop and their durability.
 import { BACKGROUND_CONTEXT as BG, withCancel } from "@earendil-works/chord/context";
-import type { Message } from "@earendil-works/pi-ai";
 import {
   ConversationBusy,
   ProviderDoc,
@@ -27,14 +26,7 @@ import { estimateTokens, utf8Bytes } from "../bytes.ts";
 import { effectiveEffort } from "../effort.ts";
 import { refuseReuse } from "../idempotency.ts";
 import { composeInput, knownFrom, type TarsUserData } from "../layers.ts";
-import {
-  effectiveWindow,
-  estimateInput,
-  reserve,
-  spent,
-  status as budgetStatus,
-  turnSpent,
-} from "../ledger.ts";
+import { effectiveWindow, turnSpent } from "../ledger.ts";
 import { buildSystem, loadSkillIndex, thinkingKey, type SkillEntry } from "../prompt.ts";
 import { reconcileRows, writeMissingTurnErrors, type ReconcileReport } from "../reconcile.ts";
 import {
@@ -54,7 +46,6 @@ import {
   type Item,
   type ReasonCode,
   type ReasonData,
-  type RejectReason,
   type SystemBlock,
   type TurnState,
   type UserItem,
@@ -170,9 +161,6 @@ export interface EngineOptions {
   /** Wraps each wake signal to Pi; tests make it fail or answer otherwise (T8). */
   readonly signal?: (send: () => Promise<string>) => Promise<string>;
 }
-
-const nextUtcDay = (now: Date) =>
-  Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() + 1);
 
 const piId = (n: number) => n as unknown as ConversationId;
 
@@ -387,35 +375,10 @@ export function createEngine(deps: CoreDeps, opts: EngineOptions = {}) {
     watches.delete(convId);
   }
 
-  const otherSpend = (s: ModelSetup) => deps.otherSpend(s.model.provider, s.cfg, deps.now());
-
   /** What a page needs to say why: only this machine's figures. */
-  function reasonData(
-    s: ModelSetup,
-    reason: ReasonCode | undefined,
-    turnId?: string,
-  ): ReasonData | undefined {
+  function reasonData(s: ModelSetup, reason: ReasonCode | undefined): ReasonData | undefined {
     const provider = s.model.provider;
     switch (reason) {
-      case "budget_stopped":
-      case "daily_cap": {
-        const at = deps.now();
-        const b = budgetStatus(db, provider, s.cfg, at, otherSpend(s));
-        return reason === "budget_stopped"
-          ? {
-              provider,
-              period: b.period === "utc-month" ? "month" : "cumulative",
-              spentUsd: b.spentUsd,
-              stopUsd: b.stopUsd,
-              quotaUsd: b.quotaUsd,
-            }
-          : { provider, todayUsd: b.todayUsd, dailyCapUsd: b.dailyCapUsd, resetAt: nextUtcDay(at) };
-      }
-      case "turn_cap":
-        return {
-          ...(turnId === undefined ? {} : { turnUsd: turnSpent(db, turnId) }),
-          turnCapUsd: s.limits.turn_cap_usd,
-        };
       case "request_limit":
         return { max: s.limits.max_requests_per_turn };
       case "rate_limited":
@@ -426,19 +389,6 @@ export function createEngine(deps: CoreDeps, opts: EngineOptions = {}) {
       default:
         return undefined;
     }
-  }
-  const refuse = (s: ModelSetup, reason: RejectReason): Rejected => {
-    const data = reasonData(s, reason);
-    return data === undefined ? rejected(reason) : { ...rejected(reason), data };
-  };
-
-  /** The tokens the next request of this context is expected to take, from its bytes. */
-  function estimateContext(messages: readonly Message[], sys: readonly SystemBlock[]): number {
-    const bytes =
-      utf8Bytes(JSON.stringify(MODEL_TOOL_SPECS)) +
-      sys.reduce((n, b) => n + utf8Bytes(b.text), 0) +
-      utf8Bytes(JSON.stringify(messages));
-    return estimateInput({ fullBytes: bytes, newBytes: 0, lastTotal: 0 });
   }
 
   async function context(piConv: number | null) {
@@ -498,7 +448,6 @@ export function createEngine(deps: CoreDeps, opts: EngineOptions = {}) {
     const receivedAt = deps.now();
     const s = await prepareSetup(deps, input.provider, input.model);
     if ("kind" in s) return s;
-    if (otherSpend(s) === undefined) return rejected("budget_unreadable");
     let sys: SystemBlock[];
     let skills: SkillEntry[];
     let memory: BootFile;
@@ -557,24 +506,6 @@ export function createEngine(deps: CoreDeps, opts: EngineOptions = {}) {
       ...(fresh === undefined ? {} : { wiki: fresh }),
       ...(input.uiCall === undefined ? {} : { uiCall: input.uiCall }),
     });
-    const est = estimateContext(
-      [...(current?.view.messages ?? []), { role: "user", content: message.content, timestamp: 0 }],
-      sys,
-    );
-    const first = reserve({
-      other: otherSpend(s) ?? { period: 0, today: 0 },
-      db,
-      provider: s.cfg,
-      limits: s.limits,
-      model: s.model,
-      estInput: est,
-      turnId: undefined,
-      turnKind: "chat",
-      maxOutput: Math.min(s.limits.max_output_tokens, s.model.maxOutput),
-      now: deps.now(),
-    });
-    if (!first.ok) return refuse(s, first.reason);
-
     // Step A: the turn row owns the turn (contract 2).
     const convId = existing?.id ?? store.newId();
     const turnId = store.newId();
@@ -661,7 +592,7 @@ export function createEngine(deps: CoreDeps, opts: EngineOptions = {}) {
     let piConv: Conversation | undefined;
     if (conv.piConvId === null) {
       // B1, then B2: a conversation made here and never linked stays an empty orphan.
-      tarsModels.use(s.model);
+      tarsModels.use(s.model, s.cfg.baseUrl);
       const options: ConversationCreateOptions = {
         ownership: { kind: "ownerless" },
         agent: { model, thinkingLevel },
@@ -679,7 +610,7 @@ export function createEngine(deps: CoreDeps, opts: EngineOptions = {}) {
       await opts.faults?.("B2");
       conv = store.getConversation(db, convId);
     } else {
-      tarsModels.use(s.model);
+      tarsModels.use(s.model, s.cfg.baseUrl);
       piConv = await H().conversation(piId(conv.piConvId), BG);
       if (piConv === undefined)
         return finish(convId, turnId, s, frontend, "interrupted", undefined);
@@ -744,6 +675,8 @@ export function createEngine(deps: CoreDeps, opts: EngineOptions = {}) {
       }
       store.setEntryStart(db, turnId, Number(entry));
       await opts.faults?.("B4");
+      // An abort from before Pi had the message found nothing to stop.
+      if (a.signal.aborted) await abort(convId);
       const items = await projector.project(convId);
       frontend.emit({
         type: "turn_start",
@@ -754,8 +687,6 @@ export function createEngine(deps: CoreDeps, opts: EngineOptions = {}) {
       for (const item of items.filter((i) => i.kind !== "user"))
         frontend.emit({ type: "item", item });
       log.log("turn_start", { turn: turnId, conv: convId, turnKind: "chat" });
-      if (s.pricesWarn)
-        frontend.emit({ type: "notice", code: "prices_warn", data: { days: s.priceAgeDays } });
       if (a.choice.notice === "effort_clamped")
         frontend.emit({
           type: "notice",
@@ -820,7 +751,7 @@ export function createEngine(deps: CoreDeps, opts: EngineOptions = {}) {
     detail?: string,
   ): Promise<TurnOutcome> {
     await project(convId);
-    const data = wanted === "failed" ? reasonData(s, reason, turnId) : undefined;
+    const data = wanted === "failed" ? reasonData(s, reason) : undefined;
     const changed = store.finishTurn(db, {
       id: turnId,
       convId,
@@ -882,15 +813,6 @@ export function createEngine(deps: CoreDeps, opts: EngineOptions = {}) {
           percent: Math.round((conv.lastTotalInputTokens / window) * 100),
           autoCompact: s.limits.auto_compact ? "on" : "off",
         },
-      });
-    const other = otherSpend(s);
-    if (other === undefined) return;
-    const spentUsd = spent(db, s.model.provider, s.cfg, deps.now()) + other.period;
-    if (spentUsd >= s.cfg.quota_usd * s.cfg.warn_ratio)
-      frontend.emit({
-        type: "notice",
-        code: "budget_warn",
-        data: { spentUsd, quotaUsd: s.cfg.quota_usd },
       });
   }
 
@@ -980,25 +902,8 @@ export function createEngine(deps: CoreDeps, opts: EngineOptions = {}) {
     if (current === undefined) return { kind: "skipped" };
     useLimits(s);
     // Pi's compaction task resolves the conversation's model through these providers.
-    tarsModels.use(s.model);
-    const other = otherSpend(s);
-    if (other === undefined) return compactFailed(s, "budget_unreadable");
+    tarsModels.use(s.model, s.cfg.baseUrl);
     const tokensBefore = estimateTokens(utf8Bytes(JSON.stringify(current.view.messages)));
-    const maxOut = Math.min(s.limits.compact_max_output_tokens, s.model.maxOutput);
-    const r = reserve({
-      other,
-      db,
-      provider: s.cfg,
-      limits: s.limits,
-      model: s.model,
-      estInput: estimateContext(current.view.messages, []),
-      turnId: undefined,
-      turnKind: "compaction",
-      maxOutput: maxOut,
-      now: deps.now(),
-    });
-    if (!r.ok) return compactFailed(s, r.reason);
-
     const turnId = store.newId();
     const busy = db
       .transaction(() => {
@@ -1048,6 +953,8 @@ export function createEngine(deps: CoreDeps, opts: EngineOptions = {}) {
       await readSession(conv.id, pi);
       await watch(conv.id, pi);
       const taskId = await current.conv.compact(o.focus, BG);
+      // An abort from before Pi had the task found nothing to stop.
+      if (signal.aborted) await abort(conv.id);
       await opts.faults?.("compact");
       await H().waitForTask(taskId, BG);
       await opts.faults?.("compacted");

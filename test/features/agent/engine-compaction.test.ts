@@ -366,31 +366,6 @@ describe("automatic compaction: Pi's, before each request", () => {
     },
   );
 
-  test("the budget at its stop line refuses the summary after an overflow: budget_stopped, not context_overflow", async () => {
-    const h = await setup();
-    const convId = await seed(h, 3);
-    h.fake.reply(measured(LINE));
-    ended(await run(h, "trigger", convId));
-    const before = h.fake.messages().length;
-    // Requests: summary, model (overflow), model (overflow); wiki sync's spend reaches the stop
-    // line as the second overflow is answered, before Pi's summary for it.
-    const replies = [summaryReply(), OVERFLOW, OVERFLOW];
-    h.fake.handler = () => {
-      const reply = replies.shift() as FakeReply;
-      if (replies.length === 0) h.otherSpend = { period: 95, today: 0, rawToday: 0, rawMonth: 0 };
-      return reply;
-    };
-    const out = ended(await run(h, "next", convId));
-    expect(out).toMatchObject({ state: "failed", reason: "budget_stopped" });
-    expect(h.fake.messages().slice(before).map(isSummary)).toEqual([true, false, false]);
-    const turnEnd = h.frontend.events.findLast((e) => e.type === "turn_end");
-    expect(turnEnd).toMatchObject({
-      reason: "budget_stopped",
-      data: { provider: "anthropic", stopUsd: 95, quotaUsd: 100 },
-    });
-    expect(JSON.stringify(turnEnd)).not.toContain("prompt is too long");
-  });
-
   test("an overflow that two compactions cannot fix ends the turn as context_overflow, the provider's words kept", async () => {
     const h = await setup();
     const convId = await seed(h, 3);

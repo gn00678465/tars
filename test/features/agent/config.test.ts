@@ -84,13 +84,13 @@ describe("loadConfig", () => {
     expect(config.chat.provider).toBe("anthropic");
   });
 
-  test("[chat] provider: one of the three; one not enabled still parses; absent is anthropic", async () => {
+  test("[chat] provider: one of the four; one not enabled still parses; absent is anthropic", async () => {
     const { config } = await loadConfig(pathsWith(`${PROVIDER}[chat]\nprovider = "gemini"\n`));
     expect(config.chat.provider).toBe("gemini");
     expect(config.providers.gemini).toBeUndefined();
     expect((await loadConfig(pathsWith(PROVIDER))).config.chat.provider).toBe("anthropic");
-    expect(await problems(`${PROVIDER}[chat]\nprovider = "openai"\n`)).toContain(
-      "[chat] provider must be one of anthropic, gemini, openrouter",
+    expect(await problems(`${PROVIDER}[chat]\nprovider = "mistral"\n`)).toContain(
+      "[chat] provider must be one of anthropic, gemini, openai, openrouter",
     );
   });
 
@@ -164,8 +164,10 @@ describe("loadConfig", () => {
     expect(await problems(providerWith("warn_ratio", "0.99"))).toContain("warn_ratio ≤ stop_ratio");
   });
 
-  test("a required provider key left out is an error", async () => {
-    expect(await problems(PROVIDER.replace(/^quota_usd.*\n/m, ""))).toContain("quota_usd");
+  test("enabled is all a provider's section needs; an amount left out takes its default", async () => {
+    const { config } = await loadConfig(pathsWith("[providers.openai]\nenabled = true\n"));
+    expect(config.providers.openai).toMatchObject({ enabled: true, quota_usd: 100 });
+    expect(await problems("[providers.openai]\nquota_usd = 5\n")).toContain("enabled");
   });
 
   const limit = (body: string) => `${PROVIDER}[limits]\n${body}\n`;

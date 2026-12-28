@@ -11,8 +11,9 @@ import {
 import { Converter } from "opencc-js/cn2t";
 import type { Env, TarsPaths } from "../../core/paths.ts";
 import type { SecretStore } from "../../core/secrets.ts";
-import type { TarsConfig } from "../agent/config.ts";
+import type { ProviderConfig, TarsConfig } from "../agent/config.ts";
 import { accrueVoice, reserveVoice, settleVoice } from "../agent/ledger.ts";
+import { keyWithEndpoint } from "../agent/endpoints.ts";
 import type { Log } from "../agent/log.ts";
 import { loopbackUrl, maskKey, scrubDetail } from "../agent/provider.ts";
 import { wikiSpend } from "../wiki/db.ts";
@@ -56,11 +57,15 @@ export const VOICE_TIMING: VoiceTiming = {
 
 export type VoiceStatus = NonNullable<WireStatus["voice"]>;
 
+/** Gemini Live is at Google only: a key for an endpoint of the owner's must not go there. */
+const takesVoice = (cfg: ProviderConfig | undefined): cfg is ProviderConfig =>
+  cfg?.enabled === true && cfg.baseUrl === undefined;
+
 export async function voiceStatus(
   config: TarsConfig,
   secrets: Pick<SecretStore, "get">,
 ): Promise<VoiceStatus> {
-  if (config.providers.gemini?.enabled !== true) return { ready: false, reason: "not_configured" };
+  if (!takesVoice(config.providers.gemini)) return { ready: false, reason: "not_configured" };
   if ((await secrets.get("llm:gemini")) === null) return { ready: false, reason: "no_key" };
   return { ready: true };
 }
@@ -149,8 +154,9 @@ class GeminiVoice implements VoiceSession {
     const { deps } = this;
     const config = await deps.config();
     const cfg = config.providers.gemini;
-    if (cfg?.enabled !== true) return this.fail("not_configured");
-    const apiKey = await deps.secrets.get("llm:gemini");
+    if (!takesVoice(cfg)) return this.fail("not_configured");
+    const { key: apiKey, baseUrl } = await keyWithEndpoint(deps.paths, deps.secrets, "gemini");
+    if (baseUrl !== undefined) return this.fail("not_configured");
     if (apiKey === null) return this.fail("no_key");
     const fake = loopbackUrl(E2E_GEMINI_LIVE_VAR, deps.env[E2E_GEMINI_LIVE_VAR], "ws");
     if (fake !== undefined) deps.warn(`${E2E_GEMINI_LIVE_VAR} 把 Gemini Live 導到 ${fake}`);

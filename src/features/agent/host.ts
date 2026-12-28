@@ -8,7 +8,6 @@ import { sleepAbortable } from "../../core/sleep.ts";
 import { createMcpService, type McpService } from "../mcp/service.ts";
 import { keyringTokens } from "../mcp/tokens.ts";
 import { removeStaleRuns } from "../script/sandbox.ts";
-import { wikiSpend } from "../wiki/db.ts";
 import { createEngine, type Engine, type FaultPoint, type StartReport } from "./core/engine.ts";
 import type { Log } from "./log.ts";
 import { openPiChecked } from "./pi-version.ts";
@@ -77,7 +76,6 @@ export async function openEngine(
       approveCommand: (name) => ctx.approveCommand(name),
       log,
       warn,
-      otherSpend: (provider, cfg, now) => wikiSpend(paths, db, provider, cfg, now),
       sleep: sleepAbortable,
       runTars: (argv, timeoutMs, o) =>
         runSelf(argv, timeoutMs, {

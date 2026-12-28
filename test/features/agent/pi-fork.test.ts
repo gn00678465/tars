@@ -277,7 +277,8 @@ describe("T26 where a fork cannot start", () => {
     const K = ended(await h.turn(`one ${LONG("x")}`)).convId;
     ended(await h.turn(`two ${LONG("y")}`, { convId: K }));
     expect(
-      (await h.engine.compact(K, { trigger: "manual" }, h.frontend, controller.signal)).kind,
+      (await h.engine.compact(K, { trigger: "manual" }, h.frontend, new AbortController().signal))
+        .kind,
     ).toBe("compacted");
 
     const entries = piEntries(h, piConvOf(h, P));

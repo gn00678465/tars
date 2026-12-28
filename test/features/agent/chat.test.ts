@@ -9,6 +9,7 @@ import type { Terminal } from "../../../src/core/terminal.ts";
 import { BUILTINS, parseSlash } from "../../../src/features/agent/chat.ts";
 /** A summary as the fake model writes it; Pi stores the text as given. */
 const SUMMARY_HEADINGS = ["Goal", "Progress", "Next Steps"];
+import { loadCatalog, saveCatalog } from "../../../src/features/agent/catalog.ts";
 import { acquireLock, openDb } from "../../../src/features/agent/db.ts";
 import {
   CHAT_VARIANTS,
@@ -856,6 +857,30 @@ describe("forking to another model", () => {
     expect(sentTexts(h)).toEqual(["first question", "first answer", "next"]);
   });
 
+  test("an alias stands for its model, with --model and /model; the conversation keeps that model", async () => {
+    const h = await withB();
+    const { models } = await loadCatalog(h.paths);
+    const save = (model: string) =>
+      saveCatalog(h.paths, {
+        version: 2,
+        models,
+        aliases: [{ name: "fast", provider: "anthropic", model }],
+      });
+    await save("model-b");
+    h.fake.reply(text("one"), text("two"), text("three"));
+    const argv = ["chat", "--model", "fast", "--message", "hi"];
+    expect(await run(argv, chatDeps(h).deps)).toBe(0);
+    expect(lastModel(h)).toBe("model-b");
+    await save(models[0]?.id as string);
+    const old = convs(h)[0]?.id as string;
+    expect(await run(["chat", "--resume", old, "--message", "on"], chatDeps(h).deps)).toBe(0);
+    expect(lastModel(h)).toBe("model-b");
+    const { deps } = chatDeps(h, { answers: ["/model slow", "/model fast", "next", undefined] });
+    expect(await run(["chat"], deps)).toBe(0);
+    expect(err(deps)).toContain("沒有別名 slow（現有：fast）");
+    expect(lastModel(h)).toBe(models[0]?.id);
+  });
+
   test("/model <ref> without messages switches; the next message opens a plain conversation", async () => {
     const h = await withB();
     h.fake.reply(text("hi"));
@@ -881,6 +906,7 @@ describe("forking to another model", () => {
 
   test("a rejected message keeps the fork pending; the next one forks", async () => {
     const h = await withB();
+    const { models } = await loadCatalog(h.paths);
     const old = await first(h);
     h.fake.reply(text("forked"));
     const { deps } = chatDeps(h, {
@@ -888,11 +914,11 @@ describe("forking to another model", () => {
         `/model ${B}`,
         "/compact",
         async () => {
-          adjust95(h);
+          writeCatalog(h.paths, []);
           return "rejected";
         },
         async () => {
-          clearAdjust(h);
+          writeCatalog(h.paths, models);
           return "accepted";
         },
         undefined,
@@ -1061,15 +1087,12 @@ describe("forking to another model", () => {
   describe("the fork hint on a rejection", () => {
     const HINT = "用 /model <provider>/<id> 以另一個模型分叉";
 
-    test.each([
-      ["budget_stopped", (h: Home) => adjust95(h)],
-      ["unknown_model", (h: Home) => writeCatalog(h.paths, [])],
-    ])("%s: the hint", async (_, change) => {
+    test("unknown_model: the hint", async () => {
       const h = await setup();
       const { deps } = chatDeps(h, {
         answers: [
           async () => {
-            change(h);
+            writeCatalog(h.paths, []);
             return "x".repeat(20000);
           },
           undefined,
@@ -1095,17 +1118,6 @@ describe("forking to another model", () => {
       expect(err(deps)).toContain("沒有送出：");
       expect(err(deps)).not.toContain("以另一個模型分叉");
     });
-
-    test("--message on a conversation: the hint names --fork", async () => {
-      const h = await setup();
-      const old = await first(h);
-      adjust95(h);
-      const { deps } = chatDeps(h);
-      expect(await run(["chat", "--resume", old, "--message", "more"], deps)).toBe(1);
-      expect(err(deps)).toContain(
-        `用 tars chat --fork ${old.slice(-8)} --model <provider>/<id> 以另一個模型分叉`,
-      );
-    });
   });
 
   test("--resume of a fork shows the history it was forked from", async () => {
@@ -1123,27 +1135,6 @@ describe("forking to another model", () => {
       expect(err(deps)).toContain(line);
   });
 });
-
-/** Puts Anthropic at its stop line, in its own connection. */
-function adjust95(h: Home) {
-  const db = new Database(h.paths.agentDb);
-  try {
-    db.run(
-      "INSERT INTO adjustments (provider, at, month, spent_usd, note, usage_upto, usage_pending) VALUES ('anthropic', ?, '2026-11', 95, 'test', (SELECT COALESCE(MAX(id), 0) FROM usage), '[]')",
-      [TEST_NOW],
-    );
-  } finally {
-    db.close();
-  }
-}
-function clearAdjust(h: Home) {
-  const db = new Database(h.paths.agentDb);
-  try {
-    db.run("DELETE FROM adjustments");
-  } finally {
-    db.close();
-  }
-}
 
 describe("archive", () => {
   const DAY = 86_400_000;

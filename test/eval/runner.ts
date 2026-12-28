@@ -37,7 +37,6 @@ import { buildWorld, configText, readState, writeState, REPO } from "./world.ts"
 
 /** A turn is not started with less than this left of the round's cap. */
 export const MIN_HEADROOM_USD = 0.5;
-const TURN_CAP_USD = 1;
 const TURN_TIMEOUT_MS = 300_000;
 
 /** Failures that say nothing about the model: the run does not count. */
@@ -197,7 +196,6 @@ export async function runCase(c: EvalCase, opts: RunOptions): Promise<RunResult>
     approveCommand: (name) => `tars script approve ${name}`,
     log: createLog(paths.agentLog, clock),
     warn: (w) => void notes.push(`warning: ${w}`),
-    otherSpend: () => ({ period: 0, today: 0, rawToday: 0, rawMonth: 0 }),
     sleep: sleepAbortable,
     runTars: (argv, timeoutMs, o) =>
       runSelf(argv, timeoutMs, {
@@ -243,16 +241,17 @@ export async function runCase(c: EvalCase, opts: RunOptions): Promise<RunResult>
         notes.push(`the round's cap of $${opts.capUsd} leaves $${left.toFixed(2)}`);
         break;
       }
-      writeFileSync(paths.configFile, configText(Math.min(TURN_CAP_USD, left)));
+      writeFileSync(paths.configFile, configText());
       now = Date.parse(turn.now);
       writeState(stateFile, { ...readState(stateFile), now: turn.now });
+      const overCap = new AbortController();
       const approvals: ApprovalSeen[] = [];
       const questions: QuestionSeen[] = [];
       const frontend: Frontend = {
         via: "remote",
+        // A conversation has no budget of its own, so the round's cap stops a turn between requests.
         emit: (e) => {
-          if (e.type === "notice" && e.code === "output_capped")
-            notes.push("a request's output was capped to fit the budget");
+          if (e.type === "item" && roundSpend(opts.roundDir) >= opts.capUsd) overCap.abort();
         },
         // Answered as the page would, as a card is: each question through the case's answer.
         showQuestion: async (record) => {
@@ -300,7 +299,7 @@ export async function runCase(c: EvalCase, opts: RunOptions): Promise<RunResult>
           text: turn.text,
         },
         frontend,
-        AbortSignal.timeout(TURN_TIMEOUT_MS),
+        AbortSignal.any([AbortSignal.timeout(TURN_TIMEOUT_MS), overCap.signal]),
       );
       if (outcome.kind === "rejected") {
         status = "invalid";
@@ -321,7 +320,8 @@ export async function runCase(c: EvalCase, opts: RunOptions): Promise<RunResult>
       });
       if (outcome.state === "aborted" || NOT_THE_MODEL.has(outcome.reason ?? "")) {
         status = "invalid";
-        notes.push(`turn ended ${outcome.state}: ${outcome.reason ?? "timed out"}`);
+        const why = overCap.signal.aborted ? "the round's cap was reached" : "timed out";
+        notes.push(`turn ended ${outcome.state}: ${outcome.reason ?? why}`);
         break;
       }
     }

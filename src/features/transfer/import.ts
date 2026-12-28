@@ -19,7 +19,8 @@ import { dirname, join, sep } from "node:path";
 import { TarsError } from "../../core/exit.ts";
 import type { TarsPaths } from "../../core/paths.ts";
 import { PROVIDERS } from "../../core/secrets.ts";
-import { parseConfig } from "../agent/config.ts";
+import { parseConfig, withProviders } from "../agent/config.ts";
+import { parseProviders, PROVIDERS_FILE } from "../agent/endpoints.ts";
 import {
   acquireLock,
   acquireLockAt,
@@ -35,6 +36,7 @@ import { NEWER_WIKI_DB, WIKI_MIGRATIONS, wikiLockSpec } from "../wiki/db.ts";
 import {
   AGENT_DB,
   CONFIG_TOML,
+  PROVIDERS_JSON,
   SCRIPT_FILE,
   SCRIPT_NOTES,
   SECRET_TYPE_FILE,
@@ -333,18 +335,22 @@ async function moveIn(from: string, to: string, moved: string[]): Promise<void> 
 const text = (bytes: Uint8Array | undefined) =>
   bytes === undefined ? undefined : new TextDecoder().decode(bytes);
 
+const NO_PROVIDERS = '{"version":1,"providers":{}}';
+
 function leftBehind(files: ReadonlyMap<string, Uint8Array>, servers: readonly string[]): string[] {
   const lines: string[] = [];
   const toml = text(files.get(CONFIG_TOML));
   let link = false;
   if (toml !== undefined)
     try {
-      const { config } = parseConfig(Bun.TOML.parse(toml));
+      const providers = parseProviders(text(files.get(PROVIDERS_JSON)) ?? NO_PROVIDERS);
+      if (typeof providers === "string") throw new Error(`${PROVIDERS_FILE}：${providers}`);
+      const config = withProviders(parseConfig(Bun.TOML.parse(toml)).config, providers);
       for (const p of PROVIDERS)
         if (config.providers[p]?.enabled === true) lines.push(`tars llm key set ${p}`);
       link = config.link !== undefined;
     } catch (err) {
-      lines.push(`config.toml 讀不了（${(err as Error).message}），自行確認要設哪些 tars llm key`);
+      lines.push(`供應商的設定讀不了（${(err as Error).message}），自行確認要設哪些 tars llm key`);
     }
   for (const [path, bytes] of files) {
     const kind = SECRET_TYPE_FILE.exec(path)?.[1];

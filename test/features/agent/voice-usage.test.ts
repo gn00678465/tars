@@ -11,7 +11,6 @@ import { CONFIG_TEMPLATE } from "../../../src/features/agent/config.ts";
 import { openDb } from "../../../src/features/agent/db.ts";
 import {
   accrueVoice,
-  limitReached,
   reconcileLedger,
   reserve,
   insertReserved,
@@ -88,26 +87,12 @@ describe("a voice session with no turn counts in", () => {
     voiceRow(db, cfg.quota_usd * cfg.stop_ratio);
     expect(spent(db, "openrouter", cfg, NOW)).toBe(95);
     expect(chatReserve(db, "chat", cfg)).toEqual({ ok: false, reason: "budget_stopped" });
-    const t = seedTurn(db);
-    expect(
-      limitReached(db, { provider: "openrouter", cfg, limits: LIMITS, turnId: t.turnId, now: NOW }),
-    ).toBe("budget_stopped");
   });
 
   test("T130(d) today's spend, so the daily cap refuses a chat request", async () => {
     const { db } = await agentDb();
     voiceRow(db, PROVIDER.daily_cap_usd);
     expect(chatReserve(db, "chat")).toEqual({ ok: false, reason: "daily_cap" });
-    const t = seedTurn(db);
-    expect(
-      limitReached(db, {
-        provider: "openrouter",
-        cfg: PROVIDER,
-        limits: LIMITS,
-        turnId: t.turnId,
-        now: NOW,
-      }),
-    ).toBe("daily_cap");
   });
 
   test("a sync job's reservation (the wiki path), which reads the same books", async () => {
@@ -233,12 +218,7 @@ describe("T130(i) a start after a crash", () => {
       cost_usd: chatUsd,
     });
     expect(usageBoundary(db, "openrouter").pending).toEqual([]);
-    // r is what tips the daily cap: without it the turn's row alone stays under.
-    const cfg = { ...PROVIDER, daily_cap_usd: r + chatUsd };
     expect(spentToday(db, "openrouter", NOW)).toBe(r + chatUsd);
-    expect(
-      limitReached(db, { provider: "openrouter", cfg, limits: LIMITS, turnId: t.turnId, now: NOW }),
-    ).toBe("daily_cap");
 
     const changes = () => (db.query("SELECT total_changes() AS n").get() as { n: number }).n;
     const before = changes();

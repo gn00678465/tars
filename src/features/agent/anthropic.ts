@@ -28,6 +28,7 @@ import {
 export interface AnthropicAdapterOptions {
   readonly apiKey: string;
   readonly baseURL: string;
+  readonly fetch?: typeof fetch;
   readonly warn: (line: string) => void;
 }
 
@@ -49,6 +50,7 @@ export function createAnthropicAdapter(opts: AnthropicAdapterOptions): ProviderA
     maxRetries: 0,
     logLevel: "off",
     openTelemetry: false,
+    ...(opts.fetch === undefined ? {} : { fetch: opts.fetch }),
   });
   return {
     provider: "anthropic",

@@ -113,8 +113,8 @@ describe("write commands", () => {
   test("a model ref without a slash or with an unknown provider is a usage error", async () => {
     const s = setup([CANDIDATE]);
     expect(await run(["models", "enable", "model-a"], s.deps)).toBe(2);
-    expect(await run(["models", "enable", "openai/model-a"], s.deps)).toBe(2);
-    expect(await run(["models", "refresh", "--provider", "openai"], s.deps)).toBe(2);
+    expect(await run(["models", "enable", "mistral/model-a"], s.deps)).toBe(2);
+    expect(await run(["models", "refresh", "--provider", "mistral"], s.deps)).toBe(2);
   });
 });
 
@@ -212,14 +212,18 @@ describe("tars models set", () => {
 });
 
 describe("enable, disable, default", () => {
-  test("enable needs the four prices, the context window and the output limit", async () => {
+  test("enable asks for no price", async () => {
     const s = setup([CANDIDATE]);
-    expect(await run(["models", "enable", "anthropic/model-a"], s.deps)).toBe(1);
-    expect(s.deps.io.stderr.join("\n")).toContain("price.input");
-    expect(s.model("model-a")?.status).toBe("candidate");
-    expect(await run(["models", "set", "anthropic/model-a", ...PRICES], s.deps)).toBe(0);
     expect(await run(["models", "enable", "anthropic/model-a"], s.deps)).toBe(0);
     expect(s.model("model-a")?.status).toBe("active");
+    expect(s.model("model-a")?.price).toBeUndefined();
+  });
+
+  test("a context window and output limit upstream did not give take the defaults", async () => {
+    const { contextWindow: _c, maxOutput: _m, ...bare } = CANDIDATE;
+    const s = setup([bare]);
+    expect(await run(["models", "enable", "anthropic/model-a"], s.deps)).toBe(0);
+    expect(s.model("model-a")).toMatchObject({ contextWindow: 128_000, maxOutput: 16_000 });
   });
 
   test("enable refuses a retired model", async () => {
@@ -503,7 +507,7 @@ describe("Gemini and OpenRouter lists", () => {
       expect(s.raw()).toBe(before);
     });
 
-    test("--add writes a candidate with its prices; a missing output limit is named", async () => {
+    test("--add writes a candidate with its prices", async () => {
       openrouter.models = [upstream("v/a"), upstream("v/c", { top_provider: {} })];
       const s = compat([]);
       expect(await run(refresh("--add", "v/a", "--add", "v/c"), s.deps)).toBe(0);
@@ -514,10 +518,7 @@ describe("Gemini and OpenRouter lists", () => {
         price: { input: 2, output: 8 },
         priceSource: "openrouter",
       });
-      expect(err(s.deps)).toContain(
-        "openrouter/v/c 缺 max-output；執行 tars models set openrouter/v/c --max-output <n>",
-      );
-      expect(err(s.deps)).not.toContain("openrouter/v/a 缺");
+      expect(s.model("openrouter", "v/c")?.status).toBe("candidate");
       expect(err(s.deps)).toContain("openrouter/v/a 能關掉推理的話，加 --thinking-types disabled");
     });
 
@@ -593,9 +594,8 @@ describe("Gemini and OpenRouter lists", () => {
       expect(s.model("gemini", "gem-old")?.status).toBe("retired");
     });
 
-    test("enable only once set has filled it in", async () => {
+    test("set fills in what the list does not have", async () => {
       const s = compat([listedEntry("gemini", "gem-a")]);
-      expect(await run(["models", "enable", "gemini/gem-a"], s.deps)).toBe(1);
       const set = [
         "models",
         "set",

@@ -15,13 +15,12 @@ import * as approvals from "../approvals.ts";
 import { checkQuestion } from "../question.ts";
 import * as questions from "../questions.ts";
 import { reusedFields, runKey, type RunKey } from "../idempotency.ts";
-import { limitReached } from "../ledger.ts";
 import type { LogFields } from "../log.ts";
 import type { SkillEntry } from "../prompt.ts";
-import { errorText, REASON_TEXT } from "../request.ts";
+import { errorText } from "../request.ts";
 import * as store from "../store.ts";
 import { classify, REFUSAL_TEXT, type Classified, type ClassifyContext } from "../tars-tool.ts";
-import type { ApprovalState, BudgetReason, McpFields, Refusal } from "../types.ts";
+import type { ApprovalState, McpFields, Refusal } from "../types.ts";
 import type { Frontend } from "../frontend.ts";
 import type { CancelTimer, CoreDeps } from "./deps.ts";
 import { subOf, type Grants } from "./grants.ts";
@@ -157,24 +156,6 @@ export const classifyContext = (deps: CoreDeps, t: LiveTurn): ClassifyContext =>
   approveCommand: deps.approveCommand,
 });
 
-/** Budget first: with the quota spent, the owner should not be asked to approve anything. */
-export function budgetReason(
-  deps: CoreDeps,
-  t: LiveTurn,
-): BudgetReason | "budget_unreadable" | null {
-  const s = t.setup;
-  const other = deps.otherSpend(s.model.provider, s.cfg, deps.now());
-  if (other === undefined) return "budget_unreadable";
-  return limitReached(deps.db, {
-    provider: s.model.provider,
-    cfg: s.cfg,
-    limits: s.limits,
-    turnId: t.turnId,
-    now: deps.now(),
-    other,
-  });
-}
-
 /** The run key, written once on the call before anyone is asked (M5 D4). */
 function keyOnce(
   deps: CoreDeps,
@@ -216,9 +197,6 @@ export function resolvedEvent(r: approvals.DecidedApproval) {
 export function approvalGate(host: GateHost) {
   const { deps } = host;
   const { db } = deps;
-  /** Steps a budget refusal ended: the calls after it are skipped (engine.ts did so). */
-  const budgetHalted = new Set<string>();
-  const stepOf = (id: string) => id.slice(0, id.indexOf(":") + 1);
   return async (
     call: ToolHookCall,
     api: HookApi,
@@ -275,8 +253,7 @@ export function approvalGate(host: GateHost) {
       return block(text, refusal);
     };
     // Sequential calls: a call after one the owner did not let run is skipped (engine.ts did so).
-    if (store.haltedBefore(db, id) || budgetHalted.has(stepOf(id)))
-      return blocked(TEXT.skipped, "skipped");
+    if (store.haltedBefore(db, id)) return blocked(TEXT.skipped, "skipped");
 
     /** A card's wait, run again on every wake until the row is decided or past its deadline. */
     const waitOn = (record: approvals.DecidedApproval, now: number) => {
@@ -295,7 +272,7 @@ export function approvalGate(host: GateHost) {
       return block(TEXT[record.state]);
     };
 
-    /** ask_owner's card, waited on as a card is; not an approval (M5-D15): no budget, mode,
+    /** ask_owner's card, waited on as a card is; not an approval (M5-D15): no mode,
      * rule or full access reads it. */
     const questionGate = async () => {
       if (t.frontend.via !== "remote") return blocked(TEXT.questionTty, "refused", "not_offered");
@@ -329,12 +306,6 @@ export function approvalGate(host: GateHost) {
     if (call.name === "ask_owner") return questionGate();
 
     if (call.name === "mcp_call") {
-      // Budget first and before any connection: over it, no server is asked anything.
-      const budget = budgetReason(deps, t);
-      if (budget !== null) {
-        budgetHalted.add(stepOf(id));
-        return blocked(`${REASON_TEXT[budget]}，沒有執行`, "refused", "budget");
-      }
       let record = approvals.byToolCall(db, id);
       if (record === undefined) {
         // Memoized: a rerun after a wake neither connects again nor changes its answer.
@@ -405,11 +376,6 @@ export function approvalGate(host: GateHost) {
       t.frontend.emit({ type: "notice", code: "blocked", data: { reason: first.reason } });
       return blocked(`${REFUSAL_TEXT}\n原因：${first.reason}`, "refused", "not_offered");
     }
-    const budget = budgetReason(deps, t);
-    if (budget !== null) {
-      budgetHalted.add(stepOf(id));
-      return blocked(`${REASON_TEXT[budget]}，沒有執行`, "refused", "budget");
-    }
     // A run with no card still gets its own TARS_IDEMPOTENCY_KEY (M5 G1).
     if (first.kind === "allow") {
       keyOnce(deps, { id, convId: conv }, first, false);
@@ -422,7 +388,7 @@ export function approvalGate(host: GateHost) {
     const fields = reused ? reusedFields(first.fields) : first.fields;
     const now = deps.now().getTime();
     let record = approvals.byToolCall(db, id);
-    // After the budget and the run key: a conversation's rule first, then its full access. The
+    // After the run key: a conversation's rule first, then its full access. The
     // danger list (reused, a dangerous subcommand) always gets a card (M5-D2, D8).
     if (
       record === undefined &&

@@ -2,6 +2,7 @@ import type { Database } from "bun:sqlite";
 import type { Env, TarsPaths } from "../../core/paths.ts";
 import type { Provider, SecretStore } from "../../core/secrets.ts";
 import { loadConfig, type ProviderConfig } from "./config.ts";
+import { keyWithEndpoint } from "./endpoints.ts";
 import { adjust, spent, spentAfterAdjust, usageBoundary, type UsageBoundary } from "./ledger.ts";
 import type { Log } from "./log.ts";
 import { COMPAT_ENDPOINTS, E2E_BASE_URL_VARS, loopbackUrl } from "./provider.ts";
@@ -108,8 +109,9 @@ export async function reconcileAfterTurn(
     const signal = AbortSignal.timeout(TIMEOUT_MS);
     const cfg = (await loadConfig(deps.paths)).config.providers.openrouter;
     if (cfg?.enabled !== true) return;
-    const apiKey = await deps.secrets.get("llm:openrouter");
-    if (apiKey === null) return;
+    const { key: apiKey, baseUrl } = await keyWithEndpoint(deps.paths, deps.secrets, "openrouter");
+    // An endpoint of the owner's keeps no such figure, and its key is not OpenRouter's.
+    if (apiKey === null || baseUrl !== undefined) return;
     const name = E2E_BASE_URL_VARS.openrouter;
     const baseURL = loopbackUrl(name, deps.env[name], "http") ?? COMPAT_ENDPOINTS.openrouter;
     const boundary = usageBoundary(deps.db, "openrouter");

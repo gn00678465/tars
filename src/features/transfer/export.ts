@@ -7,6 +7,7 @@ import { TarsError } from "../../core/exit.ts";
 import { createExclusive } from "../../core/fs.ts";
 import type { TarsPaths } from "../../core/paths.ts";
 import { acquireLockAt, schemaVersion } from "../agent/db.ts";
+import { PROVIDERS_FILE } from "../agent/endpoints.ts";
 import { SLUG } from "../script/metadata.ts";
 import { SECRET_TYPES, type SecretType } from "../script/secret.ts";
 import { LOCK_FILE } from "../script/supply.ts";
@@ -68,7 +69,7 @@ export async function exportTo(
       put("data/wiki/", wikiPages(paths.wiki, await treeAt(data, "wiki", warn), warn));
     }
     if (config !== undefined)
-      for (const name of ["config.toml", "models.json"])
+      for (const name of ["config.toml", "models.json", PROVIDERS_FILE])
         put("config/", single(name, await readAt(config, name, warn)));
     const agent =
       data === undefined ? undefined : await snapshot(data, "agent/agent.db", work, warn);

@@ -1,10 +1,8 @@
 // What the Pi engine gets from its host. Types only: core/ does no I/O of its own.
 import type { SqliteStorage } from "@earendil-works/pi-durable/storage/sqlite";
 import type { Env, TarsPaths } from "../../../core/paths.ts";
-import type { Provider, SecretStore } from "../../../core/secrets.ts";
+import type { SecretStore } from "../../../core/secrets.ts";
 import type { McpHost } from "../../mcp/service.ts";
-import type { WikiSpend } from "../../wiki/db.ts";
-import type { ProviderConfig } from "../config.ts";
 import type { Log } from "../log.ts";
 import type { TarsDb } from "../store.ts";
 import type { SandboxResult } from "../../../core/spawn.ts";
@@ -33,8 +31,6 @@ export interface CoreDeps {
   readonly log: Log;
   /** Setup warnings: a cleared ANTHROPIC_* variable, a skill without front matter. */
   warn(message: string): void;
-  /** What wiki sync spent with this provider; undefined when wiki.db cannot be read. */
-  otherSpend(provider: Provider, cfg: ProviderConfig, now: Date): WikiSpend | undefined;
   /** Resolves after `ms`, or as soon as the signal fires. */
   sleep(ms: number, signal: AbortSignal): Promise<void>;
   /** The tars tool's subprocess: tars itself with the canonical argv, in the sandbox. */
@@ -49,7 +45,7 @@ export interface CoreDeps {
   readonly mcp: McpHost;
   /** `<tars-time>` 的時區：tars 本機端的 IANA 名稱。 */
   readonly timeZone: string;
-  /** The one clock: approval deadlines, budget days, Pi's sleeps, the start wait. */
+  /** The one clock: approval deadlines, usage days, Pi's sleeps, the start wait. */
   now(): Date;
   /** Timers for Pi and the engine; a test gives fake ones. */
   setTimer(ms: number, fire: () => void): CancelTimer;

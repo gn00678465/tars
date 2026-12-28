@@ -81,3 +81,14 @@ export const UI_CHOICES = 4;
 export const COMPACT_FOCUS_CHARS = 500;
 /** status's models whose prices need confirming. */
 export const PRICE_WARNS = 50;
+
+export const BYOK_KEY_CHARS = 1_024;
+export const BYOK_JWE_CHARS = 8_192;
+export const BYOK_URL_CHARS = 2_048;
+/** The models byok.result lists; with ids and labels at their longest it still fits a message. */
+export const BYOK_MODELS = 200;
+export const BYOK_MODEL_ID_CHARS = 128;
+export const BYOK_LABEL_CHARS = 128;
+export const BYOK_MODEL_EDITS = 100;
+export const BYOK_ALIASES = 50;
+export const BYOK_ADD = 20;

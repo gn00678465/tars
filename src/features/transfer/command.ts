@@ -1,6 +1,7 @@
 import type { Command } from "commander";
 import { resolvePaths } from "../../core/paths.ts";
 import { refuseInSession, type AgentCommandContext } from "../agent/cli.ts";
+import { PROVIDERS_FILE } from "../agent/endpoints.ts";
 import { exportTo } from "./export.ts";
 import { importFrom, type ImportResult } from "./import.ts";
 
@@ -13,7 +14,8 @@ export function registerTransferCommands(program: Command, ctx: AgentCommandCont
       "after",
       `
 Takes SOUL.md, MEMORY.md, each library script's current version with its NOTES.md, the
-approved packages, the secret types, your playbooks, config.toml, models.json, the wiki pages,
+approved packages, the secret types, your playbooks, config.toml, models.json,
+providers.json, the wiki pages,
 and a snapshot of agent.db and wiki.db.
 
 Not taken, each named in a warning on stderr: a symlink anywhere below the data or config dir
@@ -84,7 +86,7 @@ function printImport(ctx: AgentCommandContext, r: ImportResult): void {
     `playbook 目錄 ${count("data/playbooks/")} 個檔`,
     `wiki ${count("data/wiki/")} 頁`,
     ...["agent.db", "wiki.db"].filter((f) => has(`data/agent/${f}`)),
-    ...["config.toml", "models.json"].filter((f) => has(`config/${f}`)),
+    ...["config.toml", "models.json", PROVIDERS_FILE].filter((f) => has(`config/${f}`)),
   ];
   ctx.io.out(`  ${parts.join("、")}`);
   if (r.unapproved.length > 0) {

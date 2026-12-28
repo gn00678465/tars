@@ -7,7 +7,6 @@ import {
   estimateInput,
   insertReserved,
   latestAdjustment,
-  limitReached,
   recentRequests,
   recordEnd,
   recordEstimatedEnd,
@@ -518,33 +517,6 @@ describe("the recording functions on wiki.db", () => {
       state: "interrupted",
     });
     db.close();
-  });
-});
-
-describe("limitReached", () => {
-  const check = (db: Database, turnId: string) =>
-    limitReached(db, {
-      provider: "anthropic",
-      cfg: PROVIDER,
-      limits: DEFAULT_LIMITS,
-      turnId,
-      now: NOW,
-    });
-
-  test("nothing reached: null", async () => {
-    const { db } = await agentDb();
-    expect(check(db, seedTurn(db).turnId)).toBeNull();
-  });
-
-  test("each line is reached at exactly its amount", async () => {
-    const { db } = await agentDb();
-    const turn = seedTurn(db);
-    spend(db, turn, 1);
-    expect(check(db, turn.turnId)).toBe("turn_cap");
-    spend(db, seedTurn(db), 9);
-    expect(check(db, turn.turnId)).toBe("daily_cap");
-    spend(db, seedTurn(db), 85, new Date("2026-11-02T00:00:00Z"));
-    expect(check(db, turn.turnId)).toBe("budget_stopped");
   });
 });
 

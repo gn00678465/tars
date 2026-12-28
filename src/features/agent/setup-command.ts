@@ -5,7 +5,24 @@ import { createExclusive } from "../../core/fs.ts";
 import { resolvePaths } from "../../core/paths.ts";
 import { PROVIDERS, type Provider } from "../../core/secrets.ts";
 import { confirmOnTty, parseProvider, refuseInSession, type AgentCommandContext } from "./cli.ts";
+import { deleteKey, setKey, type ByokDeps } from "./byok.ts";
 import { CONFIG_TEMPLATE } from "./config.ts";
+
+function keyProblem(provider: Provider, code: string, status?: number): string {
+  const http = status === undefined ? "" : `（HTTP ${status}）`;
+  switch (code) {
+    case "key_malformed":
+      return "金鑰只能是可列印的英數與符號，中間沒有空白，沒有儲存";
+    case "key_rejected":
+      return `${provider} 不接受這把金鑰${http}，沒有儲存；原本的金鑰不變`;
+    case "unreachable":
+      return `連不上 ${provider}，無法驗證金鑰${http}，沒有儲存；原本的金鑰不變`;
+    case "keyring_unavailable":
+      return "系統金鑰庫沒有回應，可能鎖住了；金鑰沒有改變";
+    default:
+      return `${provider} 的端點剛被改過，金鑰沒有改變；再執行一次`;
+  }
+}
 
 export function registerSetupCommands(program: Command, ctx: AgentCommandContext): void {
   program
@@ -33,6 +50,13 @@ Examples:
       ctx.io.out(`wrote ${paths.configFile}`);
     });
 
+  const byok = (): ByokDeps => ({
+    paths: resolvePaths(ctx.env),
+    secrets: ctx.secrets,
+    env: ctx.env,
+    warn: (line) => ctx.io.err(line),
+  });
+
   const key = program
     .command("llm")
     .description("API keys for model providers, kept in the OS keyring as llm:<provider>.")
@@ -46,9 +70,13 @@ Examples:
     .addHelpText(
       "after",
       `
-Reads the key from /dev/tty with echo off, never from stdin or an argument.
+Reads the key from /dev/tty with echo off, never from stdin or an argument, and asks the
+provider about it first, with a request that is not billed. A key that does not pass is not
+stored and the old one stays. A provider config.toml leaves off is turned on in providers.json;
+tars llm key delete undoes that.
 
-Exit codes: 0 stored, 1 empty key, no terminal or inside a tars session, 2 usage error.
+Exit codes: 0 stored; 1 empty or refused key, provider or keyring out of reach, no terminal or
+inside a tars session; 2 usage error.
 
 Examples:
   tars llm key set anthropic`,
@@ -63,7 +91,8 @@ Examples:
         terminal.close();
       }
       if (!value) throw new TarsError("金鑰是空的，沒有儲存");
-      await ctx.secrets.set(`llm:${provider}`, value);
+      const r = await setKey(byok(), provider, value);
+      if (!r.ok) throw new TarsError(keyProblem(provider, r.code, r.status));
       ctx.io.out(`stored llm:${provider}`);
     });
 
@@ -83,8 +112,11 @@ Examples:
       refuseInSession(ctx.env);
       if (!(await confirmOnTty(ctx.openTerminal, [`刪除 keyring 裡的 llm:${provider}。`])))
         throw new TarsError("沒有確認，金鑰保留");
-      const result = await ctx.secrets.delete(`llm:${provider}`);
-      ctx.io.out(result === "deleted" ? `deleted llm:${provider}` : `llm:${provider} was not set`);
+      const r = await deleteKey(byok(), provider);
+      if (!r.ok) throw new TarsError(keyProblem(provider, r.code));
+      ctx.io.out(
+        r.result === "deleted" ? `deleted llm:${provider}` : `llm:${provider} was not set`,
+      );
     });
 
   key

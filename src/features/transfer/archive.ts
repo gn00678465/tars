@@ -1,6 +1,7 @@
 import { TarsError } from "../../core/exit.ts";
 import { sha256 } from "../../core/hash.ts";
 import { isRecord, SLUG } from "../script/metadata.ts";
+import { PROVIDERS_FILE } from "../agent/endpoints.ts";
 import { isImportableSegment } from "./source.ts";
 
 export const MANIFEST = "manifest.json";
@@ -41,6 +42,7 @@ export const SECRET_TYPE_FILE = new RegExp(`^data/scripts/secrets/(${S})\\.json$
 export const AGENT_DB = "data/agent/agent.db";
 export const WIKI_DB = "data/agent/wiki.db";
 export const CONFIG_TOML = "config/config.toml";
+export const PROVIDERS_JSON = `config/${PROVIDERS_FILE}`;
 
 const EXPORT_PATHS: readonly RegExp[] = [
   /^data\/(SOUL|MEMORY)\.md$/,
@@ -51,7 +53,7 @@ const EXPORT_PATHS: readonly RegExp[] = [
   /^data\/playbooks\/.+$/,
   /^data\/wiki\/.+\.md$/,
   /^data\/agent\/(agent|wiki)\.db$/,
-  /^config\/(config\.toml|models\.json)$/,
+  /^config\/(config\.toml|models\.json|providers\.json)$/,
 ];
 
 export const isExportPath = (path: string) =>

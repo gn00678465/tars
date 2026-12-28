@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { byokDone, byokResult, byokSealResult } from "./byok.ts";
 import { envelope, id } from "./envelope.ts";
 import {
   ALLOW_LABEL_CHARS,
@@ -203,6 +204,10 @@ export const serverMessage = z.discriminatedUnion("kind", [
   envelope("text.part", textPart),
   /** What a drawn call draws (client.ts tool.input). */
   envelope("tool.input.result", toolInputResult),
+  /** The answers to byok.* (byok.ts), only to the page that asked. */
+  envelope("byok.result", byokResult),
+  envelope("byok.seal.result", byokSealResult),
+  envelope("byok.done", byokDone),
   envelope(
     "relay.status",
     z.strictObject({

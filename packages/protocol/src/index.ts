@@ -1,3 +1,4 @@
+export * from "./byok.ts";
 export * from "./bytes.ts";
 export * from "./client.ts";
 export * from "./envelope.ts";

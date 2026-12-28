@@ -406,7 +406,7 @@ export const MUTANTS: readonly Mutant[] = [
   },
   {
     id: "X31",
-    name: "limitReached 不算 turn_id IS NULL 的列",
+    name: "spentToday 不算 turn_id IS NULL 的列",
     patch: [
       [
         LEDGER,

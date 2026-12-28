@@ -9,11 +9,14 @@ import {
   mergeListing,
   priceState,
   resolve,
+  resolvePriced,
+  updateCatalog,
+  backupPath,
   saveCatalog,
   type Catalog,
   type ModelEntry,
 } from "../../../src/features/agent/catalog.ts";
-import { DEFAULT_LIMITS } from "../../../src/features/agent/config.ts";
+import { DEFAULT_LIMITS, type Limits } from "../../../src/features/agent/config.ts";
 import { tempHome } from "../../helpers.ts";
 
 const NOW = new Date("2026-11-19T12:00:00Z");
@@ -36,7 +39,7 @@ const ACTIVE: ModelEntry = {
   lastSeen: "2026-11-19",
 };
 
-const catalogOf = (...models: ModelEntry[]): Catalog => ({ version: 1, models });
+const catalogOf = (...models: ModelEntry[]): Catalog => ({ version: 2, models, aliases: [] });
 
 function paths() {
   const home = tempHome();
@@ -80,7 +83,7 @@ describe("load and save", () => {
   });
 
   test("broken JSON or a wrong version refuses the whole file", async () => {
-    for (const text of ["{", JSON.stringify({ version: 2, models: [] }), "[]", '{"version":1}']) {
+    for (const text of ["{", JSON.stringify({ version: 3, models: [] }), "[]", '{"version":1}']) {
       await expect(loadCatalog(writeRaw(text))).rejects.toBeInstanceOf(CatalogInvalid);
     }
   });
@@ -94,11 +97,56 @@ describe("load and save", () => {
   });
 });
 
+describe("version 1 to 2", () => {
+  const V1 = `${JSON.stringify({ version: 1, models: [ACTIVE] }, null, 2)}\n`;
+
+  test("a version 1 file reads as having no aliases and stays as it is", async () => {
+    const p = writeRaw(V1);
+    expect(await loadCatalog(p)).toEqual(catalogOf(ACTIVE));
+    expect(readFileSync(p.modelsFile, "utf8")).toBe(V1);
+  });
+
+  test("the first write is version 2 and keeps the old file beside it", async () => {
+    const p = writeRaw(V1);
+    await updateCatalog(p, (c) => c);
+    expect(JSON.parse(readFileSync(p.modelsFile, "utf8"))).toEqual(catalogOf(ACTIVE));
+    expect(readFileSync(backupPath(p), "utf8")).toBe(V1);
+    await updateCatalog(p, (c) => ({ ...c, models: [] }));
+    expect(readFileSync(backupPath(p), "utf8")).toBe(V1);
+  });
+
+  test("a change refused by the rules leaves version 1 in place", async () => {
+    const p = writeRaw(V1);
+    const twice = updateCatalog(p, (c) => ({ ...c, models: [ACTIVE, ACTIVE] }));
+    await expect(twice).rejects.toBeInstanceOf(CatalogInvalid);
+    expect(readFileSync(p.modelsFile, "utf8")).toBe(V1);
+  });
+});
+
+describe("aliases", () => {
+  const alias = { name: "fast", provider: "anthropic", model: "model-a" };
+  test.each<[string, unknown, string]>([
+    ["not a list", {}, "aliases"],
+    ["a provider's name", [{ ...alias, name: "openai" }], "name"],
+    ["a name with a slash", [{ ...alias, name: "a/b" }], "name"],
+    ["a name listed twice", [alias, alias], "listed twice"],
+    ["an unknown provider", [{ ...alias, provider: "mistral" }], "provider"],
+    ["an unknown field", [{ ...alias, note: "x" }], "unknown field note"],
+  ])("%s refuses the file", async (_name, aliases, needle) => {
+    const p = writeRaw(JSON.stringify({ version: 2, models: [ACTIVE], aliases }));
+    await expect(loadCatalog(p)).rejects.toThrow(needle);
+  });
+
+  test("one whose model is gone still loads", async () => {
+    const p = writeRaw(JSON.stringify({ version: 2, models: [], aliases: [alias] }));
+    expect((await loadCatalog(p)).aliases).toHaveLength(1);
+  });
+});
+
 describe("field rules", () => {
-  const { price: _price, pricedAt: _pricedAt, ...noPrice } = ACTIVE;
   test.each<[string, unknown[], string]>([
     ["unknown status", [{ ...ACTIVE, status: "on" }], "status"],
-    ["unknown provider", [{ ...ACTIVE, provider: "openai" }], "provider"],
+    ["unknown provider", [{ ...ACTIVE, provider: "mistral" }], "provider"],
     ["empty id", [{ ...ACTIVE, id: "" }], "id"],
     ["two defaults", [ACTIVE, { ...ACTIVE, id: "model-b" }], "second default"],
     ["a default that is not active", [{ ...ACTIVE, status: "disabled" }], "only an active"],
@@ -111,12 +159,6 @@ describe("field rules", () => {
     ["unknown thinking type", [{ ...ACTIVE, thinkingTypes: ["deep"] }], "thinkingTypes"],
     ["negative price", [{ ...ACTIVE, price: { ...ACTIVE.price, input: -1 } }], "price.input"],
     ["unknown price field", [{ ...ACTIVE, price: { ...ACTIVE.price, batch: 1 } }], "batch"],
-    ["active without a price", [noPrice], "price"],
-    [
-      "active missing a basic price",
-      [{ ...ACTIVE, price: { input: 3, output: 15, cacheRead: 0.3 } }],
-      "cacheWrite",
-    ],
     ["four prices without pricedAt", [{ ...ACTIVE, pricedAt: undefined }], "pricedAt"],
     ["a bad pricedAt", [{ ...ACTIVE, pricedAt: "19/11/2026" }], "pricedAt"],
     ["a priceSource other than manual", [{ ...ACTIVE, priceSource: "api" }], "priceSource"],
@@ -147,110 +189,100 @@ describe("field rules", () => {
 });
 
 describe("resolve", () => {
-  const limits = DEFAULT_LIMITS;
-
-  test("an active, priced model resolves with every field a turn needs", () => {
-    const r = resolve(catalogOf(ACTIVE), "anthropic", "model-a", limits, NOW);
-    expect(r).toMatchObject({
+  test("an active model resolves with every field a turn needs", () => {
+    expect(resolve(catalogOf(ACTIVE), "anthropic", "model-a")).toMatchObject({
       ok: true,
-      priceAgeDays: 0,
       model: { id: "model-a", contextWindow: 200000, maxOutput: 64000, pricedAt: "2026-11-19" },
     });
-    expect(r.ok && r.warn).toBeFalsy();
   });
 
   test("a model not in the list, or not active, is unknown_model", () => {
-    expect(resolve(EMPTY_CATALOG, "anthropic", "model-a", limits, NOW)).toMatchObject({
+    expect(resolve(EMPTY_CATALOG, "anthropic", "model-a")).toMatchObject({
       ok: false,
       reason: "unknown_model",
     });
     for (const status of ["candidate", "disabled", "retired"] as const)
       expect(
-        resolve(
-          catalogOf({ ...ACTIVE, status, default: false }),
-          "anthropic",
-          "model-a",
-          limits,
-          NOW,
-        ),
+        resolve(catalogOf({ ...ACTIVE, status, default: false }), "anthropic", "model-a"),
       ).toMatchObject({ ok: false, reason: "unknown_model" });
   });
 
-  test("a missing context window, output limit or basic price is price_incomplete", () => {
-    // resolve also guards entries that never went through the file's checks.
-    const variants: ModelEntry[] = [
-      { ...ACTIVE, contextWindow: undefined } as unknown as ModelEntry,
-      { ...ACTIVE, maxOutput: undefined } as unknown as ModelEntry,
-      { ...ACTIVE, price: { input: 3, output: 15, cacheRead: 0.3 } },
-    ];
-    for (const v of variants)
-      expect(resolve(catalogOf(v), "anthropic", "model-a", limits, NOW)).toMatchObject({
-        ok: false,
-        reason: "price_incomplete",
-      });
+  test("no price, or an old one, does not stop a conversation; a missing one counts as 0", () => {
+    const { price: _p, pricedAt: _d, priceSource: _s, ...unpriced } = ACTIVE;
+    expect(resolve(catalogOf(unpriced), "anthropic", "model-a")).toMatchObject({
+      ok: true,
+      model: { price: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } },
+    });
+    expect(
+      resolve(catalogOf({ ...ACTIVE, pricedAt: "2020-01-01" }), "anthropic", "model-a").ok,
+    ).toBe(true);
+  });
+});
+
+describe("resolvePriced, for wiki sync", () => {
+  const limits = DEFAULT_LIMITS;
+  const priced = (entry: ModelEntry, l: Limits = limits) =>
+    resolvePriced(catalogOf(entry), entry.provider, entry.id, l, NOW);
+
+  test("an inactive model is unknown_model", () => {
+    expect(priced({ ...ACTIVE, status: "disabled", default: false })).toMatchObject({
+      ok: false,
+      reason: "unknown_model",
+    });
+  });
+
+  test("a missing basic price or price date is price_incomplete", () => {
+    const { pricedAt: _, ...undated } = ACTIVE;
+    for (const v of [{ ...ACTIVE, price: { input: 3, output: 15, cacheRead: 0.3 } }, undated])
+      expect(priced(v)).toMatchObject({ ok: false, reason: "price_incomplete" });
   });
 
   test("cache_ttl 1h without a 1-hour write price is price_incomplete", () => {
     const { cacheWrite1h: _, ...price } = ACTIVE.price ?? {};
-    const r = resolve(
-      catalogOf({ ...ACTIVE, price }),
-      "anthropic",
-      "model-a",
-      { ...limits, cache_ttl: "1h" },
-      NOW,
-    );
-    expect(r).toMatchObject({ ok: false, reason: "price_incomplete" });
-    expect(resolve(catalogOf({ ...ACTIVE, price }), "anthropic", "model-a", limits, NOW).ok).toBe(
-      true,
-    );
+    expect(priced({ ...ACTIVE, price }, { ...limits, cache_ttl: "1h" })).toMatchObject({
+      ok: false,
+      reason: "price_incomplete",
+    });
+    expect(priced({ ...ACTIVE, price }).ok).toBe(true);
   });
 
-  test("prices older than price_refuse_days are prices_stale", () => {
-    const r = resolve(
-      catalogOf({ ...ACTIVE, pricedAt: "2026-08-20" }),
-      "anthropic",
-      "model-a",
-      limits,
-      NOW,
-    );
+  test("prices older than price_refuse_days are prices_stale; exactly that old still pass", () => {
+    const r = priced({ ...ACTIVE, pricedAt: "2026-08-20" });
     expect(r).toMatchObject({ ok: false, reason: "prices_stale" });
     expect(r.ok ? "" : r.message).toContain("confirm-prices");
-  });
-
-  test("exactly price_refuse_days old still passes, with the warning", () => {
-    const r = resolve(
-      catalogOf({ ...ACTIVE, pricedAt: "2026-08-21" }),
-      "anthropic",
-      "model-a",
-      limits,
-      NOW,
-    );
-    expect(r).toMatchObject({ ok: true, warn: "prices_warn", priceAgeDays: 90 });
-  });
-
-  test("prices older than price_warn_days pass with prices_warn", () => {
-    const r = resolve(
-      catalogOf({ ...ACTIVE, pricedAt: "2026-10-19" }),
-      "anthropic",
-      "model-a",
-      limits,
-      NOW,
-    );
-    expect(r).toMatchObject({ ok: true, warn: "prices_warn", priceAgeDays: 31 });
-    const fresh = resolve(
-      catalogOf({ ...ACTIVE, pricedAt: "2026-10-20" }),
-      "anthropic",
-      "model-a",
-      limits,
-      NOW,
-    );
-    expect(fresh).toMatchObject({ ok: true, priceAgeDays: 30 });
-    expect(fresh.ok && fresh.warn).toBeFalsy();
+    expect(priced({ ...ACTIVE, pricedAt: "2026-08-21" }).ok).toBe(true);
   });
 });
 
 describe("mergeListing", () => {
   const TODAY = "2026-11-20";
+
+  test("what the owner edited stays; the rest follows upstream", () => {
+    const entry: ModelEntry = { ...ACTIVE, label: "Mine", edited: ["label", "effortLevels"] };
+    const up = {
+      id: "model-a",
+      label: "Theirs",
+      contextWindow: 500,
+      effortLevels: ["low"] as const,
+    };
+    const { catalog } = mergeListing(catalogOf(entry), "anthropic", [up], TODAY);
+    expect(catalog.models[0]).toMatchObject({
+      label: "Mine",
+      contextWindow: 500,
+      effortLevels: ["low", "medium", "high"],
+    });
+  });
+
+  test("a retired model listed again is a candidate again", () => {
+    const gone: ModelEntry = { ...ACTIVE, status: "retired", default: false };
+    const { catalog } = mergeListing(
+      catalogOf(gone),
+      "anthropic",
+      [{ id: "model-a", label: "A" }],
+      TODAY,
+    );
+    expect(catalog.models[0]?.status).toBe("candidate");
+  });
 
   test("a model new upstream joins as a candidate seen today", () => {
     const { catalog, changes } = mergeListing(
@@ -480,13 +512,10 @@ describe("OpenRouter prices", () => {
     const limits = DEFAULT_LIMITS;
     const routed = { ...ROUTED, pricedAt: old };
     expect(priceState(routed, limits, NOW)).toBe("stale");
-    expect(resolve(catalogOf(routed), "openrouter", routed.id, limits, NOW)).toMatchObject({
-      ok: true,
-      warn: "prices_warn",
-    });
+    expect(resolvePriced(catalogOf(routed), "openrouter", routed.id, limits, NOW).ok).toBe(true);
     const manual = { ...routed, priceSource: "manual" as const };
     expect(priceState(manual, limits, NOW)).toBe("refused");
-    expect(resolve(catalogOf(manual), "openrouter", manual.id, limits, NOW)).toMatchObject({
+    expect(resolvePriced(catalogOf(manual), "openrouter", manual.id, limits, NOW)).toMatchObject({
       ok: false,
       reason: "prices_stale",
     });
@@ -494,10 +523,10 @@ describe("OpenRouter prices", () => {
 
   test("cache_ttl 1h asks a 1-hour write price only of Anthropic models", () => {
     const limits = { ...DEFAULT_LIMITS, cache_ttl: "1h" as const };
-    expect(resolve(catalogOf(ROUTED), "openrouter", ROUTED.id, limits, NOW).ok).toBe(true);
+    expect(resolvePriced(catalogOf(ROUTED), "openrouter", ROUTED.id, limits, NOW).ok).toBe(true);
     const { cacheWrite1h: _, ...price } = ACTIVE.price ?? {};
     expect(
-      resolve(catalogOf({ ...ACTIVE, price }), "anthropic", "model-a", limits, NOW),
+      resolvePriced(catalogOf({ ...ACTIVE, price }), "anthropic", "model-a", limits, NOW),
     ).toMatchObject({
       ok: false,
       reason: "price_incomplete",

@@ -532,6 +532,9 @@ function message(s: State, m: ServerMessage, at: number): State {
     case "script.state.result":
     case "text.part":
     case "tool.input.result":
+    case "byok.result":
+    case "byok.seal.result":
+    case "byok.done":
       return s;
     case "voice.ready":
     case "voice.text":

@@ -3,7 +3,7 @@ import type { Database } from "bun:sqlite";
 import { existsSync } from "node:fs";
 import { TarsError } from "../../core/exit.ts";
 import { resolvePaths, type TarsPaths } from "../../core/paths.ts";
-import type { Provider } from "../../core/secrets.ts";
+import { PROVIDERS, type Provider } from "../../core/secrets.ts";
 import { confirmOnTty, parseProvider, refuseInSession, type AgentCommandContext } from "./cli.ts";
 import { wikiSpend, type WikiSpend } from "../wiki/db.ts";
 import { loadConfig, type TarsConfig, type WikiConfig } from "./config.ts";
@@ -71,7 +71,7 @@ export function registerCostCommands(program: Command, ctx: AgentCommandContext)
       "after",
       `
 Read-only; works while tars chat runs. state: ok, warn (past warn_ratio), stopped (past
-stop_ratio: tars chat sends nothing more this period).
+stop_ratio: wiki sync and voice input send nothing more this period; conversations go on).
 
 Exit codes: 0 done, 1 no config.toml, or a wiki.db this tars cannot read.
 
@@ -98,7 +98,7 @@ Examples:
   cost
     .command("adjust")
     .description("Set this period's spend from the provider's bill, after you confirm.")
-    .argument("<provider>", "anthropic", parseProvider)
+    .argument("<provider>", PROVIDERS.join(" | "), parseProvider)
     .requiredOption("--spent <usd>", "this period's spend so far, in USD", parseAmount)
     .option("--note <text>", "where the figure came from")
     .addHelpText(

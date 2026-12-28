@@ -8,6 +8,7 @@ import {
   spent,
   usageBoundary,
 } from "../../../src/features/agent/ledger.ts";
+import { saveProviders } from "../../../src/features/agent/endpoints.ts";
 import type { Log, LogEvent, LogFields } from "../../../src/features/agent/log.ts";
 import {
   fetchKeyLimit,
@@ -74,6 +75,15 @@ describe("reconciling against the key limit", () => {
     adjust(x.db, "openrouter", 2, undefined, x.clock.now());
     return x;
   }
+
+  test("an endpoint of the owner's is not asked: the key there is not OpenRouter's", async () => {
+    const x = await setup();
+    await saveProviders(x.paths, { openrouter: { baseUrl: "https://llm.example.com/v1" } });
+    const { deps, logs } = x.run();
+    await reconcileAfterTurn(deps, OPENROUTER);
+    expect(keyRequests(x)).toEqual([]);
+    expect(logs).toEqual([]);
+  });
 
   test("the key shows 0.01 more used: an adjustment up to it", async () => {
     const x = await booksAt2();

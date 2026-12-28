@@ -425,6 +425,8 @@ export const wireStatus = z.strictObject({
    * local end takes script.*: the page offers the page for them only then.
    */
   scriptsAwaiting: z.number().int().nonnegative().optional(),
+  /** The local end takes byok.*: the page offers keys and models only when this is here. */
+  byok: z.literal(true).optional(),
 });
 
 /** A turn's times in conv.snapshot, by the local end's clock (epoch ms). */
