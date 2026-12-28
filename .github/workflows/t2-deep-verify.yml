@@ -44,10 +44,12 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: "24"
+      - uses: astral-sh/setup-uv@v6
       - name: Install Linux sandbox prerequisites
         run: |
           sudo apt-get update
-          sudo apt-get install -y bubblewrap dbus gnome-keyring libsecret-tools iproute2
+          sudo apt-get install -y bubblewrap dbus gnome-keyring libsecret-tools iproute2 ripgrep socat
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
       - run: bun install --frozen-lockfile
       - name: Run e2e:providers
         run: bun run e2e:providers
