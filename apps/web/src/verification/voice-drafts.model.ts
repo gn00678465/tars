@@ -397,6 +397,10 @@ export function model(plan: readonly Action[]): Expected {
   let rendered: readonly string[] | undefined;
   /** In a batch: the voice phase the composer showed before the update. */
   let renderedPhase: Phase | undefined;
+  /** In a batch: whether the composer was online when rendered before the update. */
+  let renderedLive: boolean | undefined;
+  /** In a batch: the conversation slot the composer showed before the update. */
+  let renderedSlot: string | undefined;
   const apply = (a: Action, i: number, step: StepState): void => {
     switch (a.k) {
       case "type":
@@ -532,14 +536,20 @@ export function model(plan: readonly Action[]): Expected {
         return;
       }
       case "press": {
-        if (!shown() || !live || voicing() || current() !== undefined) return;
+        if (!shown() || voicing() || current() !== undefined) return;
         // In an update the button is the one rendered before it: while voicing, 停止 (or off).
         if (renderedPhase !== undefined && VOICING.includes(renderedPhase)) return;
+        if (!live) {
+          // Offline arrived earlier in the same update: the rendered button was clickable, so
+          // useVoice.start() runs and refuses with NOT_SENT_OFFLINE (phase = "failed").
+          if (renderedLive === true) phase = "failed";
+          return;
+        }
         const t = textOf(slot);
         const n = a.at === "start" ? 0 : a.at === "end" ? t.length : Math.floor(t.length / 2);
-        sessions.push({
+        const s: Session = {
           no: sessions.length + 1,
-          conv: slot,
+          conv: renderedSlot ?? slot,
           before: t.slice(0, n),
           after: t.slice(n),
           writes: true,
@@ -555,7 +565,20 @@ export function model(plan: readonly Action[]): Expected {
           stops: 0,
           heard: false,
           left: false,
-        });
+        };
+        sessions.push(s);
+        // An earlier move in the same update (e.g. archive) already left the rendered slot:
+        // state.ts rejects voice_start for the stale screen and useVoice.sync() abandons it.
+        if (renderedSlot !== undefined && renderedSlot !== slot) {
+          s.writes = false;
+          s.current = false;
+          s.released = true;
+          s.stopped = true;
+          s.stops = 1;
+          s.left = true;
+          phase = "note";
+          return;
+        }
         phase = "connecting";
         return;
       }
@@ -667,6 +690,8 @@ export function model(plan: readonly Action[]): Expected {
   function batch(acts: readonly Batched[], i: number, step: StepState) {
     rendered = listed;
     renderedPhase = shown() ? phase : undefined;
+    renderedLive = live;
+    renderedSlot = shown() ? slot : undefined;
     let moveAt = -1;
     /** The move ended a session under way (it ends at the move, before what follows). */
     let moveVoicing = false;
@@ -705,6 +730,8 @@ export function model(plan: readonly Action[]): Expected {
     }
     rendered = undefined;
     renderedPhase = undefined;
+    renderedLive = undefined;
+    renderedSlot = undefined;
     at = 0;
   }
 
